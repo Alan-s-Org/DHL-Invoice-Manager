@@ -1,0 +1,599 @@
+"""FastAPI application for DHL Invoice Matcher."""
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, Depends, HTTPException, Query, BackgroundTasks
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
+from sqlalchemy import or_
+from dotenv import load_dotenv
+
+from .database import get_db, init_db, engine
+from .models import (
+    FretInvoice, FretDocument, AwbEntry,
+    FddqInvoice, InvoiceMatch, SyncLog, Base
+)
+from .matcher import InvoiceMatcher
+from .odoo_client import OdooClient
+from .pdf_parser import PdfParser
+
+load_dotenv()
+
+# Create tables
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI(
+    title="DHL Invoice Matcher",
+    description="API for matching DHL FRET and FDDQ invoices via AWB numbers",
+    version="1.0.0"
+)
+
+# CORS middleware for frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://localhost:3000", "*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+PDF_STORAGE_PATH = Path(os.getenv("PDF_STORAGE_PATH", "./data/pdfs"))
+
+
+# ============== Sync Endpoints ==============
+
+@app.post("/api/sync")
+async def sync_invoices(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
+    """
+    Synchronize invoices from Odoo.
+
+    This endpoint triggers a background sync that:
+    1. Fetches invoices from Odoo portal
+    2. Downloads PDFs
+    3. Parses documents for AWB extraction
+    4. Runs matching algorithm
+    """
+    # Create sync log
+    sync_log = SyncLog(status="in_progress")
+    db.add(sync_log)
+    db.commit()
+    db.refresh(sync_log)
+
+    # Run sync in background
+    background_tasks.add_task(run_sync_task, sync_log.id)
+
+    return {
+        "status": "started",
+        "sync_id": sync_log.id,
+        "message": "Sync started in background"
+    }
+
+
+async def run_sync_task(sync_log_id: int):
+    """Background task to run full sync."""
+    from .database import SessionLocal
+
+    db = SessionLocal()
+    sync_log = db.query(SyncLog).filter(SyncLog.id == sync_log_id).first()
+
+    try:
+        async with OdooClient() as client:
+            # Sync FRET invoices
+            fret_invoices = await client.get_invoices_list("fret")
+            fret_count = 0
+
+            for inv_data in fret_invoices:
+                # Check if already exists
+                existing = db.query(FretInvoice).filter(
+                    FretInvoice.invoice_number == inv_data["invoice_number"]
+                ).first()
+
+                if not existing:
+                    fret = FretInvoice(
+                        invoice_number=inv_data["invoice_number"],
+                        odoo_id=inv_data.get("odoo_id"),
+                        invoice_date=inv_data.get("invoice_date"),
+                        due_date=inv_data.get("due_date"),
+                        amount=inv_data.get("amount"),
+                        status=inv_data.get("status"),
+                    )
+                    db.add(fret)
+                    db.commit()
+                    db.refresh(fret)
+                    fret_count += 1
+
+                    # Get invoice details and documents
+                    if inv_data.get("odoo_id"):
+                        details = await client.get_invoice_details(inv_data["odoo_id"])
+
+                        if details.get("sequence_number"):
+                            fret.sequence_number = details["sequence_number"]
+
+                        # Download main PDF
+                        try:
+                            pdf_path = await client.download_invoice_pdf(
+                                inv_data["odoo_id"],
+                                inv_data["invoice_number"]
+                            )
+                            fret.pdf_path = pdf_path
+                        except Exception as e:
+                            print(f"Error downloading PDF: {e}")
+
+                        # Download attached documents
+                        for doc_data in details.get("documents", []):
+                            doc = FretDocument(
+                                fret_invoice_id=fret.id,
+                                document_name=doc_data["name"],
+                                document_type=doc_data["type"],
+                            )
+                            db.add(doc)
+                            db.commit()
+                            db.refresh(doc)
+
+                            # Download document PDF
+                            try:
+                                doc_path = await client.download_pdf(
+                                    doc_data["url"],
+                                    doc_data["name"],
+                                    f"fret/{fret.invoice_number}"
+                                )
+                                doc.pdf_path = doc_path
+                            except Exception as e:
+                                print(f"Error downloading document: {e}")
+
+                        db.commit()
+
+            # Sync FDDQ invoices
+            fddq_invoices = await client.get_invoices_list("fddq")
+            fddq_count = 0
+
+            for inv_data in fddq_invoices:
+                existing = db.query(FddqInvoice).filter(
+                    FddqInvoice.invoice_number == inv_data["invoice_number"]
+                ).first()
+
+                if not existing:
+                    fddq = FddqInvoice(
+                        invoice_number=inv_data["invoice_number"],
+                        odoo_id=inv_data.get("odoo_id"),
+                        invoice_date=inv_data.get("invoice_date"),
+                        due_date=inv_data.get("due_date"),
+                        amount=inv_data.get("amount"),
+                        status=inv_data.get("status"),
+                    )
+                    db.add(fddq)
+                    db.commit()
+                    db.refresh(fddq)
+                    fddq_count += 1
+
+                    # Download PDF and extract AWB
+                    if inv_data.get("odoo_id"):
+                        try:
+                            pdf_path = await client.download_invoice_pdf(
+                                inv_data["odoo_id"],
+                                inv_data["invoice_number"]
+                            )
+                            fddq.pdf_path = pdf_path
+                            db.commit()
+                        except Exception as e:
+                            print(f"Error downloading FDDQ PDF: {e}")
+
+        # Parse all unparsed documents
+        unparsed_docs = db.query(FretDocument).filter(
+            FretDocument.parsed == False,
+            FretDocument.pdf_path.isnot(None)
+        ).all()
+
+        matcher = InvoiceMatcher(db)
+        for doc in unparsed_docs:
+            matcher.parse_and_store_document(doc)
+
+        # Update FDDQ AWB numbers
+        fddqs_without_awb = db.query(FddqInvoice).filter(
+            FddqInvoice.awb_number.is_(None),
+            FddqInvoice.pdf_path.isnot(None)
+        ).all()
+
+        for fddq in fddqs_without_awb:
+            matcher.update_fddq_awb(fddq)
+
+        # Run matching
+        match_stats = matcher.run_matching()
+
+        # Update sync log
+        sync_log.status = "success"
+        sync_log.completed_at = datetime.utcnow()
+        sync_log.fret_synced = fret_count
+        sync_log.fddq_synced = fddq_count
+        sync_log.new_matches = match_stats["new_matches_created"]
+        db.commit()
+
+    except Exception as e:
+        sync_log.status = "error"
+        sync_log.error_message = str(e)
+        sync_log.completed_at = datetime.utcnow()
+        db.commit()
+        raise
+
+    finally:
+        db.close()
+
+
+@app.get("/api/sync/status/{sync_id}")
+def get_sync_status(sync_id: int, db: Session = Depends(get_db)):
+    """Get status of a sync operation."""
+    sync_log = db.query(SyncLog).filter(SyncLog.id == sync_id).first()
+    if not sync_log:
+        raise HTTPException(status_code=404, detail="Sync not found")
+
+    return {
+        "id": sync_log.id,
+        "status": sync_log.status,
+        "started_at": sync_log.started_at.isoformat() if sync_log.started_at else None,
+        "completed_at": sync_log.completed_at.isoformat() if sync_log.completed_at else None,
+        "fret_synced": sync_log.fret_synced,
+        "fddq_synced": sync_log.fddq_synced,
+        "new_matches": sync_log.new_matches,
+        "error_message": sync_log.error_message
+    }
+
+
+# ============== Stats Endpoint ==============
+
+@app.get("/api/stats")
+def get_stats(db: Session = Depends(get_db)):
+    """Get dashboard statistics."""
+    matcher = InvoiceMatcher(db)
+    return matcher.get_matching_stats()
+
+
+# ============== FRET Invoice Endpoints ==============
+
+@app.get("/api/invoices/fret")
+def list_fret_invoices(
+    status: Optional[str] = Query(None, description="Filter by status: paid, unpaid"),
+    from_date: Optional[str] = Query(None, alias="from", description="Start date (YYYY-MM-DD)"),
+    to_date: Optional[str] = Query(None, alias="to", description="End date (YYYY-MM-DD)"),
+    search: Optional[str] = Query(None, description="Search in invoice number"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db)
+):
+    """List FRET invoices with optional filters."""
+    query = db.query(FretInvoice)
+
+    if status:
+        query = query.filter(FretInvoice.status == status)
+
+    if from_date:
+        try:
+            date = datetime.strptime(from_date, "%Y-%m-%d")
+            query = query.filter(FretInvoice.invoice_date >= date)
+        except ValueError:
+            pass
+
+    if to_date:
+        try:
+            date = datetime.strptime(to_date, "%Y-%m-%d")
+            query = query.filter(FretInvoice.invoice_date <= date)
+        except ValueError:
+            pass
+
+    if search:
+        query = query.filter(FretInvoice.invoice_number.contains(search))
+
+    total = query.count()
+    invoices = query.order_by(FretInvoice.invoice_date.desc()).offset(skip).limit(limit).all()
+
+    result = []
+    for inv in invoices:
+        # Count matched FDDQ
+        matched_count = db.query(InvoiceMatch).filter(
+            InvoiceMatch.fret_invoice_id == inv.id
+        ).count()
+
+        # Sum matched FDDQ amounts
+        matched_fddq = db.query(FddqInvoice).join(
+            InvoiceMatch, InvoiceMatch.fddq_invoice_id == FddqInvoice.id
+        ).filter(InvoiceMatch.fret_invoice_id == inv.id).all()
+
+        total_fddq_amount = sum(f.amount or 0 for f in matched_fddq)
+
+        result.append({
+            "id": inv.id,
+            "invoice_number": inv.invoice_number,
+            "sequence_number": inv.sequence_number,
+            "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
+            "due_date": inv.due_date.isoformat() if inv.due_date else None,
+            "amount": float(inv.amount) if inv.amount else None,
+            "currency": inv.currency,
+            "status": inv.status,
+            "matched_fddq_count": matched_count,
+            "total_fddq_amount": float(total_fddq_amount)
+        })
+
+    return {
+        "invoices": result,
+        "total": total,
+        "skip": skip,
+        "limit": limit
+    }
+
+
+@app.get("/api/invoices/fret/{invoice_id}")
+def get_fret_invoice(invoice_id: int, db: Session = Depends(get_db)):
+    """Get detailed FRET invoice with matched FDDQ."""
+    matcher = InvoiceMatcher(db)
+    result = matcher.get_fret_with_matches(invoice_id)
+
+    if not result:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    return result
+
+
+# ============== FDDQ Invoice Endpoints ==============
+
+@app.get("/api/invoices/fddq")
+def list_fddq_invoices(
+    matched: Optional[bool] = Query(None, description="Filter by matched status"),
+    status: Optional[str] = Query(None, description="Filter by payment status"),
+    search: Optional[str] = Query(None, description="Search in invoice number or AWB"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db)
+):
+    """List FDDQ invoices with optional filters."""
+    query = db.query(FddqInvoice)
+
+    if status:
+        query = query.filter(FddqInvoice.status == status)
+
+    if search:
+        query = query.filter(
+            or_(
+                FddqInvoice.invoice_number.contains(search),
+                FddqInvoice.awb_number.contains(search)
+            )
+        )
+
+    if matched is not None:
+        matched_ids = db.query(InvoiceMatch.fddq_invoice_id).distinct()
+        if matched:
+            query = query.filter(FddqInvoice.id.in_(matched_ids))
+        else:
+            query = query.filter(FddqInvoice.id.notin_(matched_ids))
+
+    total = query.count()
+    invoices = query.order_by(FddqInvoice.invoice_date.desc()).offset(skip).limit(limit).all()
+
+    result = []
+    for inv in invoices:
+        # Check if matched
+        is_matched = db.query(InvoiceMatch).filter(
+            InvoiceMatch.fddq_invoice_id == inv.id
+        ).first() is not None
+
+        # Get matched FRET invoice numbers
+        matched_fret = []
+        if is_matched:
+            matches = db.query(InvoiceMatch).filter(
+                InvoiceMatch.fddq_invoice_id == inv.id
+            ).all()
+            for m in matches:
+                fret = db.query(FretInvoice).filter(FretInvoice.id == m.fret_invoice_id).first()
+                if fret:
+                    matched_fret.append(fret.invoice_number)
+
+        result.append({
+            "id": inv.id,
+            "invoice_number": inv.invoice_number,
+            "awb_number": inv.awb_number,
+            "ddq_reference": inv.ddq_reference,
+            "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
+            "due_date": inv.due_date.isoformat() if inv.due_date else None,
+            "amount": float(inv.amount) if inv.amount else None,
+            "customs_value": float(inv.customs_value) if inv.customs_value else None,
+            "currency": inv.currency,
+            "status": inv.status,
+            "shipper_name": inv.shipper_name,
+            "is_matched": is_matched,
+            "matched_fret": matched_fret
+        })
+
+    return {
+        "invoices": result,
+        "total": total,
+        "skip": skip,
+        "limit": limit
+    }
+
+
+@app.get("/api/invoices/fddq/{invoice_id}")
+def get_fddq_invoice(invoice_id: int, db: Session = Depends(get_db)):
+    """Get detailed FDDQ invoice."""
+    inv = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    # Get matched FRET invoices
+    matches = db.query(InvoiceMatch).filter(
+        InvoiceMatch.fddq_invoice_id == inv.id
+    ).all()
+
+    matched_fret = []
+    for m in matches:
+        fret = db.query(FretInvoice).filter(FretInvoice.id == m.fret_invoice_id).first()
+        if fret:
+            matched_fret.append({
+                "id": fret.id,
+                "invoice_number": fret.invoice_number,
+                "amount": float(fret.amount) if fret.amount else None,
+                "invoice_date": fret.invoice_date.isoformat() if fret.invoice_date else None
+            })
+
+    return {
+        "invoice": {
+            "id": inv.id,
+            "invoice_number": inv.invoice_number,
+            "awb_number": inv.awb_number,
+            "ddq_reference": inv.ddq_reference,
+            "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
+            "due_date": inv.due_date.isoformat() if inv.due_date else None,
+            "amount": float(inv.amount) if inv.amount else None,
+            "customs_value": float(inv.customs_value) if inv.customs_value else None,
+            "currency": inv.currency,
+            "status": inv.status,
+            "shipper_name": inv.shipper_name,
+            "shipper_address": inv.shipper_address
+        },
+        "matched_fret": matched_fret
+    }
+
+
+@app.get("/api/invoices/fddq/orphans")
+def list_orphan_fddq(db: Session = Depends(get_db)):
+    """Get FDDQ invoices without matching FRET invoices."""
+    matcher = InvoiceMatcher(db)
+    return {"invoices": matcher.get_orphan_fddq()}
+
+
+# ============== PDF Download Endpoints ==============
+
+@app.get("/api/pdf/fret/{invoice_id}")
+def download_fret_pdf(invoice_id: int, db: Session = Depends(get_db)):
+    """Download FRET invoice PDF."""
+    inv = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
+
+    if not inv or not inv.pdf_path:
+        raise HTTPException(status_code=404, detail="PDF not found")
+
+    path = Path(inv.pdf_path)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="PDF file not found")
+
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=f"{inv.invoice_number}.pdf"
+    )
+
+
+@app.get("/api/pdf/fddq/{invoice_id}")
+def download_fddq_pdf(invoice_id: int, db: Session = Depends(get_db)):
+    """Download FDDQ invoice PDF."""
+    inv = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+
+    if not inv or not inv.pdf_path:
+        raise HTTPException(status_code=404, detail="PDF not found")
+
+    path = Path(inv.pdf_path)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="PDF file not found")
+
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=f"{inv.invoice_number}.pdf"
+    )
+
+
+@app.get("/api/pdf/document/{document_id}")
+def download_document_pdf(document_id: int, db: Session = Depends(get_db)):
+    """Download OB/IB document PDF."""
+    doc = db.query(FretDocument).filter(FretDocument.id == document_id).first()
+
+    if not doc or not doc.pdf_path:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    path = Path(doc.pdf_path)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Document file not found")
+
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=doc.document_name
+    )
+
+
+# ============== AWB Endpoints ==============
+
+@app.get("/api/awb/{awb_number}")
+def search_awb(awb_number: str, db: Session = Depends(get_db)):
+    """Search for an AWB across all invoices."""
+    # Find in AWB entries (from FRET documents)
+    awb_entries = db.query(AwbEntry).filter(
+        AwbEntry.awb_number == awb_number
+    ).all()
+
+    # Find in FDDQ invoices
+    fddq_invoices = db.query(FddqInvoice).filter(
+        FddqInvoice.awb_number == awb_number
+    ).all()
+
+    # Get related FRET invoices
+    fret_ids = set()
+    for entry in awb_entries:
+        doc = entry.fret_document
+        if doc:
+            fret_ids.add(doc.fret_invoice_id)
+
+    fret_invoices = db.query(FretInvoice).filter(
+        FretInvoice.id.in_(fret_ids)
+    ).all()
+
+    return {
+        "awb_number": awb_number,
+        "fret_invoices": [
+            {
+                "id": f.id,
+                "invoice_number": f.invoice_number,
+                "amount": float(f.amount) if f.amount else None,
+                "invoice_date": f.invoice_date.isoformat() if f.invoice_date else None
+            }
+            for f in fret_invoices
+        ],
+        "fddq_invoices": [
+            {
+                "id": f.id,
+                "invoice_number": f.invoice_number,
+                "amount": float(f.amount) if f.amount else None,
+                "invoice_date": f.invoice_date.isoformat() if f.invoice_date else None
+            }
+            for f in fddq_invoices
+        ],
+        "shipment_details": [
+            {
+                "date": e.shipment_date.isoformat() if e.shipment_date else None,
+                "origin": e.origin,
+                "destination": e.destination,
+                "pieces": e.pieces,
+                "weight": float(e.weight) if e.weight else None,
+                "total": float(e.total_amount) if e.total_amount else None,
+                "shipper": e.shipper_name,
+                "consignee": e.consignee_name
+            }
+            for e in awb_entries
+        ]
+    }
+
+
+# ============== Health Check ==============
+
+@app.get("/api/health")
+def health_check():
+    """Health check endpoint."""
+    return {"status": "healthy", "timestamp": datetime.utcnow().isoformat()}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)

@@ -1,0 +1,72 @@
+/**
+ * API client for DHL Invoice Matcher backend
+ */
+
+const API_BASE = '/api'
+
+async function fetchApi(endpoint, options = {}) {
+  const response = await fetch(`${API_BASE}${endpoint}`, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...options.headers,
+    },
+    ...options,
+  })
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: 'Unknown error' }))
+    throw new Error(error.detail || `HTTP ${response.status}`)
+  }
+
+  return response.json()
+}
+
+// Stats
+export const fetchStats = () => fetchApi('/stats')
+
+// Sync
+export const startSync = () => fetchApi('/sync', { method: 'POST' })
+export const getSyncStatus = (syncId) => fetchApi(`/sync/status/${syncId}`)
+
+// FRET Invoices
+export const fetchFretInvoices = (params = {}) => {
+  const searchParams = new URLSearchParams()
+  if (params.status) searchParams.set('status', params.status)
+  if (params.from) searchParams.set('from', params.from)
+  if (params.to) searchParams.set('to', params.to)
+  if (params.search) searchParams.set('search', params.search)
+  if (params.skip) searchParams.set('skip', params.skip)
+  if (params.limit) searchParams.set('limit', params.limit)
+
+  const query = searchParams.toString()
+  return fetchApi(`/invoices/fret${query ? `?${query}` : ''}`)
+}
+
+export const fetchFretInvoice = (id) => fetchApi(`/invoices/fret/${id}`)
+
+// FDDQ Invoices
+export const fetchFddqInvoices = (params = {}) => {
+  const searchParams = new URLSearchParams()
+  if (params.matched !== undefined) searchParams.set('matched', params.matched)
+  if (params.status) searchParams.set('status', params.status)
+  if (params.search) searchParams.set('search', params.search)
+  if (params.skip) searchParams.set('skip', params.skip)
+  if (params.limit) searchParams.set('limit', params.limit)
+
+  const query = searchParams.toString()
+  return fetchApi(`/invoices/fddq${query ? `?${query}` : ''}`)
+}
+
+export const fetchFddqInvoice = (id) => fetchApi(`/invoices/fddq/${id}`)
+export const fetchOrphanFddq = () => fetchApi('/invoices/fddq/orphans')
+
+// AWB Search
+export const searchAwb = (awbNumber) => fetchApi(`/awb/${awbNumber}`)
+
+// PDF URLs
+export const getFretPdfUrl = (id) => `${API_BASE}/pdf/fret/${id}`
+export const getFddqPdfUrl = (id) => `${API_BASE}/pdf/fddq/${id}`
+export const getDocumentPdfUrl = (id) => `${API_BASE}/pdf/document/${id}`
+
+// Health
+export const healthCheck = () => fetchApi('/health')

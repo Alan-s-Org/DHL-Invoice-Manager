@@ -1,0 +1,319 @@
+"""Matching logic for linking FRET and FDDQ invoices via AWB numbers."""
+from datetime import datetime
+from sqlalchemy.orm import Session
+from sqlalchemy import func
+
+from .models import (
+    FretInvoice, FretDocument, AwbEntry,
+    FddqInvoice, InvoiceMatch, SyncLog
+)
+from .pdf_parser import PdfParser
+
+
+class InvoiceMatcher:
+    """Service for matching FRET and FDDQ invoices."""
+
+    def __init__(self, db: Session):
+        self.db = db
+
+    def run_matching(self) -> dict:
+        """
+        Run the complete matching process.
+
+        Algorithm:
+        1. Get all AWB numbers from parsed FRET documents
+        2. Get all FDDQ invoices with AWB numbers
+        3. Match FDDQ to FRET via common AWB
+        4. Create InvoiceMatch records
+
+        Returns:
+            Statistics about the matching process
+        """
+        stats = {
+            "total_awbs_in_fret": 0,
+            "total_fddq_with_awb": 0,
+            "new_matches_created": 0,
+            "existing_matches": 0,
+            "orphan_fddq": 0
+        }
+
+        # Get all AWB entries from FRET documents, grouped by AWB number
+        awb_to_fret = {}
+        awb_entries = self.db.query(AwbEntry).all()
+
+        for entry in awb_entries:
+            if entry.awb_number:
+                # Get the FRET invoice ID through the document
+                doc = entry.fret_document
+                if doc and doc.fret_invoice_id:
+                    if entry.awb_number not in awb_to_fret:
+                        awb_to_fret[entry.awb_number] = set()
+                    awb_to_fret[entry.awb_number].add(doc.fret_invoice_id)
+
+        stats["total_awbs_in_fret"] = len(awb_to_fret)
+
+        # Get all FDDQ invoices with AWB numbers
+        fddq_invoices = self.db.query(FddqInvoice).filter(
+            FddqInvoice.awb_number.isnot(None)
+        ).all()
+
+        stats["total_fddq_with_awb"] = len(fddq_invoices)
+
+        # Match each FDDQ to FRET invoices
+        for fddq in fddq_invoices:
+            if fddq.awb_number in awb_to_fret:
+                fret_ids = awb_to_fret[fddq.awb_number]
+
+                for fret_id in fret_ids:
+                    # Check if match already exists
+                    existing = self.db.query(InvoiceMatch).filter(
+                        InvoiceMatch.fret_invoice_id == fret_id,
+                        InvoiceMatch.fddq_invoice_id == fddq.id
+                    ).first()
+
+                    if existing:
+                        stats["existing_matches"] += 1
+                    else:
+                        # Create new match
+                        match = InvoiceMatch(
+                            fret_invoice_id=fret_id,
+                            fddq_invoice_id=fddq.id,
+                            awb_number=fddq.awb_number
+                        )
+                        self.db.add(match)
+                        stats["new_matches_created"] += 1
+            else:
+                stats["orphan_fddq"] += 1
+
+        self.db.commit()
+        return stats
+
+    def parse_and_store_document(self, document: FretDocument) -> int:
+        """
+        Parse a FRET document (OB/IB) and store extracted AWB entries.
+
+        Args:
+            document: FretDocument to parse
+
+        Returns:
+            Number of AWB entries extracted
+        """
+        if not document.pdf_path:
+            return 0
+
+        # Parse the PDF
+        awb_data = PdfParser.parse_ob_ib(document.pdf_path)
+
+        # Store each AWB entry
+        count = 0
+        for data in awb_data:
+            # Check if AWB already exists for this document
+            existing = self.db.query(AwbEntry).filter(
+                AwbEntry.fret_document_id == document.id,
+                AwbEntry.awb_number == data["awb_number"]
+            ).first()
+
+            if existing:
+                continue
+
+            # Parse date (DD/MM format, assume current year)
+            shipment_date = None
+            if data.get("date"):
+                try:
+                    day, month = data["date"].split("/")
+                    year = datetime.now().year
+                    shipment_date = datetime(year, int(month), int(day))
+                except (ValueError, TypeError):
+                    pass
+
+            entry = AwbEntry(
+                fret_document_id=document.id,
+                awb_number=data["awb_number"],
+                shipment_date=shipment_date,
+                origin=data.get("origin"),
+                destination=data.get("destination"),
+                pieces=data.get("pieces"),
+                weight=data.get("weight"),
+                total_amount=data.get("total_amount"),
+                currency="USD",
+                shipper_name=data.get("shipper_name"),
+                consignee_name=data.get("consignee_name"),
+            )
+            self.db.add(entry)
+            count += 1
+
+        # Mark document as parsed
+        document.parsed = True
+        self.db.commit()
+
+        return count
+
+    def update_fddq_awb(self, fddq: FddqInvoice) -> bool:
+        """
+        Parse FDDQ PDF to extract and update AWB number.
+
+        Args:
+            fddq: FddqInvoice to update
+
+        Returns:
+            True if AWB was found and updated
+        """
+        if not fddq.pdf_path:
+            return False
+
+        data = PdfParser.parse_fddq(fddq.pdf_path)
+
+        if data.get("awb_number"):
+            fddq.awb_number = data["awb_number"]
+
+        if data.get("ddq_reference"):
+            fddq.ddq_reference = data["ddq_reference"]
+
+        if data.get("customs_value"):
+            fddq.customs_value = data["customs_value"]
+
+        if data.get("shipper_name"):
+            fddq.shipper_name = data["shipper_name"]
+
+        self.db.commit()
+        return fddq.awb_number is not None
+
+    def get_matching_stats(self) -> dict:
+        """
+        Get statistics about invoice matching.
+
+        Returns:
+            Dictionary with matching statistics
+        """
+        total_fret = self.db.query(FretInvoice).count()
+        total_fddq = self.db.query(FddqInvoice).count()
+
+        # FDDQ with matches
+        matched_fddq = self.db.query(FddqInvoice).join(
+            InvoiceMatch, InvoiceMatch.fddq_invoice_id == FddqInvoice.id
+        ).distinct().count()
+
+        # FDDQ without matches (orphans)
+        unmatched_fddq = total_fddq - matched_fddq
+
+        # Total amounts
+        fret_amount = self.db.query(func.sum(FretInvoice.amount)).scalar() or 0
+        fddq_amount = self.db.query(func.sum(FddqInvoice.amount)).scalar() or 0
+
+        # Total AWBs extracted
+        total_awbs = self.db.query(AwbEntry).count()
+
+        # Last sync
+        last_sync = self.db.query(SyncLog).order_by(
+            SyncLog.completed_at.desc()
+        ).first()
+
+        return {
+            "total_fret": total_fret,
+            "total_fddq": total_fddq,
+            "matched_fddq": matched_fddq,
+            "unmatched_fddq": unmatched_fddq,
+            "total_fret_amount": float(fret_amount),
+            "total_fddq_amount": float(fddq_amount),
+            "total_awbs": total_awbs,
+            "last_sync": last_sync.completed_at.isoformat() if last_sync and last_sync.completed_at else None
+        }
+
+    def get_fret_with_matches(self, fret_id: int) -> dict:
+        """
+        Get a FRET invoice with all its matched FDDQ invoices.
+
+        Args:
+            fret_id: FRET invoice ID
+
+        Returns:
+            Dictionary with FRET invoice and matched FDDQ details
+        """
+        fret = self.db.query(FretInvoice).filter(
+            FretInvoice.id == fret_id
+        ).first()
+
+        if not fret:
+            return None
+
+        # Get all AWB entries from this FRET's documents
+        awb_entries = []
+        for doc in fret.documents:
+            for entry in doc.awb_entries:
+                awb_entries.append({
+                    "awb_number": entry.awb_number,
+                    "date": entry.shipment_date.isoformat() if entry.shipment_date else None,
+                    "origin": entry.origin,
+                    "destination": entry.destination,
+                    "pieces": entry.pieces,
+                    "weight": float(entry.weight) if entry.weight else None,
+                    "total": float(entry.total_amount) if entry.total_amount else None,
+                    "shipper": entry.shipper_name,
+                    "consignee": entry.consignee_name
+                })
+
+        # Get matched FDDQ invoices
+        matched_fddq = []
+        for match in fret.matches:
+            fddq = match.fddq_invoice
+            matched_fddq.append({
+                "id": fddq.id,
+                "invoice_number": fddq.invoice_number,
+                "awb_number": fddq.awb_number,
+                "amount": float(fddq.amount) if fddq.amount else None,
+                "invoice_date": fddq.invoice_date.isoformat() if fddq.invoice_date else None,
+                "status": fddq.status,
+                "ddq_reference": fddq.ddq_reference
+            })
+
+        return {
+            "invoice": {
+                "id": fret.id,
+                "invoice_number": fret.invoice_number,
+                "sequence_number": fret.sequence_number,
+                "invoice_date": fret.invoice_date.isoformat() if fret.invoice_date else None,
+                "due_date": fret.due_date.isoformat() if fret.due_date else None,
+                "amount": float(fret.amount) if fret.amount else None,
+                "status": fret.status
+            },
+            "documents": [
+                {
+                    "id": doc.id,
+                    "name": doc.document_name,
+                    "type": doc.document_type,
+                    "awb_count": len(doc.awb_entries)
+                }
+                for doc in fret.documents
+            ],
+            "awb_entries": awb_entries,
+            "matched_fddq": matched_fddq,
+            "total_fddq_amount": sum(f["amount"] or 0 for f in matched_fddq)
+        }
+
+    def get_orphan_fddq(self) -> list[dict]:
+        """
+        Get all FDDQ invoices without matching FRET invoices.
+
+        Returns:
+            List of orphan FDDQ invoice dictionaries
+        """
+        # Subquery to get FDDQ IDs that have matches
+        matched_ids = self.db.query(InvoiceMatch.fddq_invoice_id).distinct()
+
+        # Get FDDQ that are not in matched_ids
+        orphans = self.db.query(FddqInvoice).filter(
+            FddqInvoice.id.notin_(matched_ids)
+        ).all()
+
+        return [
+            {
+                "id": fddq.id,
+                "invoice_number": fddq.invoice_number,
+                "awb_number": fddq.awb_number,
+                "amount": float(fddq.amount) if fddq.amount else None,
+                "invoice_date": fddq.invoice_date.isoformat() if fddq.invoice_date else None,
+                "status": fddq.status,
+                "shipper_name": fddq.shipper_name
+            }
+            for fddq in orphans
+        ]
