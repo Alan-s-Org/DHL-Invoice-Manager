@@ -21,7 +21,8 @@ import shutil
 from .database import get_db, init_db, engine, SessionLocal
 from .models import (
     FretInvoice, FretDocument, AwbEntry,
-    FddqInvoice, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base
+    FddqInvoice, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base,
+    Shipment, ShipmentCost, ShipmentNote, SyncTask, AppSetting
 )
 from .matcher import InvoiceMatcher
 from .odoo_client import OdooClient
@@ -29,6 +30,7 @@ from .pdf_parser import PdfParser
 from .exchange_rate import get_usd_eur_rate, usd_to_eur, get_cached_rate
 from .sync_manager import sync_manager, SyncProgress, SyncPhase
 from pydantic import BaseModel
+from sqlalchemy import func, desc
 
 load_dotenv()
 
@@ -1218,6 +1220,319 @@ async def get_fret_shipments(fret_id: int, db: Session = Depends(get_db)):
             "fret_eur": total_fret_eur,
             "fddq_eur": total_fddq_eur,
             "grand_total_eur": total_fret_eur + total_fddq_eur
+        }
+    }
+
+
+# ============== AWB-Centric Shipment Endpoints ==============
+
+@app.get("/api/v2/shipments")
+async def list_shipments(
+    status: Optional[str] = Query(None, description="Filter by status: paid, unpaid, partial"),
+    search: Optional[str] = Query(None, description="Search AWB, shipper, consignee"),
+    from_date: Optional[str] = Query(None, description="From date (YYYY-MM-DD)"),
+    to_date: Optional[str] = Query(None, description="To date (YYYY-MM-DD)"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db)
+):
+    """List all shipments with their costs."""
+    query = db.query(Shipment)
+
+    if search:
+        query = query.filter(
+            or_(
+                Shipment.awb_number.contains(search),
+                Shipment.shipper_name.contains(search),
+                Shipment.consignee_name.contains(search),
+                Shipment.origin.contains(search),
+                Shipment.destination.contains(search)
+            )
+        )
+
+    if status:
+        if status == "paid":
+            query = query.filter(
+                Shipment.fret_status == "paid",
+                Shipment.fddq_status == "paid"
+            )
+        elif status == "unpaid":
+            query = query.filter(
+                or_(
+                    Shipment.fret_status == "unpaid",
+                    Shipment.fddq_status == "unpaid"
+                )
+            )
+
+    if from_date:
+        query = query.filter(Shipment.shipment_date >= from_date)
+    if to_date:
+        query = query.filter(Shipment.shipment_date <= to_date)
+
+    total = query.count()
+    shipments = query.order_by(desc(Shipment.shipment_date)).offset(skip).limit(limit).all()
+
+    result = []
+    for ship in shipments:
+        # Get costs
+        costs = db.query(ShipmentCost).filter(ShipmentCost.shipment_id == ship.id).all()
+
+        fret_costs = [c for c in costs if c.cost_type == "fret"]
+        fddq_costs = [c for c in costs if c.cost_type == "fddq"]
+
+        result.append({
+            "id": ship.id,
+            "awb_number": ship.awb_number,
+            "shipment_date": ship.shipment_date.isoformat() if ship.shipment_date else None,
+            "origin": ship.origin,
+            "destination": ship.destination,
+            "shipper_name": ship.shipper_name,
+            "consignee_name": ship.consignee_name,
+            "pieces": ship.pieces,
+            "weight_kg": float(ship.weight_kg) if ship.weight_kg else None,
+            "service_type": ship.service_type,
+            "description": ship.description,
+            "total_fret_usd": float(ship.total_fret_usd) if ship.total_fret_usd else 0,
+            "total_fret_eur": float(ship.total_fret_eur) if ship.total_fret_eur else 0,
+            "total_fddq_eur": float(ship.total_fddq_eur) if ship.total_fddq_eur else 0,
+            "total_cost_eur": float(ship.total_cost_eur) if ship.total_cost_eur else 0,
+            "fret_status": ship.fret_status,
+            "fddq_status": ship.fddq_status,
+            "fret_invoices": [
+                {
+                    "id": c.id,
+                    "invoice_number": c.invoice_number,
+                    "amount": float(c.amount) if c.amount else 0,
+                    "amount_eur": float(c.amount_eur) if c.amount_eur else 0,
+                    "currency": c.currency,
+                    "status": c.status,
+                    "pdf_path": c.pdf_path
+                } for c in fret_costs
+            ],
+            "fddq_invoices": [
+                {
+                    "id": c.id,
+                    "invoice_number": c.invoice_number,
+                    "amount_eur": float(c.amount_eur) if c.amount_eur else 0,
+                    "status": c.status,
+                    "payment_link": c.payment_link,
+                    "pdf_path": c.pdf_path
+                } for c in fddq_costs
+            ],
+        })
+
+    return {
+        "shipments": result,
+        "total": total,
+        "skip": skip,
+        "limit": limit
+    }
+
+
+@app.get("/api/v2/shipments/{shipment_id}")
+async def get_shipment_detail(shipment_id: int, db: Session = Depends(get_db)):
+    """Get detailed shipment info."""
+    ship = db.query(Shipment).filter(Shipment.id == shipment_id).first()
+    if not ship:
+        raise HTTPException(status_code=404, detail="Shipment not found")
+
+    costs = db.query(ShipmentCost).filter(ShipmentCost.shipment_id == ship.id).all()
+    notes = db.query(ShipmentNote).filter(ShipmentNote.shipment_id == ship.id).order_by(desc(ShipmentNote.created_at)).all()
+
+    return {
+        "id": ship.id,
+        "awb_number": ship.awb_number,
+        "shipment_date": ship.shipment_date.isoformat() if ship.shipment_date else None,
+        "origin": ship.origin,
+        "destination": ship.destination,
+        "shipper": {
+            "name": ship.shipper_name,
+            "address": ship.shipper_address,
+            "city": ship.shipper_city,
+            "country": ship.shipper_country
+        },
+        "consignee": {
+            "name": ship.consignee_name,
+            "address": ship.consignee_address,
+            "city": ship.consignee_city,
+            "country": ship.consignee_country
+        },
+        "pieces": ship.pieces,
+        "weight_kg": float(ship.weight_kg) if ship.weight_kg else None,
+        "service_type": ship.service_type,
+        "description": ship.description,
+        "totals": {
+            "fret_usd": float(ship.total_fret_usd) if ship.total_fret_usd else 0,
+            "fret_eur": float(ship.total_fret_eur) if ship.total_fret_eur else 0,
+            "fddq_eur": float(ship.total_fddq_eur) if ship.total_fddq_eur else 0,
+            "total_eur": float(ship.total_cost_eur) if ship.total_cost_eur else 0,
+        },
+        "fret_status": ship.fret_status,
+        "fddq_status": ship.fddq_status,
+        "costs": [
+            {
+                "id": c.id,
+                "type": c.cost_type,
+                "invoice_number": c.invoice_number,
+                "invoice_date": c.invoice_date.isoformat() if c.invoice_date else None,
+                "due_date": c.due_date.isoformat() if c.due_date else None,
+                "amount": float(c.amount) if c.amount else 0,
+                "currency": c.currency,
+                "amount_eur": float(c.amount_eur) if c.amount_eur else 0,
+                "exchange_rate": float(c.exchange_rate) if c.exchange_rate else None,
+                "status": c.status,
+                "payment_link": c.payment_link,
+                "source_document": c.source_document,
+                "pdf_path": c.pdf_path
+            } for c in costs
+        ],
+        "notes": [
+            {
+                "id": n.id,
+                "content": n.content,
+                "created_at": n.created_at.isoformat() if n.created_at else None
+            } for n in notes
+        ]
+    }
+
+
+@app.get("/api/v2/accounting/summary")
+async def get_accounting_summary_v2(
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+    db: Session = Depends(get_db)
+):
+    """Get accounting summary with paid/pending breakdown."""
+    # Default to current year/month
+    if year is None:
+        year = datetime.now().year
+    if month is None:
+        month = datetime.now().month
+
+    # Query all shipments for the period
+    query = db.query(Shipment)
+
+    # Note: This will be based on shipment_date - you might want invoice_date
+    # For now, let's use shipment costs with invoice_date
+
+    # Get all costs for the period
+    costs_query = db.query(ShipmentCost)
+    if year and month:
+        from datetime import date
+        start_date = date(year, month, 1)
+        if month == 12:
+            end_date = date(year + 1, 1, 1)
+        else:
+            end_date = date(year, month + 1, 1)
+        costs_query = costs_query.filter(
+            ShipmentCost.invoice_date >= start_date,
+            ShipmentCost.invoice_date < end_date
+        )
+    elif year:
+        from datetime import date
+        start_date = date(year, 1, 1)
+        end_date = date(year + 1, 1, 1)
+        costs_query = costs_query.filter(
+            ShipmentCost.invoice_date >= start_date,
+            ShipmentCost.invoice_date < end_date
+        )
+
+    costs = costs_query.all()
+
+    # Calculate totals
+    fret_paid = sum(float(c.amount_eur or 0) for c in costs if c.cost_type == "fret" and c.status == "paid")
+    fret_unpaid = sum(float(c.amount_eur or 0) for c in costs if c.cost_type == "fret" and c.status != "paid")
+    fddq_paid = sum(float(c.amount_eur or 0) for c in costs if c.cost_type == "fddq" and c.status == "paid")
+    fddq_unpaid = sum(float(c.amount_eur or 0) for c in costs if c.cost_type == "fddq" and c.status != "paid")
+
+    total_paid = fret_paid + fddq_paid
+    total_unpaid = fret_unpaid + fddq_unpaid
+
+    # Get overdue invoices
+    today = datetime.now().date()
+    overdue = [c for c in costs if c.status != "paid" and c.due_date and c.due_date < today]
+
+    return {
+        "period": {
+            "year": year,
+            "month": month
+        },
+        "fret": {
+            "paid": round(fret_paid, 2),
+            "unpaid": round(fret_unpaid, 2),
+            "total": round(fret_paid + fret_unpaid, 2),
+            "count_paid": len([c for c in costs if c.cost_type == "fret" and c.status == "paid"]),
+            "count_unpaid": len([c for c in costs if c.cost_type == "fret" and c.status != "paid"])
+        },
+        "fddq": {
+            "paid": round(fddq_paid, 2),
+            "unpaid": round(fddq_unpaid, 2),
+            "total": round(fddq_paid + fddq_unpaid, 2),
+            "count_paid": len([c for c in costs if c.cost_type == "fddq" and c.status == "paid"]),
+            "count_unpaid": len([c for c in costs if c.cost_type == "fddq" and c.status != "paid"])
+        },
+        "totals": {
+            "paid": round(total_paid, 2),
+            "unpaid": round(total_unpaid, 2),
+            "total": round(total_paid + total_unpaid, 2)
+        },
+        "overdue": {
+            "count": len(overdue),
+            "amount": round(sum(float(c.amount_eur or 0) for c in overdue), 2)
+        }
+    }
+
+
+@app.get("/api/sync/current")
+def get_current_sync(db: Session = Depends(get_db)):
+    """Get current running sync task (persists across page reloads)."""
+    # Check for running sync
+    running_sync = db.query(SyncTask).filter(SyncTask.status == "running").first()
+
+    if not running_sync:
+        # Check for recently completed
+        recent = db.query(SyncTask).filter(
+            SyncTask.status.in_(["completed", "error"])
+        ).order_by(desc(SyncTask.completed_at)).first()
+
+        if recent and recent.completed_at:
+            # If completed within last 5 seconds, return it
+            delta = datetime.utcnow() - recent.completed_at
+            if delta.total_seconds() < 5:
+                return _sync_task_to_dict(recent)
+
+        return {"status": "idle", "task": None}
+
+    return _sync_task_to_dict(running_sync)
+
+
+def _sync_task_to_dict(task: SyncTask) -> dict:
+    """Convert SyncTask to dict for API response."""
+    return {
+        "status": task.status,
+        "task": {
+            "id": task.id,
+            "phase": task.phase,
+            "message": task.message,
+            "progress_percent": task.progress_percent,
+            "fret": {
+                "total": task.fret_total,
+                "processed": task.fret_processed,
+                "new": task.fret_new
+            },
+            "fddq": {
+                "total": task.fddq_total,
+                "processed": task.fddq_processed,
+                "new": task.fddq_new
+            },
+            "documents": {
+                "total": task.documents_total,
+                "parsed": task.documents_parsed
+            },
+            "shipments_created": task.shipments_created,
+            "error_message": task.error_message,
+            "started_at": task.started_at.isoformat() if task.started_at else None,
+            "completed_at": task.completed_at.isoformat() if task.completed_at else None
         }
     }
 

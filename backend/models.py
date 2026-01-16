@@ -211,3 +211,169 @@ class InvoiceNote(Base):
 
     def __repr__(self):
         return f"<InvoiceNote {self.id} - {self.invoice_type}:{self.invoice_id}>"
+
+
+# ============== NEW AWB-CENTRIC MODELS ==============
+
+class Shipment(Base):
+    """Central entity: each AWB represents a shipment with all its costs."""
+    __tablename__ = "shipments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    awb_number = Column(String(20), unique=True, nullable=False, index=True)
+
+    # Shipment details
+    shipment_date = Column(Date)
+    origin = Column(String(10))
+    destination = Column(String(10))
+
+    # Shipper info
+    shipper_name = Column(String(200))
+    shipper_address = Column(Text)
+    shipper_city = Column(String(100))
+    shipper_country = Column(String(50))
+
+    # Consignee info
+    consignee_name = Column(String(200))
+    consignee_address = Column(Text)
+    consignee_city = Column(String(100))
+    consignee_country = Column(String(50))
+
+    # Shipment specs
+    pieces = Column(Integer)
+    weight_kg = Column(Numeric(10, 2))
+    service_type = Column(String(50))
+    description = Column(Text)
+
+    # Totals (denormalized for performance)
+    total_fret_usd = Column(Numeric(10, 2), default=0)
+    total_fret_eur = Column(Numeric(10, 2), default=0)
+    total_fddq_eur = Column(Numeric(10, 2), default=0)
+    total_cost_eur = Column(Numeric(10, 2), default=0)
+
+    # Payment status
+    fret_status = Column(String(20), default="unpaid")
+    fddq_status = Column(String(20), default="unpaid")
+
+    # Metadata
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+
+    # Relationships
+    costs = relationship("ShipmentCost", back_populates="shipment", cascade="all, delete-orphan")
+    notes = relationship("ShipmentNote", back_populates="shipment", cascade="all, delete-orphan")
+
+    def __repr__(self):
+        return f"<Shipment AWB:{self.awb_number}>"
+
+
+class ShipmentCost(Base):
+    """Individual costs for a shipment (FRET invoice, FDDQ invoice, etc.)."""
+    __tablename__ = "shipment_costs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shipment_id = Column(Integer, ForeignKey("shipments.id"), nullable=False)
+
+    # Cost type
+    cost_type = Column(String(20), nullable=False)  # 'fret', 'fddq'
+
+    # Invoice reference
+    invoice_number = Column(String(50), index=True)
+    invoice_date = Column(Date)
+    due_date = Column(Date)
+
+    # Amounts
+    amount = Column(Numeric(10, 2))
+    currency = Column(String(3), default="EUR")
+    amount_eur = Column(Numeric(10, 2))
+    exchange_rate = Column(Numeric(10, 6))
+
+    # FDDQ specific
+    ddq_reference = Column(String(50))
+    customs_value = Column(Numeric(10, 2))
+
+    # Status
+    status = Column(String(20), default="unpaid")
+    payment_date = Column(Date)
+    payment_link = Column(String(500))
+
+    # Source
+    source_document = Column(String(200))
+    pdf_path = Column(String(500))
+    odoo_id = Column(Integer)
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+
+    # Relationships
+    shipment = relationship("Shipment", back_populates="costs")
+
+    def __repr__(self):
+        return f"<ShipmentCost {self.cost_type}:{self.invoice_number}>"
+
+
+class ShipmentNote(Base):
+    """Notes for shipments."""
+    __tablename__ = "shipment_notes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shipment_id = Column(Integer, ForeignKey("shipments.id"), nullable=False)
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+
+    shipment = relationship("Shipment", back_populates="notes")
+
+    def __repr__(self):
+        return f"<ShipmentNote {self.id}>"
+
+
+class SyncTask(Base):
+    """Background sync task - persists across page reloads."""
+    __tablename__ = "sync_tasks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    task_type = Column(String(50), default="odoo_sync")
+    status = Column(String(20), default="pending")  # pending, running, completed, error
+
+    # Progress (stored in DB for persistence)
+    phase = Column(String(50))
+    message = Column(String(500))
+    progress_percent = Column(Integer, default=0)
+
+    # Counters
+    fret_total = Column(Integer, default=0)
+    fret_processed = Column(Integer, default=0)
+    fret_new = Column(Integer, default=0)
+    fddq_total = Column(Integer, default=0)
+    fddq_processed = Column(Integer, default=0)
+    fddq_new = Column(Integer, default=0)
+    documents_total = Column(Integer, default=0)
+    documents_parsed = Column(Integer, default=0)
+    shipments_created = Column(Integer, default=0)
+
+    # New unpaid (JSON)
+    new_unpaid_json = Column(Text)
+
+    # Errors
+    error_message = Column(Text)
+
+    # Timing
+    started_at = Column(DateTime, default=datetime.utcnow)
+    completed_at = Column(DateTime)
+
+    def __repr__(self):
+        return f"<SyncTask {self.id} - {self.status}>"
+
+
+class AppSetting(Base):
+    """Application settings."""
+    __tablename__ = "app_settings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    key = Column(String(100), unique=True, nullable=False)
+    value = Column(Text)
+    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<AppSetting {self.key}>"
