@@ -274,23 +274,21 @@ class PdfParser:
         """
         Parse an OB_ or IB_ shipment document PDF.
 
-        These documents contain detailed AWB information in tabular format.
-
-        Format typically:
-        DATE ORIG AWB DEST PIECES WEIGHT TYPE CHARGES DISCOUNT TOTAL
-        Plus additional lines with shipper/consignee info
-
-        Args:
-            pdf_path: Path to the OB_/IB_ PDF file
-
-        Returns:
-            Dictionary with:
-            - sequence_number: SBHR... sequence to match with Antelope invoices
-            - account_number: DHL account number
-            - invoice_date: Date of the OB
-            - due_date: Payment due date
-            - total_usd: Total amount in USD
-            - awb_entries: List of AWB entry dictionaries
+        Extracts:
+        - sequence_number: SBHR... sequence to match with Antelope invoices
+        - account_number: DHL account number
+        - invoice_date: Date of the OB
+        - due_date: Payment due date
+        - total_usd: Grand total in USD
+        - awb_entries: List of AWB entry dictionaries with:
+            - awb_number: 10-digit AWB
+            - origin: 3-letter origin code
+            - destination: 3-letter destination code
+            - pieces: Number of pieces
+            - weight: Weight in kg/lb
+            - subtotal_usd: Per-AWB subtotal in USD (from Sub Total line)
+            - shipper_name, shipper_address: Shipper info (from SHPR:)
+            - consignee_name, consignee_address: Consignee info (from CNEE:)
         """
         result = {
             "sequence_number": None,
@@ -300,8 +298,6 @@ class PdfParser:
             "total_usd": None,
             "awb_entries": [],
         }
-        awb_entries = []
-        awb_data_map = {}  # Map AWB -> entry for easy updating
 
         try:
             logger.info(f"[OB] Parsing: {pdf_path}")
@@ -311,38 +307,40 @@ class PdfParser:
                     page_text = page.extract_text() or ""
                     full_text += page_text + "\n"
 
-                logger.debug(f"[OB] Extracted text ({len(full_text)} chars)")
+                logger.debug(f"[OB] Full text:\n{full_text[:2000]}")
 
-                # Extract header information
-                # Sequence number: SEQUENCE NO: SBHR000009080
+                # ============ HEADER INFO ============
+                # SEQUENCE NO: SBHR000009080
                 seq_match = re.search(r"SEQUENCE\s*NO[.:]?\s*([A-Z]{4}\d+)", full_text, re.IGNORECASE)
                 if seq_match:
                     result["sequence_number"] = seq_match.group(1)
-                    logger.info(f"[OB] Found sequence: {result['sequence_number']}")
+                    logger.info(f"[OB] Sequence: {result['sequence_number']}")
 
-                # Account number: ACCOUNT NO.: 733827170
+                # ACCOUNT NO.: 733827170
                 acc_match = re.search(r"ACCOUNT\s*NO[.:]?\s*(\d+)", full_text, re.IGNORECASE)
                 if acc_match:
                     result["account_number"] = acc_match.group(1)
+                    logger.info(f"[OB] Account: {result['account_number']}")
 
-                # Invoice date: INVOICE DATE: 29/12/2025
+                # INVOICE DATE: 29/12/2025
                 inv_date_match = re.search(r"INVOICE\s*DATE[.:]?\s*(\d{2}/\d{2}/\d{4})", full_text, re.IGNORECASE)
                 if inv_date_match:
                     try:
                         result["invoice_date"] = datetime.strptime(inv_date_match.group(1), "%d/%m/%Y")
-                        logger.debug(f"[OB] Invoice date: {result['invoice_date']}")
+                        logger.info(f"[OB] Invoice date: {result['invoice_date']}")
                     except ValueError:
                         pass
 
-                # Due date: DUE DATE: 13/01/2026
+                # DUE DATE: 13/01/2026
                 due_date_match = re.search(r"DUE\s*DATE[.:]?\s*(\d{2}/\d{2}/\d{4})", full_text, re.IGNORECASE)
                 if due_date_match:
                     try:
                         result["due_date"] = datetime.strptime(due_date_match.group(1), "%d/%m/%Y")
+                        logger.info(f"[OB] Due date: {result['due_date']}")
                     except ValueError:
                         pass
 
-                # Total USD: TOTAL USD 419.43
+                # TOTAL USD 419.43
                 total_match = re.search(r"TOTAL\s+USD\s+([\d,]+\.?\d*)", full_text, re.IGNORECASE)
                 if total_match:
                     try:
@@ -351,10 +349,51 @@ class PdfParser:
                     except ValueError:
                         pass
 
-                # Pattern for main AWB line
-                # Format: DATE ORIG AWB DEST PIECES WEIGHT TYPE CHARGES ...
-                # Example: 19/12 SBH 2566927860 ZYP 1 11.00 B 208.95
-                # Extended to capture more fields
+                # ============ AWB ENTRIES ============
+                # Step 1: Find all Sub Total lines to get AWB numbers and their subtotals
+                # Format: "Sub Total * 2566927860 1 11.00 295.48 -147.69 147.79"
+                #         The LAST number is the subtotal for that AWB
+                subtotal_pattern = re.compile(
+                    r"Sub\s*Total\s*\*?\s*(\d{10})\s+"  # AWB number
+                    r"(\d+)\s+"                          # Pieces
+                    r"([\d.]+)\s+"                       # Weight
+                    r"([\d.]+)\s+"                       # Charges
+                    r"(-?[\d.]+)\s+"                     # Discount (can be negative)
+                    r"([\d.]+)",                         # SUBTOTAL (last number)
+                    re.MULTILINE
+                )
+
+                awb_data_map = {}  # AWB -> entry dict
+
+                for match in subtotal_pattern.finditer(full_text):
+                    awb = match.group(1)
+                    pieces = int(match.group(2))
+                    weight = float(match.group(3))
+                    charges = float(match.group(4))
+                    discount = float(match.group(5))
+                    subtotal = float(match.group(6))
+
+                    logger.info(f"[OB] Found Sub Total for AWB {awb}: pieces={pieces}, weight={weight}, charges={charges}, discount={discount}, subtotal={subtotal} USD")
+
+                    awb_data_map[awb] = {
+                        "awb_number": awb,
+                        "pieces": pieces,
+                        "weight": weight,
+                        "charges_usd": charges,
+                        "discount_usd": discount,
+                        "subtotal_usd": subtotal,
+                        "origin": None,
+                        "destination": None,
+                        "product_code": None,
+                        "service_type": None,
+                        "shipper_name": None,
+                        "shipper_address": None,
+                        "consignee_name": None,
+                        "consignee_address": None,
+                    }
+
+                # Step 2: Find AWB data lines (DATE ORIG AWB DEST ...)
+                # Format: "19/12 SBH 2566927860 ZYP 1 11.00 B 208.95"
                 awb_line_pattern = re.compile(
                     r"(\d{2}/\d{2})\s+"    # Date (DD/MM)
                     r"([A-Z]{3})\s+"        # Origin (3 letters)
@@ -362,246 +401,122 @@ class PdfParser:
                     r"([A-Z]{3})\s+"        # Destination (3 letters)
                     r"(\d+)\s+"             # Pieces
                     r"([\d.]+)\s+"          # Weight
-                    r"([A-Z])\s+"           # Product code (P, D, X, B, etc.)
-                    r"([\d.]+)"             # Charges
+                    r"([A-Z])"              # Product code (P, D, X, B, etc.)
                 )
 
-                # Find all AWB entries
-                awb_matches = list(awb_line_pattern.finditer(full_text))
+                for match in awb_line_pattern.finditer(full_text):
+                    awb = match.group(3)
+                    origin = match.group(2)
+                    destination = match.group(4)
+                    product_code = match.group(7)
 
-                for match in awb_matches:
-                    awb_num = match.group(3)
-                    entry = {
-                        "date": match.group(1),
-                        "origin": match.group(2),
-                        "awb_number": awb_num,
-                        "destination": match.group(4),
-                        "pieces": int(match.group(5)),
-                        "weight": float(match.group(6)),
-                        "product_code": match.group(7),
-                        "freight_charges": float(match.group(8)),
-                        "chargeable_weight": None,
-                        "volume_weight": None,
-                        "dimensions": None,
-                        "fuel_surcharge": None,
-                        "other_charges": None,
-                        "discount": None,
-                        "total_amount": None,
-                        "service_type": None,
-                        "shipper_name": None,
-                        "shipper_address": None,
-                        "shipper_city": None,
-                        "shipper_country": None,
-                        "shipper_account": None,
-                        "consignee_name": None,
-                        "consignee_address": None,
-                        "consignee_city": None,
-                        "consignee_country": None,
-                        "description": None,
-                        "reference": None,
-                    }
-                    awb_entries.append(entry)
-                    awb_data_map[awb_num] = entry
-
-                # If no matches with extended pattern, try simpler pattern
-                if not awb_entries:
-                    simple_pattern = re.compile(
-                        r"(\d{2}/\d{2})\s+"  # Date (DD/MM)
-                        r"([A-Z]{3})\s+"      # Origin (3 letters)
-                        r"(\d{10})\s+"        # AWB number (10 digits)
-                        r"([A-Z]{3})\s+"      # Destination (3 letters)
-                        r"(\d+)\s+"           # Pieces
-                        r"([\d.]+)"           # Weight
-                    )
-                    for match in simple_pattern.finditer(full_text):
-                        awb_num = match.group(3)
-                        entry = {
-                            "date": match.group(1),
-                            "origin": match.group(2),
-                            "awb_number": awb_num,
-                            "destination": match.group(4),
+                    if awb in awb_data_map:
+                        awb_data_map[awb]["origin"] = origin
+                        awb_data_map[awb]["destination"] = destination
+                        awb_data_map[awb]["product_code"] = product_code
+                        logger.debug(f"[OB] AWB {awb}: origin={origin}, dest={destination}, product={product_code}")
+                    else:
+                        # AWB found in data line but not in Sub Total - create entry
+                        awb_data_map[awb] = {
+                            "awb_number": awb,
                             "pieces": int(match.group(5)),
                             "weight": float(match.group(6)),
-                            "product_code": None,
-                            "freight_charges": None,
-                            "chargeable_weight": None,
-                            "volume_weight": None,
-                            "dimensions": None,
-                            "fuel_surcharge": None,
-                            "other_charges": None,
-                            "discount": None,
-                            "total_amount": None,
+                            "origin": origin,
+                            "destination": destination,
+                            "product_code": product_code,
+                            "subtotal_usd": None,
                             "service_type": None,
                             "shipper_name": None,
                             "shipper_address": None,
-                            "shipper_city": None,
-                            "shipper_country": None,
-                            "shipper_account": None,
                             "consignee_name": None,
                             "consignee_address": None,
-                            "consignee_city": None,
-                            "consignee_country": None,
-                            "description": None,
-                            "reference": None,
                         }
-                        awb_entries.append(entry)
-                        awb_data_map[awb_num] = entry
+                        logger.debug(f"[OB] AWB {awb} from data line (no Sub Total found)")
 
-                # Extract Sub Total lines for amounts
-                # Format: Sub Total * AWB PIECES WEIGHT CHARGES DISCOUNT [spaces] TOTAL
-                # The TOTAL is the last number on the line
-
-                # Pattern 1: Sub Total * AWBNUMBER ... and capture the LAST decimal on the line
-                subtotal_pattern = re.compile(
-                    r"Sub\s*Total\s*\*?\s*(\d{10})"  # AWB number
-                    r".*?"                            # any characters
-                    r"([\d]+\.[\d]{2})\s*$",          # Last decimal number (TOTAL)
-                    re.MULTILINE
-                )
-
-                for match in subtotal_pattern.finditer(full_text):
-                    awb = match.group(1)
-                    if awb in awb_data_map:
-                        try:
-                            awb_data_map[awb]["total_amount"] = float(match.group(2))
-                        except ValueError:
-                            pass
-
-                # Also try to extract CHARGES and DISCOUNT from Sub Total line
-                # Sub Total * AWB PIECES WEIGHT CHARGES DISCOUNT ... TOTAL
-                subtotal_detailed = re.compile(
-                    r"Sub\s*Total\s*\*?\s*(\d{10})\s+"  # AWB
-                    r"(\d+)\s+"                          # Pieces
-                    r"([\d.]+)\s+"                       # Weight
-                    r"([\d.]+)\s+"                       # Charges
-                    r"(-?[\d.]+)"                        # Discount
-                )
-
-                for match in subtotal_detailed.finditer(full_text):
-                    awb = match.group(1)
-                    if awb in awb_data_map:
-                        awb_data_map[awb]["chargeable_weight"] = float(match.group(3))
-                        # Store charges before discount
-                        charges = float(match.group(4))
-                        discount = float(match.group(5))
-                        awb_data_map[awb]["discount"] = discount
-                        # If total wasn't set, calculate it
-                        if not awb_data_map[awb]["total_amount"]:
-                            awb_data_map[awb]["total_amount"] = charges + discount
-
-                # Pattern 3: Look for AWB followed by amounts in table format
-                # DATE ORIG AWB DEST PCS WEIGHT TYPE ... TOTAL
-                # Find lines containing AWB and extract last decimal number as total
-                for awb, entry in awb_data_map.items():
-                    if entry["total_amount"]:
-                        continue
-
-                    # Look for line with this AWB and extract amounts
-                    awb_line_pattern = re.compile(
-                        rf"{awb}[^\n]*?([\d]+\.[\d]{{2}})\s*$",
-                        re.MULTILINE
-                    )
-                    match = awb_line_pattern.search(full_text)
-                    if match:
-                        try:
-                            entry["total_amount"] = float(match.group(1))
-                        except ValueError:
-                            pass
-
-                # Fallback: Use freight_charges if total_amount still not set
-                for awb, entry in awb_data_map.items():
-                    if not entry["total_amount"] and entry.get("freight_charges"):
-                        entry["total_amount"] = entry["freight_charges"]
-
-                # Extract shipper/consignee info
-                # Multiple patterns to catch different formats
+                # Step 3: Extract SHPR: and CNEE: blocks for each AWB
+                # The document structure has SHPR: and CNEE: that can be on same line or different lines
+                # Pattern: SHPR: [name] CNEE: [name] or just SHPR: [name]
                 lines = full_text.split("\n")
                 current_awb = None
-                in_shipper_block = False
-                in_consignee_block = False
+                current_section = None  # 'shpr' or 'cnee'
                 shipper_lines = []
                 consignee_lines = []
 
-                for i, line in enumerate(lines):
-                    line = line.strip()
+                for line in lines:
+                    line_stripped = line.strip()
 
-                    # Check if this line contains an AWB number
-                    awb_match = re.search(r"\b(\d{10})\b", line)
-                    if awb_match:
-                        awb = awb_match.group(1)
-                        if awb in awb_data_map:
-                            # Save previous shipper/consignee data
-                            if current_awb and current_awb in awb_data_map:
-                                if shipper_lines:
-                                    PdfParser._parse_shipper_block(
-                                        awb_data_map[current_awb], shipper_lines
-                                    )
-                                if consignee_lines:
-                                    PdfParser._parse_consignee_block(
-                                        awb_data_map[current_awb], consignee_lines
-                                    )
-                            current_awb = awb
-                            shipper_lines = []
-                            consignee_lines = []
-                            in_shipper_block = False
-                            in_consignee_block = False
+                    # Check if this line contains an AWB number (start of new AWB block)
+                    awb_in_line = re.search(r"^\d{2}/\d{2}\s+[A-Z]{3}\s+(\d{10})", line_stripped)
+                    if awb_in_line:
+                        # Save previous AWB's data
+                        if current_awb and current_awb in awb_data_map:
+                            if shipper_lines:
+                                awb_data_map[current_awb]["shipper_name"] = shipper_lines[0] if shipper_lines else None
+                                awb_data_map[current_awb]["shipper_address"] = " | ".join(shipper_lines[1:]) if len(shipper_lines) > 1 else None
+                            if consignee_lines:
+                                awb_data_map[current_awb]["consignee_name"] = consignee_lines[0] if consignee_lines else None
+                                awb_data_map[current_awb]["consignee_address"] = " | ".join(consignee_lines[1:]) if len(consignee_lines) > 1 else None
 
-                    # Detect shipper block
-                    if re.search(r"\bSHPR\b", line, re.IGNORECASE):
-                        in_shipper_block = True
-                        in_consignee_block = False
-                        # Extract from same line if present
-                        shpr_match = re.search(r"SHPR[:\s]+(.+)", line, re.IGNORECASE)
-                        if shpr_match:
-                            shipper_lines.append(shpr_match.group(1).strip())
+                        current_awb = awb_in_line.group(1)
+                        shipper_lines = []
+                        consignee_lines = []
+                        current_section = None
                         continue
 
-                    # Detect consignee block
-                    if re.search(r"\bCNEE\b", line, re.IGNORECASE):
-                        in_consignee_block = True
-                        in_shipper_block = False
-                        cnee_match = re.search(r"CNEE[:\s]+(.+)", line, re.IGNORECASE)
-                        if cnee_match:
-                            consignee_lines.append(cnee_match.group(1).strip())
+                    # Check for SHPR: and CNEE: on same line
+                    # Format: "SHPR: Laurent Effel CNEE: Mariel Sholem"
+                    shpr_cnee_match = re.search(r"SHPR[:\s]+(.+?)\s+CNEE[:\s]+(.+)", line_stripped, re.IGNORECASE)
+                    if shpr_cnee_match:
+                        shipper_lines.append(shpr_cnee_match.group(1).strip())
+                        consignee_lines.append(shpr_cnee_match.group(2).strip())
+                        current_section = 'both'  # Collecting both in parallel
                         continue
 
-                    # Detect description
-                    desc_match = re.search(r"DESC[:\s]+(.+)", line, re.IGNORECASE)
-                    if desc_match and current_awb and current_awb in awb_data_map:
-                        awb_data_map[current_awb]["description"] = desc_match.group(1).strip()
-                        in_shipper_block = False
-                        in_consignee_block = False
+                    # Check for SHPR: alone
+                    shpr_match = re.search(r"SHPR[:\s]+(.+)", line_stripped, re.IGNORECASE)
+                    if shpr_match and 'CNEE' not in line_stripped.upper():
+                        shipper_lines.append(shpr_match.group(1).strip())
+                        current_section = 'shpr'
                         continue
 
-                    # Detect reference
-                    ref_match = re.search(r"REF[:\s]+(.+)", line, re.IGNORECASE)
-                    if ref_match and current_awb and current_awb in awb_data_map:
-                        awb_data_map[current_awb]["reference"] = ref_match.group(1).strip()
+                    # Check for CNEE: alone
+                    cnee_match = re.search(r"CNEE[:\s]+(.+)", line_stripped, re.IGNORECASE)
+                    if cnee_match:
+                        consignee_lines.append(cnee_match.group(1).strip())
+                        current_section = 'cnee'
                         continue
 
-                    # Detect dimensions
-                    dim_match = re.search(r"(\d+)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)", line)
-                    if dim_match and current_awb and current_awb in awb_data_map:
-                        awb_data_map[current_awb]["dimensions"] = f"{dim_match.group(1)}x{dim_match.group(2)}x{dim_match.group(3)}"
+                    # Stop collecting at Sub Total or new section
+                    if line_stripped.startswith("Sub Total") or line_stripped.startswith("PROD ") or line_stripped.startswith("REFERENCE"):
+                        current_section = None
+                        continue
 
-                    # Collect lines for shipper/consignee
-                    if in_shipper_block and line and not line.startswith("Sub Total"):
-                        shipper_lines.append(line)
-                    elif in_consignee_block and line and not line.startswith("Sub Total"):
-                        consignee_lines.append(line)
+                    # Collect continuation lines for shipper/consignee
+                    # In OB documents, address might be in two columns (shipper left, consignee right)
+                    if current_section == 'both' and line_stripped and not line_stripped.startswith(("INSURANCE", "PREMIUM", "DEMAND", "FUEL", "GOGREEN")):
+                        # Try to split line into two parts (left=shipper, right=consignee)
+                        # This is tricky - look for large whitespace gap
+                        parts = re.split(r'\s{4,}', line_stripped)
+                        if len(parts) >= 2:
+                            if parts[0].strip():
+                                shipper_lines.append(parts[0].strip())
+                            if parts[1].strip():
+                                consignee_lines.append(parts[1].strip())
+                        elif parts[0].strip():
+                            # Single value - could be either
+                            # Heuristic: if it looks like a city/zip, add to both
+                            shipper_lines.append(parts[0].strip())
 
-                # Process last AWB's shipper/consignee
+                # Save last AWB's data
                 if current_awb and current_awb in awb_data_map:
                     if shipper_lines:
-                        PdfParser._parse_shipper_block(
-                            awb_data_map[current_awb], shipper_lines
-                        )
+                        awb_data_map[current_awb]["shipper_name"] = shipper_lines[0] if shipper_lines else None
+                        awb_data_map[current_awb]["shipper_address"] = " | ".join(shipper_lines[1:]) if len(shipper_lines) > 1 else None
                     if consignee_lines:
-                        PdfParser._parse_consignee_block(
-                            awb_data_map[current_awb], consignee_lines
-                        )
+                        awb_data_map[current_awb]["consignee_name"] = consignee_lines[0] if consignee_lines else None
+                        awb_data_map[current_awb]["consignee_address"] = " | ".join(consignee_lines[1:]) if len(consignee_lines) > 1 else None
 
-                # Try to determine service type from product code
+                # Map product code to service type
                 product_to_service = {
                     'P': 'EXPRESS WORLDWIDE',
                     'D': 'EXPRESS WORLDWIDE DOC',
@@ -615,18 +530,17 @@ class PdfParser:
                     'G': 'ECONOMY SELECT',
                     'W': 'ECONOMY SELECT DOC',
                 }
-                for entry in awb_entries:
+                for awb, entry in awb_data_map.items():
                     if entry.get("product_code") and entry["product_code"] in product_to_service:
                         entry["service_type"] = product_to_service[entry["product_code"]]
 
-                # Store AWB entries in result
-                result["awb_entries"] = awb_entries
-                logger.info(f"[OB] Found {len(awb_entries)} AWB entries: {[e['awb_number'] for e in awb_entries]}")
+                # Convert to list and log results
+                result["awb_entries"] = list(awb_data_map.values())
 
-                # Log subtotals
-                for entry in awb_entries:
-                    if entry.get("total_amount"):
-                        logger.debug(f"[OB] AWB {entry['awb_number']}: {entry['total_amount']} USD")
+                logger.info(f"[OB] Parsed {len(result['awb_entries'])} AWB entries:")
+                for entry in result["awb_entries"]:
+                    logger.info(f"  - AWB {entry['awb_number']}: {entry.get('subtotal_usd')} USD, "
+                               f"SHPR: {entry.get('shipper_name')}, CNEE: {entry.get('consignee_name')}")
 
         except Exception as e:
             logger.error(f"[OB] Error parsing {pdf_path}: {e}")
