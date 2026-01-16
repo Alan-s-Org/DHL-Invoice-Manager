@@ -15,18 +15,22 @@ class FretInvoice(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     invoice_number = Column(String(50), unique=True, nullable=False, index=True)
-    sequence_number = Column(String(50))  # ex: SBHIR00010165
+    sequence_number = Column(String(50), index=True)  # ex: SBHR000009080 - links to OB
     invoice_date = Column(Date)
     due_date = Column(Date)
-    amount = Column(Numeric(10, 2))  # Total TTC
+    amount = Column(Numeric(10, 2))  # Total TTC in EUR
+    amount_usd = Column(Numeric(10, 2))  # Original amount in USD (from OB)
     amount_untaxed = Column(Numeric(10, 2))  # Total HT
     amount_tax = Column(Numeric(10, 2))  # TVA
+    exchange_rate = Column(Numeric(10, 6))  # EUR/USD rate used for conversion
     currency = Column(String(3), default="EUR")
     odoo_status = Column(String(20))  # Status from Odoo (paid/unpaid/overdue)
     status = Column(String(20))  # Computed status (can be overridden by payment proof)
     odoo_id = Column(Integer)
     pdf_path = Column(String(500))
     partner_name = Column(String(200))  # Client name
+    shipment_count = Column(Integer)  # Number of shipments in this invoice
+    total_weight_kg = Column(Numeric(10, 2))  # Total weight in kg
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, onupdate=datetime.utcnow)
 
@@ -46,6 +50,9 @@ class FretDocument(Base):
     fret_invoice_id = Column(Integer, ForeignKey("fret_invoices.id"), nullable=False)
     document_name = Column(String(200))  # OB_1229-p1.pdf
     document_type = Column(String(10))  # OB ou IB
+    sequence_number = Column(String(50), index=True)  # SBHR... from OB header
+    account_number = Column(String(50))  # DHL account number
+    total_usd = Column(Numeric(10, 2))  # Total from OB in USD
     pdf_path = Column(String(500))
     parsed = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -73,14 +80,15 @@ class AwbEntry(Base):
     chargeable_weight = Column(Numeric(10, 2))  # Poids taxable
     volume_weight = Column(Numeric(10, 2))  # Poids volumetrique
     dimensions = Column(String(100))  # LxWxH
-    total_amount = Column(Numeric(10, 2))
+    total_amount = Column(Numeric(10, 2))  # Sub Total in USD from OB
+    total_amount_eur = Column(Numeric(10, 2))  # Converted to EUR using invoice rate
     freight_charges = Column(Numeric(10, 2))  # Frais de transport
     fuel_surcharge = Column(Numeric(10, 2))  # Surcharge carburant
     other_charges = Column(Numeric(10, 2))  # Autres frais
     discount = Column(Numeric(10, 2))  # Remise
     currency = Column(String(3), default="USD")
-    service_type = Column(String(20))  # Express, Economy, etc.
-    product_code = Column(String(10))  # P, D, X, etc.
+    service_type = Column(String(50))  # Express Worldwide, etc.
+    product_code = Column(String(10))  # P, D, X, B, etc.
     shipper_name = Column(String(200))
     shipper_address = Column(Text)
     shipper_city = Column(String(100))

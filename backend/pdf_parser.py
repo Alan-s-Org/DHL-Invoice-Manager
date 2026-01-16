@@ -199,7 +199,7 @@ class PdfParser:
         return result
 
     @staticmethod
-    def parse_ob_ib(pdf_path: str) -> list[dict]:
+    def parse_ob_ib(pdf_path: str) -> dict:
         """
         Parse an OB_ or IB_ shipment document PDF.
 
@@ -213,8 +213,22 @@ class PdfParser:
             pdf_path: Path to the OB_/IB_ PDF file
 
         Returns:
-            List of AWB entry dictionaries
+            Dictionary with:
+            - sequence_number: SBHR... sequence to match with Antelope invoices
+            - account_number: DHL account number
+            - invoice_date: Date of the OB
+            - due_date: Payment due date
+            - total_usd: Total amount in USD
+            - awb_entries: List of AWB entry dictionaries
         """
+        result = {
+            "sequence_number": None,
+            "account_number": None,
+            "invoice_date": None,
+            "due_date": None,
+            "total_usd": None,
+            "awb_entries": [],
+        }
         awb_entries = []
         awb_data_map = {}  # Map AWB -> entry for easy updating
 
@@ -224,6 +238,41 @@ class PdfParser:
                 for page in pdf.pages:
                     page_text = page.extract_text() or ""
                     full_text += page_text + "\n"
+
+                # Extract header information
+                # Sequence number: SEQUENCE NO: SBHR000009080
+                seq_match = re.search(r"SEQUENCE\s*NO[.:]?\s*([A-Z]{4}\d+)", full_text, re.IGNORECASE)
+                if seq_match:
+                    result["sequence_number"] = seq_match.group(1)
+
+                # Account number: ACCOUNT NO.: 733827170
+                acc_match = re.search(r"ACCOUNT\s*NO[.:]?\s*(\d+)", full_text, re.IGNORECASE)
+                if acc_match:
+                    result["account_number"] = acc_match.group(1)
+
+                # Invoice date: INVOICE DATE: 29/12/2025
+                inv_date_match = re.search(r"INVOICE\s*DATE[.:]?\s*(\d{2}/\d{2}/\d{4})", full_text, re.IGNORECASE)
+                if inv_date_match:
+                    try:
+                        result["invoice_date"] = datetime.strptime(inv_date_match.group(1), "%d/%m/%Y")
+                    except ValueError:
+                        pass
+
+                # Due date: DUE DATE: 13/01/2026
+                due_date_match = re.search(r"DUE\s*DATE[.:]?\s*(\d{2}/\d{2}/\d{4})", full_text, re.IGNORECASE)
+                if due_date_match:
+                    try:
+                        result["due_date"] = datetime.strptime(due_date_match.group(1), "%d/%m/%Y")
+                    except ValueError:
+                        pass
+
+                # Total USD: TOTAL USD 419.43
+                total_match = re.search(r"TOTAL\s+USD\s+([\d,]+\.?\d*)", full_text, re.IGNORECASE)
+                if total_match:
+                    try:
+                        result["total_usd"] = float(total_match.group(1).replace(",", ""))
+                    except ValueError:
+                        pass
 
                 # Pattern for main AWB line
                 # Format: DATE ORIG AWB DEST PIECES WEIGHT TYPE CHARGES ...
@@ -485,12 +534,140 @@ class PdfParser:
                     if entry.get("product_code") and entry["product_code"] in product_to_service:
                         entry["service_type"] = product_to_service[entry["product_code"]]
 
+                # Store AWB entries in result
+                result["awb_entries"] = awb_entries
+
         except Exception as e:
             print(f"Error parsing OB/IB PDF {pdf_path}: {e}")
             import traceback
             traceback.print_exc()
 
-        return awb_entries
+        return result
+
+    @staticmethod
+    def parse_antelope_invoice(pdf_path: str) -> dict:
+        """
+        Parse an Antelope DHL invoice (DHL25-xx-xxx format).
+
+        These invoices link to OB documents via sequence number and provide
+        the EUR conversion with exchange rate.
+
+        Args:
+            pdf_path: Path to the Antelope invoice PDF
+
+        Returns:
+            Dictionary with extracted data including sequence_number and exchange_rate
+        """
+        result = {
+            "invoice_number": None,
+            "sequence_number": None,
+            "invoice_date": None,
+            "due_date": None,
+            "shipment_count": None,
+            "total_weight_kg": None,
+            "total_weight_lb": None,
+            "total_eur": None,
+            "exchange_rate": None,
+            "charges_breakdown": {},
+        }
+
+        try:
+            with pdfplumber.open(pdf_path) as pdf:
+                if not pdf.pages:
+                    return result
+
+                text = ""
+                for page in pdf.pages:
+                    text += (page.extract_text() or "") + "\n"
+
+                # Invoice number: DHL25-12-202
+                inv_match = re.search(r"(DHL\d{2}-\d{2}-\d+)", text)
+                if inv_match:
+                    result["invoice_number"] = inv_match.group(1)
+
+                # Sequence number: Numéro de séquence DHL : SBHR000009080
+                seq_match = re.search(r"[Nn]um[eé]ro\s+de\s+s[eé]quence\s+DHL\s*[:\s]+([A-Z]{4}\d+)", text)
+                if seq_match:
+                    result["sequence_number"] = seq_match.group(1)
+
+                # Invoice date: Date de la facture : 29/12/2025
+                date_match = re.search(r"[Dd]ate\s+de\s+la\s+facture\s*[:\s]+(\d{2}/\d{2}/\d{4})", text)
+                if date_match:
+                    try:
+                        result["invoice_date"] = datetime.strptime(date_match.group(1), "%d/%m/%Y")
+                    except ValueError:
+                        pass
+
+                # Due date: Date d'échéance : 29/12/2025
+                due_match = re.search(r"[Dd]ate\s+d['\u2019]?[eé]ch[eé]ance\s*[:\s]+(\d{2}/\d{2}/\d{4})", text)
+                if due_match:
+                    try:
+                        result["due_date"] = datetime.strptime(due_match.group(1), "%d/%m/%Y")
+                    except ValueError:
+                        pass
+
+                # Shipment count: - Shipments : 2
+                ship_match = re.search(r"-?\s*Shipments?\s*[:\s]+(\d+)", text, re.IGNORECASE)
+                if ship_match:
+                    result["shipment_count"] = int(ship_match.group(1))
+
+                # Weight in kg: - Kilos : 17,27
+                kg_match = re.search(r"-?\s*Kilos?\s*[:\s]+([\d,\.]+)", text, re.IGNORECASE)
+                if kg_match:
+                    try:
+                        result["total_weight_kg"] = float(kg_match.group(1).replace(",", "."))
+                    except ValueError:
+                        pass
+
+                # Weight in lb: - Pounds : 38
+                lb_match = re.search(r"-?\s*Pounds?\s*[:\s]+([\d,\.]+)", text, re.IGNORECASE)
+                if lb_match:
+                    try:
+                        result["total_weight_lb"] = float(lb_match.group(1).replace(",", "."))
+                    except ValueError:
+                        pass
+
+                # Exchange rate: Taux EUR/USD de 1,1423
+                rate_match = re.search(r"[Tt]aux\s+EUR/USD\s+(?:de\s+)?([\d,\.]+)", text)
+                if rate_match:
+                    try:
+                        result["exchange_rate"] = float(rate_match.group(1).replace(",", "."))
+                    except ValueError:
+                        pass
+
+                # Total EUR: Total 367,17 €
+                total_match = re.search(r"[Tt]otal\s+([\d\s,\.]+)\s*€", text)
+                if total_match:
+                    try:
+                        result["total_eur"] = float(total_match.group(1).replace(" ", "").replace(",", "."))
+                    except ValueError:
+                        pass
+
+                # Extract charge breakdowns
+                charge_patterns = [
+                    (r"-?\s*Total\s+Weight\s+Charges?\s*[:\s]+([\d,\.]+)", "weight_charges"),
+                    (r"-?\s*Weight\s+Charges?\s+Discount\s*[:\s]+(-?[\d,\.]+)", "weight_discount"),
+                    (r"-?\s*Fuel\s+Surcharge\s*[:\s]+([\d,\.]+)", "fuel_surcharge"),
+                    (r"-?\s*Insurance\s+Surcharge\s*[:\s]+([\d,\.]+)", "insurance_surcharge"),
+                    (r"-?\s*Other\s+Services?\s+and\s+Surcharges?\s*[:\s]+([\d,\.]+)", "other_surcharges"),
+                    (r"-?\s*Other\s+Discounts?\s*[:\s]+(-?[\d,\.]+)", "other_discounts"),
+                    (r"-?\s*Periodic\s+Fees?\s*[:\s]+([\d,\.]+)", "periodic_fees"),
+                    (r"-?\s*Total\s+Excluding\s+Taxes?\s*[:\s]+([\d,\.]+)", "total_excl_tax"),
+                    (r"-?\s*Duty\s+and\s+Taxes?\s*[:\s]+([\d,\.]+)", "duty_taxes"),
+                ]
+
+                for pattern, key in charge_patterns:
+                    match = re.search(pattern, text, re.IGNORECASE)
+                    if match:
+                        try:
+                            result["charges_breakdown"][key] = float(match.group(1).replace(",", "."))
+                        except ValueError:
+                            pass
+
+        except Exception as e:
+            print(f"Error parsing Antelope invoice {pdf_path}: {e}")
+
+        return result
 
     @staticmethod
     def _parse_shipper_block(entry: dict, lines: list):

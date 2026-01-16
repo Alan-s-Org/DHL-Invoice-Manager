@@ -43,14 +43,32 @@ def run_migrations():
     from sqlalchemy import inspect
     inspector = inspect(engine)
 
-    # Check if custom_name column exists in shipments table
-    if 'shipments' in inspector.get_table_names():
-        columns = [c['name'] for c in inspector.get_columns('shipments')]
-        if 'custom_name' not in columns:
-            with engine.connect() as conn:
-                conn.execute(text('ALTER TABLE shipments ADD COLUMN custom_name VARCHAR(200)'))
-                conn.commit()
-                print("Migration: Added custom_name column to shipments table")
+    def add_column_if_missing(table_name, column_name, column_def):
+        """Helper to add column if it doesn't exist."""
+        if table_name in inspector.get_table_names():
+            columns = [c['name'] for c in inspector.get_columns(table_name)]
+            if column_name not in columns:
+                with engine.connect() as conn:
+                    conn.execute(text(f'ALTER TABLE {table_name} ADD COLUMN {column_name} {column_def}'))
+                    conn.commit()
+                    print(f"Migration: Added {column_name} column to {table_name}")
+
+    # Shipments table
+    add_column_if_missing('shipments', 'custom_name', 'VARCHAR(200)')
+
+    # FretInvoice table - new fields for Antelope invoice data
+    add_column_if_missing('fret_invoices', 'amount_usd', 'NUMERIC(10,2)')
+    add_column_if_missing('fret_invoices', 'exchange_rate', 'NUMERIC(10,6)')
+    add_column_if_missing('fret_invoices', 'shipment_count', 'INTEGER')
+    add_column_if_missing('fret_invoices', 'total_weight_kg', 'NUMERIC(10,2)')
+
+    # FretDocument table - OB header information
+    add_column_if_missing('fret_documents', 'sequence_number', 'VARCHAR(50)')
+    add_column_if_missing('fret_documents', 'account_number', 'VARCHAR(50)')
+    add_column_if_missing('fret_documents', 'total_usd', 'NUMERIC(10,2)')
+
+    # AwbEntry table - EUR conversion
+    add_column_if_missing('awb_entries', 'total_amount_eur', 'NUMERIC(10,2)')
 
 
 # Run migrations

@@ -101,11 +101,25 @@ class InvoiceMatcher:
         if not document.pdf_path:
             return 0
 
-        # Parse the PDF
-        awb_data = PdfParser.parse_ob_ib(document.pdf_path)
+        # Parse the PDF - now returns dict with header info and awb_entries
+        result = PdfParser.parse_ob_ib(document.pdf_path)
+
+        # Store OB header information on the document
+        if result.get("sequence_number"):
+            document.sequence_number = result["sequence_number"]
+        if result.get("account_number"):
+            document.account_number = result["account_number"]
+        if result.get("total_usd"):
+            document.total_usd = result["total_usd"]
+
+        # Get exchange rate from linked FretInvoice for EUR conversion
+        exchange_rate = None
+        if document.fret_invoice:
+            exchange_rate = float(document.fret_invoice.exchange_rate) if document.fret_invoice.exchange_rate else None
 
         # Store each AWB entry
         count = 0
+        awb_data = result.get("awb_entries", [])
         for data in awb_data:
             # Check if AWB already exists for this document
             existing = self.db.query(AwbEntry).filter(
@@ -151,6 +165,12 @@ class InvoiceMatcher:
                 except (ValueError, TypeError):
                     pass
 
+            # Calculate EUR amount if we have exchange rate and USD amount
+            total_amount_eur = None
+            total_amount_usd = data.get("total_amount")
+            if total_amount_usd and exchange_rate:
+                total_amount_eur = round(total_amount_usd / exchange_rate, 2)
+
             entry = AwbEntry(
                 fret_document_id=document.id,
                 awb_number=data["awb_number"],
@@ -162,7 +182,8 @@ class InvoiceMatcher:
                 chargeable_weight=data.get("chargeable_weight"),
                 volume_weight=data.get("volume_weight"),
                 dimensions=data.get("dimensions"),
-                total_amount=data.get("total_amount"),
+                total_amount=total_amount_usd,
+                total_amount_eur=total_amount_eur,
                 freight_charges=data.get("freight_charges"),
                 fuel_surcharge=data.get("fuel_surcharge"),
                 other_charges=data.get("other_charges"),
