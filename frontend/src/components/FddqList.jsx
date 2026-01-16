@@ -8,6 +8,7 @@ function FddqList() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [search, setSearch] = useState(searchParams.get('search') || '')
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
+  const [showFilters, setShowFilters] = useState(false)
 
   const matched = searchParams.get('matched')
   const status = searchParams.get('status') || ''
@@ -54,8 +55,10 @@ function FddqList() {
     setPdfModal({ isOpen: true, url, title })
   }
 
+  const activeFiltersCount = [matched, status].filter(Boolean).length
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-3 md:space-y-4">
       {/* PDF Viewer Modal */}
       <PdfViewerModal
         isOpen={pdfModal.isOpen}
@@ -64,26 +67,36 @@ function FddqList() {
         title={pdfModal.title}
       />
 
-      <h2 className="text-xl font-semibold">Factures FDDQ (Droit de Quai)</h2>
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg md:text-xl font-semibold">Factures FDDQ</h2>
+        <button
+          onClick={() => setShowFilters(!showFilters)}
+          className="md:hidden btn-secondary text-sm flex items-center gap-1"
+        >
+          Filtres
+          {activeFiltersCount > 0 && (
+            <span className="bg-dhl-red text-white text-xs w-5 h-5 rounded-full flex items-center justify-center">
+              {activeFiltersCount}
+            </span>
+          )}
+        </button>
+      </div>
 
       {/* Filters */}
-      <div className="card">
+      <div className={`card ${showFilters ? 'block' : 'hidden md:block'}`}>
         <div className="card-body">
-          <div className="flex flex-wrap gap-4">
+          <div className="flex flex-col md:flex-row gap-3 md:gap-4">
             {/* Search */}
-            <form onSubmit={handleSearch} className="flex gap-2">
+            <form onSubmit={handleSearch} className="flex gap-2 flex-1">
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Numero ou AWB..."
-                className="px-3 py-2 border rounded-lg text-sm w-48"
+                className="input flex-1"
               />
-              <button
-                type="submit"
-                className="px-3 py-2 bg-gray-100 rounded-lg text-sm hover:bg-gray-200"
-              >
-                Rechercher
+              <button type="submit" className="btn-secondary">
+                OK
               </button>
             </form>
 
@@ -91,7 +104,7 @@ function FddqList() {
             <select
               value={matched || ''}
               onChange={(e) => handleFilterChange('matched', e.target.value)}
-              className="px-3 py-2 border rounded-lg text-sm"
+              className="input md:w-36"
             >
               <option value="">Toutes</option>
               <option value="true">Matchees</option>
@@ -102,9 +115,9 @@ function FddqList() {
             <select
               value={status}
               onChange={(e) => handleFilterChange('status', e.target.value)}
-              className="px-3 py-2 border rounded-lg text-sm"
+              className="input md:w-40"
             >
-              <option value="">Tous les statuts</option>
+              <option value="">Tous statuts</option>
               <option value="paid">Paye</option>
               <option value="unpaid">Non paye</option>
             </select>
@@ -112,15 +125,72 @@ function FddqList() {
         </div>
       </div>
 
-      {/* Table */}
-      <div className="card">
-        <div className="table-container">
-          {isLoading ? (
-            <div className="p-8 text-center text-gray-500">
-              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-dhl-red mx-auto"></div>
-              <p className="mt-2">Chargement...</p>
+      {/* Loading */}
+      {isLoading && (
+        <div className="card p-8 text-center">
+          <div className="spinner mx-auto"></div>
+          <p className="mt-2 text-gray-500 text-sm">Chargement...</p>
+        </div>
+      )}
+
+      {/* Mobile Card View */}
+      {!isLoading && (
+        <div className="md:hidden space-y-2">
+          {data?.invoices?.length === 0 && (
+            <div className="empty-state">
+              <div className="empty-state-icon">📄</div>
+              <p>Aucune facture trouvee</p>
             </div>
-          ) : (
+          )}
+          {data?.invoices?.map((invoice) => (
+            <div
+              key={invoice.id}
+              className="card p-3"
+            >
+              <div className="flex justify-between items-start mb-2">
+                <div>
+                  <span className="font-medium text-dhl-red">{invoice.invoice_number}</span>
+                  {invoice.awb_number && (
+                    <Link
+                      to={`/search?awb=${invoice.awb_number}`}
+                      className="block text-xs font-mono text-gray-600 hover:underline"
+                    >
+                      AWB: {invoice.awb_number}
+                    </Link>
+                  )}
+                </div>
+                <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
+                  {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
+                </span>
+              </div>
+              <div className="flex justify-between items-end">
+                <div className="text-xs text-gray-500">
+                  <span>{formatDate(invoice.invoice_date)}</span>
+                  {invoice.is_matched ? (
+                    <span className="ml-2 text-green-600">Match</span>
+                  ) : (
+                    <span className="ml-2 text-orange-500">Orpheline</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="font-bold">{formatCurrency(invoice.amount)}</span>
+                  <button
+                    onClick={() => openPdf(getFddqPdfUrl(invoice.id), invoice.invoice_number + '.pdf')}
+                    className="text-dhl-red text-sm"
+                  >
+                    PDF
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Desktop Table View */}
+      {!isLoading && (
+        <div className="card hidden md:block">
+          <div className="table-container">
             <table className="table">
               <thead>
                 <tr>
@@ -200,16 +270,23 @@ function FddqList() {
                 ))}
               </tbody>
             </table>
+          </div>
+
+          {/* Pagination info */}
+          {data && (
+            <div className="px-4 py-3 border-t text-sm text-gray-500">
+              {data.invoices?.length || 0} / {data.total} factures
+            </div>
           )}
         </div>
+      )}
 
-        {/* Pagination info */}
-        {data && (
-          <div className="px-4 py-3 border-t text-sm text-gray-500">
-            Affichage de {data.invoices?.length || 0} sur {data.total} factures
-          </div>
-        )}
-      </div>
+      {/* Mobile pagination info */}
+      {!isLoading && data && (
+        <div className="md:hidden text-center text-sm text-gray-500">
+          {data.invoices?.length || 0} / {data.total} factures
+        </div>
+      )}
     </div>
   )
 }

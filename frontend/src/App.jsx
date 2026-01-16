@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Routes, Route, Link, useLocation } from 'react-router-dom'
 import Dashboard from './components/Dashboard'
 import InvoiceList from './components/InvoiceList'
@@ -5,44 +6,66 @@ import InvoiceDetail from './components/InvoiceDetail'
 import FddqList from './components/FddqList'
 import MatchList from './components/MatchList'
 import AwbSearch from './components/AwbSearch'
+import Accounting from './components/Accounting'
 
 function App() {
   const location = useLocation()
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
   const navLinks = [
-    { path: '/', label: 'Dashboard' },
-    { path: '/fret', label: 'Factures FRET' },
-    { path: '/fddq', label: 'Factures FDDQ' },
-    { path: '/matches', label: 'Matches' },
-    { path: '/search', label: 'Recherche AWB' },
+    { path: '/', label: 'Dashboard', icon: '📊' },
+    { path: '/fret', label: 'FRET', icon: '📦' },
+    { path: '/fddq', label: 'FDDQ', icon: '📋' },
+    { path: '/matches', label: 'Matches', icon: '🔗' },
+    { path: '/search', label: 'AWB', icon: '🔍' },
+    { path: '/accounting', label: 'Compta', icon: '💰' },
   ]
 
+  const isActive = (path) => {
+    if (path === '/') return location.pathname === '/'
+    return location.pathname.startsWith(path)
+  }
+
   return (
-    <div className="min-h-screen">
+    <div className="min-h-screen flex flex-col">
       {/* Header */}
-      <header className="bg-dhl-yellow border-b-4 border-dhl-red">
-        <div className="max-w-7xl mx-auto px-4 py-4">
+      <header className="bg-dhl-yellow border-b-4 border-dhl-red sticky top-0 z-40">
+        <div className="max-w-7xl mx-auto px-3 md:px-4 py-3 md:py-4">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <h1 className="text-2xl font-bold text-gray-900">
-                DHL Invoice Matcher
+            <div className="flex items-center gap-2 md:gap-4">
+              <h1 className="text-lg md:text-2xl font-bold text-gray-900">
+                DHL Invoice
               </h1>
-              <span className="text-sm text-gray-700">Antelope SBH</span>
+              <span className="text-xs md:text-sm text-gray-700 hidden sm:inline">Antelope SBH</span>
             </div>
+
+            {/* Mobile menu button */}
+            <button
+              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              className="md:hidden p-2 rounded-lg hover:bg-yellow-400"
+            >
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                {mobileMenuOpen ? (
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                ) : (
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
+                )}
+              </svg>
+            </button>
           </div>
         </div>
       </header>
 
-      {/* Navigation */}
-      <nav className="bg-white shadow-sm">
+      {/* Desktop Navigation */}
+      <nav className="bg-white shadow-sm hidden md:block sticky top-[60px] z-30">
         <div className="max-w-7xl mx-auto px-4">
-          <div className="flex gap-1">
+          <div className="flex gap-1 overflow-x-auto">
             {navLinks.map((link) => (
               <Link
                 key={link.path}
                 to={link.path}
-                className={`px-4 py-3 text-sm font-medium border-b-2 transition-colors ${
-                  location.pathname === link.path
+                className={`px-4 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+                  isActive(link.path)
                     ? 'border-dhl-red text-dhl-red'
                     : 'border-transparent text-gray-600 hover:text-gray-900 hover:border-gray-300'
                 }`}
@@ -54,8 +77,31 @@ function App() {
         </div>
       </nav>
 
+      {/* Mobile Navigation Menu */}
+      {mobileMenuOpen && (
+        <div className="md:hidden bg-white shadow-lg border-b fixed top-[52px] left-0 right-0 z-30">
+          <div className="grid grid-cols-3 gap-1 p-2">
+            {navLinks.map((link) => (
+              <Link
+                key={link.path}
+                to={link.path}
+                onClick={() => setMobileMenuOpen(false)}
+                className={`flex flex-col items-center justify-center p-3 rounded-lg text-xs font-medium ${
+                  isActive(link.path)
+                    ? 'bg-dhl-yellow text-gray-900'
+                    : 'text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                <span className="text-lg mb-1">{link.icon}</span>
+                {link.label}
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Main content */}
-      <main className="max-w-7xl mx-auto px-4 py-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 md:px-4 py-4 md:py-6">
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/fret" element={<InvoiceList />} />
@@ -63,11 +109,35 @@ function App() {
           <Route path="/fddq" element={<FddqList />} />
           <Route path="/matches" element={<MatchList />} />
           <Route path="/search" element={<AwbSearch />} />
+          <Route path="/accounting" element={<Accounting />} />
         </Routes>
       </main>
 
-      {/* Footer */}
-      <footer className="bg-gray-100 border-t mt-auto">
+      {/* Mobile Bottom Navigation */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg z-40">
+        <div className="grid grid-cols-6 gap-0">
+          {navLinks.map((link) => (
+            <Link
+              key={link.path}
+              to={link.path}
+              className={`flex flex-col items-center justify-center py-2 text-xs ${
+                isActive(link.path)
+                  ? 'text-dhl-red'
+                  : 'text-gray-500'
+              }`}
+            >
+              <span className="text-base mb-0.5">{link.icon}</span>
+              <span className="truncate w-full text-center px-1">{link.label}</span>
+            </Link>
+          ))}
+        </div>
+      </nav>
+
+      {/* Bottom padding for mobile nav */}
+      <div className="h-16 md:hidden" />
+
+      {/* Footer - hidden on mobile */}
+      <footer className="hidden md:block bg-gray-100 border-t">
         <div className="max-w-7xl mx-auto px-4 py-4 text-center text-sm text-gray-600">
           DHL Invoice Matcher - Antelope Saint-Barthelemy
         </div>

@@ -91,5 +91,28 @@ export const uploadPaymentProof = async (invoiceType, invoiceId, file) => {
 export const deletePaymentProof = (proofId) =>
   fetchApi(`/payment-proof/${proofId}`, { method: 'DELETE' })
 
+// Accounting
+export const fetchAccountingSummary = (params = {}) => {
+  const searchParams = new URLSearchParams()
+  if (params.year) searchParams.set('year', params.year)
+  if (params.month) searchParams.set('month', params.month)
+  const query = searchParams.toString()
+  return fetchApi(`/accounting/summary${query ? `?${query}` : ''}`)
+}
+
+export const fetchMonthlyBreakdown = (year) =>
+  fetchApi(`/accounting/monthly?year=${year}`)
+
+export const fetchOverdueInvoices = () => fetchApi('/accounting/overdue')
+
+export const getExportUrl = (type, params = {}) => {
+  const searchParams = new URLSearchParams()
+  searchParams.set('type', type)
+  if (params.year) searchParams.set('year', params.year)
+  if (params.month) searchParams.set('month', params.month)
+  if (params.status) searchParams.set('status', params.status)
+  return `${API_BASE}/accounting/export?${searchParams.toString()}`
+}
+
 // Health
 export const healthCheck = () => fetchApi('/health')

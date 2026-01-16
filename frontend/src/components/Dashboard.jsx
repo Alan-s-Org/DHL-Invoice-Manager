@@ -13,10 +13,10 @@ function StatCard({ title, value, subtitle, color = 'blue' }) {
 
   return (
     <div className={`card ${colorClasses[color]} border`}>
-      <div className="p-4">
-        <p className="text-sm font-medium opacity-80">{title}</p>
-        <p className="text-3xl font-bold mt-1">{value}</p>
-        {subtitle && <p className="text-sm mt-1 opacity-70">{subtitle}</p>}
+      <div className="p-3 md:p-4">
+        <p className="text-xs md:text-sm font-medium opacity-80">{title}</p>
+        <p className="text-xl md:text-3xl font-bold mt-1">{value}</p>
+        {subtitle && <p className="text-xs md:text-sm mt-1 opacity-70">{subtitle}</p>}
       </div>
     </div>
   )
@@ -55,15 +55,15 @@ function Dashboard() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 md:space-y-6">
       {/* Header with sync button */}
       <div className="flex items-center justify-between">
-        <h2 className="text-xl font-semibold">Tableau de bord</h2>
+        <h2 className="text-lg md:text-xl font-semibold">Tableau de bord</h2>
         <SyncButton onSyncComplete={refetchStats} />
       </div>
 
       {/* Stats grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
         <StatCard
           title="Factures FRET"
           value={stats?.total_fret || 0}
@@ -92,7 +92,7 @@ function Dashboard() {
 
       {/* Last sync info */}
       {stats?.last_sync && (
-        <div className="text-sm text-gray-500">
+        <div className="text-xs md:text-sm text-gray-500">
           Derniere synchronisation : {formatDate(stats.last_sync)} a{' '}
           {new Date(stats.last_sync).toLocaleTimeString('fr-FR')}
         </div>
@@ -101,12 +101,42 @@ function Dashboard() {
       {/* Recent FRET invoices */}
       <div className="card">
         <div className="card-header flex items-center justify-between">
-          <span>Dernieres factures FRET</span>
-          <Link to="/fret" className="text-sm text-dhl-red hover:underline">
+          <span className="text-sm md:text-base">Dernieres factures FRET</span>
+          <Link to="/fret" className="text-xs md:text-sm text-dhl-red hover:underline">
             Voir tout
           </Link>
         </div>
-        <div className="table-container">
+
+        {/* Mobile Card View */}
+        <div className="md:hidden divide-y">
+          {fretLoading ? (
+            <div className="p-4 text-center">
+              <div className="spinner mx-auto"></div>
+            </div>
+          ) : (
+            recentFret?.invoices?.map((invoice) => (
+              <Link
+                key={invoice.id}
+                to={`/fret/${invoice.id}`}
+                className="block p-3 hover:bg-gray-50"
+              >
+                <div className="flex justify-between items-start mb-1">
+                  <span className="font-medium text-dhl-red text-sm">{invoice.invoice_number}</span>
+                  <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
+                    {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
+                  </span>
+                </div>
+                <div className="flex justify-between items-end">
+                  <span className="text-xs text-gray-500">{formatDate(invoice.invoice_date)}</span>
+                  <span className="font-medium text-sm">{formatCurrency(invoice.amount)}</span>
+                </div>
+              </Link>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Table View */}
+        <div className="table-container hidden md:block">
           {fretLoading ? (
             <div className="p-4 text-center text-gray-500">Chargement...</div>
           ) : (
@@ -157,35 +187,35 @@ function Dashboard() {
       </div>
 
       {/* Quick stats */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
         <div className="card">
-          <div className="card-header">AWB Extraits</div>
+          <div className="card-header text-sm md:text-base">AWB Extraits</div>
           <div className="card-body">
-            <p className="text-3xl font-bold text-gray-900">{stats?.total_awbs || 0}</p>
-            <p className="text-sm text-gray-500 mt-1">
+            <p className="text-2xl md:text-3xl font-bold text-gray-900">{stats?.total_awbs || 0}</p>
+            <p className="text-xs md:text-sm text-gray-500 mt-1">
               Numeros AWB extraits des documents OB/IB
             </p>
           </div>
         </div>
 
         <div className="card">
-          <div className="card-header">Actions rapides</div>
-          <div className="card-body space-y-2">
+          <div className="card-header text-sm md:text-base">Actions rapides</div>
+          <div className="card-body space-y-1 md:space-y-2">
             <Link
               to="/fddq?matched=false"
-              className="block p-2 rounded hover:bg-gray-50 text-sm"
+              className="block p-2 rounded hover:bg-gray-50 text-xs md:text-sm active:bg-gray-100"
             >
               Voir les FDDQ orphelines ({stats?.unmatched_fddq || 0})
             </Link>
             <Link
               to="/fret?status=unpaid"
-              className="block p-2 rounded hover:bg-gray-50 text-sm"
+              className="block p-2 rounded hover:bg-gray-50 text-xs md:text-sm active:bg-gray-100"
             >
               Voir les factures FRET non payees
             </Link>
             <Link
               to="/search"
-              className="block p-2 rounded hover:bg-gray-50 text-sm"
+              className="block p-2 rounded hover:bg-gray-50 text-xs md:text-sm active:bg-gray-100"
             >
               Rechercher un AWB
             </Link>

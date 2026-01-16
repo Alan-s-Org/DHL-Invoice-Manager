@@ -917,6 +917,324 @@ def reparse_documents(db: Session = Depends(get_db)):
     }
 
 
+# ============== Accounting Endpoints ==============
+
+@app.get("/api/accounting/summary")
+def get_accounting_summary(
+    year: Optional[int] = Query(None, description="Filter by year"),
+    month: Optional[int] = Query(None, ge=1, le=12, description="Filter by month"),
+    db: Session = Depends(get_db)
+):
+    """Get accounting summary with totals by status."""
+    from sqlalchemy import extract, func
+
+    # Base queries
+    fret_query = db.query(FretInvoice)
+    fddq_query = db.query(FddqInvoice)
+
+    # Apply date filters
+    if year:
+        fret_query = fret_query.filter(extract('year', FretInvoice.invoice_date) == year)
+        fddq_query = fddq_query.filter(extract('year', FddqInvoice.invoice_date) == year)
+    if month:
+        fret_query = fret_query.filter(extract('month', FretInvoice.invoice_date) == month)
+        fddq_query = fddq_query.filter(extract('month', FddqInvoice.invoice_date) == month)
+
+    # FRET totals
+    fret_total = fret_query.count()
+    fret_paid = fret_query.filter(FretInvoice.status == "paid").count()
+    fret_unpaid = fret_query.filter(FretInvoice.status != "paid").count()
+    fret_amount_total = db.query(func.sum(FretInvoice.amount)).filter(
+        FretInvoice.id.in_([f.id for f in fret_query.all()])
+    ).scalar() or 0
+    fret_amount_paid = db.query(func.sum(FretInvoice.amount)).filter(
+        FretInvoice.status == "paid",
+        FretInvoice.id.in_([f.id for f in fret_query.all()])
+    ).scalar() or 0
+    fret_amount_unpaid = float(fret_amount_total) - float(fret_amount_paid)
+
+    # FDDQ totals
+    fddq_total = fddq_query.count()
+    fddq_paid = fddq_query.filter(FddqInvoice.status == "paid").count()
+    fddq_unpaid = fddq_query.filter(FddqInvoice.status != "paid").count()
+    fddq_amount_total = db.query(func.sum(FddqInvoice.amount)).filter(
+        FddqInvoice.id.in_([f.id for f in fddq_query.all()])
+    ).scalar() or 0
+    fddq_amount_paid = db.query(func.sum(FddqInvoice.amount)).filter(
+        FddqInvoice.status == "paid",
+        FddqInvoice.id.in_([f.id for f in fddq_query.all()])
+    ).scalar() or 0
+    fddq_amount_unpaid = float(fddq_amount_total) - float(fddq_amount_paid)
+
+    # Overdue invoices (due date passed, not paid)
+    today = datetime.now().date()
+    fret_overdue = fret_query.filter(
+        FretInvoice.status != "paid",
+        FretInvoice.due_date < today
+    ).count()
+    fddq_overdue = fddq_query.filter(
+        FddqInvoice.status != "paid",
+        FddqInvoice.due_date < today
+    ).count()
+
+    return {
+        "period": {
+            "year": year,
+            "month": month
+        },
+        "fret": {
+            "total_count": fret_total,
+            "paid_count": fret_paid,
+            "unpaid_count": fret_unpaid,
+            "overdue_count": fret_overdue,
+            "total_amount": float(fret_amount_total),
+            "paid_amount": float(fret_amount_paid),
+            "unpaid_amount": fret_amount_unpaid
+        },
+        "fddq": {
+            "total_count": fddq_total,
+            "paid_count": fddq_paid,
+            "unpaid_count": fddq_unpaid,
+            "overdue_count": fddq_overdue,
+            "total_amount": float(fddq_amount_total),
+            "paid_amount": float(fddq_amount_paid),
+            "unpaid_amount": fddq_amount_unpaid
+        },
+        "combined": {
+            "total_amount": float(fret_amount_total) + float(fddq_amount_total),
+            "paid_amount": float(fret_amount_paid) + float(fddq_amount_paid),
+            "unpaid_amount": fret_amount_unpaid + fddq_amount_unpaid,
+            "overdue_count": fret_overdue + fddq_overdue
+        }
+    }
+
+
+@app.get("/api/accounting/monthly")
+def get_monthly_breakdown(
+    year: int = Query(..., description="Year for breakdown"),
+    db: Session = Depends(get_db)
+):
+    """Get monthly breakdown of invoices for a year."""
+    from sqlalchemy import extract, func
+
+    months = []
+    for month in range(1, 13):
+        # FRET for this month
+        fret_invoices = db.query(FretInvoice).filter(
+            extract('year', FretInvoice.invoice_date) == year,
+            extract('month', FretInvoice.invoice_date) == month
+        ).all()
+
+        fret_total = sum(float(f.amount or 0) for f in fret_invoices)
+        fret_paid = sum(float(f.amount or 0) for f in fret_invoices if f.status == "paid")
+
+        # FDDQ for this month
+        fddq_invoices = db.query(FddqInvoice).filter(
+            extract('year', FddqInvoice.invoice_date) == year,
+            extract('month', FddqInvoice.invoice_date) == month
+        ).all()
+
+        fddq_total = sum(float(f.amount or 0) for f in fddq_invoices)
+        fddq_paid = sum(float(f.amount or 0) for f in fddq_invoices if f.status == "paid")
+
+        months.append({
+            "month": month,
+            "fret": {
+                "count": len(fret_invoices),
+                "total": fret_total,
+                "paid": fret_paid,
+                "unpaid": fret_total - fret_paid
+            },
+            "fddq": {
+                "count": len(fddq_invoices),
+                "total": fddq_total,
+                "paid": fddq_paid,
+                "unpaid": fddq_total - fddq_paid
+            },
+            "combined_total": fret_total + fddq_total,
+            "combined_paid": fret_paid + fddq_paid
+        })
+
+    return {
+        "year": year,
+        "months": months,
+        "yearly_total": sum(m["combined_total"] for m in months),
+        "yearly_paid": sum(m["combined_paid"] for m in months)
+    }
+
+
+@app.get("/api/accounting/overdue")
+def get_overdue_invoices(db: Session = Depends(get_db)):
+    """Get all overdue unpaid invoices."""
+    today = datetime.now().date()
+
+    fret_overdue = db.query(FretInvoice).filter(
+        FretInvoice.status != "paid",
+        FretInvoice.due_date < today
+    ).order_by(FretInvoice.due_date.asc()).all()
+
+    fddq_overdue = db.query(FddqInvoice).filter(
+        FddqInvoice.status != "paid",
+        FddqInvoice.due_date < today
+    ).order_by(FddqInvoice.due_date.asc()).all()
+
+    def days_overdue(due_date):
+        if due_date:
+            return (today - due_date).days
+        return 0
+
+    return {
+        "fret": [
+            {
+                "id": f.id,
+                "invoice_number": f.invoice_number,
+                "amount": float(f.amount) if f.amount else 0,
+                "due_date": f.due_date.isoformat() if f.due_date else None,
+                "days_overdue": days_overdue(f.due_date)
+            }
+            for f in fret_overdue
+        ],
+        "fddq": [
+            {
+                "id": f.id,
+                "invoice_number": f.invoice_number,
+                "awb_number": f.awb_number,
+                "amount": float(f.amount) if f.amount else 0,
+                "due_date": f.due_date.isoformat() if f.due_date else None,
+                "days_overdue": days_overdue(f.due_date)
+            }
+            for f in fddq_overdue
+        ],
+        "total_overdue_amount": sum(float(f.amount or 0) for f in fret_overdue) + sum(float(f.amount or 0) for f in fddq_overdue),
+        "total_overdue_count": len(fret_overdue) + len(fddq_overdue)
+    }
+
+
+@app.get("/api/accounting/export")
+def export_invoices(
+    type: str = Query(..., description="Invoice type: fret, fddq, or all"),
+    format: str = Query("csv", description="Export format: csv"),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    status: Optional[str] = Query(None),
+    db: Session = Depends(get_db)
+):
+    """Export invoices to CSV format."""
+    from fastapi.responses import StreamingResponse
+    from sqlalchemy import extract
+    import csv
+    import io
+
+    # Build query based on type
+    if type == "fret":
+        query = db.query(FretInvoice)
+        if year:
+            query = query.filter(extract('year', FretInvoice.invoice_date) == year)
+        if month:
+            query = query.filter(extract('month', FretInvoice.invoice_date) == month)
+        if status:
+            query = query.filter(FretInvoice.status == status)
+        invoices = query.order_by(FretInvoice.invoice_date.desc()).all()
+
+        # Create CSV
+        output = io.StringIO()
+        writer = csv.writer(output, delimiter=';')
+        writer.writerow([
+            "Numero", "Date Facture", "Date Echeance", "Montant TTC",
+            "Montant HT", "TVA", "Statut", "Statut Odoo", "Client"
+        ])
+        for inv in invoices:
+            writer.writerow([
+                inv.invoice_number,
+                inv.invoice_date.strftime("%d/%m/%Y") if inv.invoice_date else "",
+                inv.due_date.strftime("%d/%m/%Y") if inv.due_date else "",
+                f"{float(inv.amount or 0):.2f}".replace(".", ","),
+                f"{float(inv.amount_untaxed or 0):.2f}".replace(".", ","),
+                f"{float(inv.amount_tax or 0):.2f}".replace(".", ","),
+                inv.status or "",
+                inv.odoo_status or "",
+                inv.partner_name or ""
+            ])
+
+    elif type == "fddq":
+        query = db.query(FddqInvoice)
+        if year:
+            query = query.filter(extract('year', FddqInvoice.invoice_date) == year)
+        if month:
+            query = query.filter(extract('month', FddqInvoice.invoice_date) == month)
+        if status:
+            query = query.filter(FddqInvoice.status == status)
+        invoices = query.order_by(FddqInvoice.invoice_date.desc()).all()
+
+        output = io.StringIO()
+        writer = csv.writer(output, delimiter=';')
+        writer.writerow([
+            "Numero", "AWB", "Reference DDQ", "Date Facture", "Date Echeance",
+            "Montant TTC", "Montant HT", "TVA", "Valeur Douane", "Statut", "Expediteur"
+        ])
+        for inv in invoices:
+            writer.writerow([
+                inv.invoice_number,
+                inv.awb_number or "",
+                inv.ddq_reference or "",
+                inv.invoice_date.strftime("%d/%m/%Y") if inv.invoice_date else "",
+                inv.due_date.strftime("%d/%m/%Y") if inv.due_date else "",
+                f"{float(inv.amount or 0):.2f}".replace(".", ","),
+                f"{float(inv.amount_untaxed or 0):.2f}".replace(".", ","),
+                f"{float(inv.amount_tax or 0):.2f}".replace(".", ","),
+                f"{float(inv.customs_value or 0):.2f}".replace(".", ","),
+                inv.status or "",
+                inv.shipper_name or ""
+            ])
+
+    else:  # all - combined export
+        fret_invoices = db.query(FretInvoice).order_by(FretInvoice.invoice_date.desc()).all()
+        fddq_invoices = db.query(FddqInvoice).order_by(FddqInvoice.invoice_date.desc()).all()
+
+        output = io.StringIO()
+        writer = csv.writer(output, delimiter=';')
+        writer.writerow([
+            "Type", "Numero", "AWB", "Date Facture", "Date Echeance",
+            "Montant TTC", "Statut"
+        ])
+        for inv in fret_invoices:
+            writer.writerow([
+                "FRET",
+                inv.invoice_number,
+                "",
+                inv.invoice_date.strftime("%d/%m/%Y") if inv.invoice_date else "",
+                inv.due_date.strftime("%d/%m/%Y") if inv.due_date else "",
+                f"{float(inv.amount or 0):.2f}".replace(".", ","),
+                inv.status or ""
+            ])
+        for inv in fddq_invoices:
+            writer.writerow([
+                "FDDQ",
+                inv.invoice_number,
+                inv.awb_number or "",
+                inv.invoice_date.strftime("%d/%m/%Y") if inv.invoice_date else "",
+                inv.due_date.strftime("%d/%m/%Y") if inv.due_date else "",
+                f"{float(inv.amount or 0):.2f}".replace(".", ","),
+                inv.status or ""
+            ])
+
+    output.seek(0)
+
+    # Generate filename
+    filename_parts = ["export", type]
+    if year:
+        filename_parts.append(str(year))
+    if month:
+        filename_parts.append(f"{month:02d}")
+    filename = "_".join(filename_parts) + ".csv"
+
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+
 # ============== Payment Proof Endpoints ==============
 
 @app.post("/api/payment-proof/{invoice_type}/{invoice_id}")
