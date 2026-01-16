@@ -243,6 +243,158 @@ def compute_invoice_status(db: Session, invoice_type: str, invoice_id: int, odoo
     return odoo_status or "unpaid"
 
 
+async def create_shipments_from_data(db: Session) -> int:
+    """
+    Create or update Shipment records from AWB data.
+    Aggregates FRET costs from AwbEntry and FDDQ costs from FddqInvoice.
+    Returns the number of shipments created/updated.
+    """
+    # Get current exchange rate
+    exchange_rate = get_cached_rate() or 0.92  # Default rate if not available
+
+    # Get all unique AWB numbers from both sources
+    awb_from_entries = db.query(AwbEntry.awb_number).distinct().all()
+    awb_from_fddq = db.query(FddqInvoice.awb_number).filter(
+        FddqInvoice.awb_number.isnot(None)
+    ).distinct().all()
+
+    all_awbs = set()
+    for (awb,) in awb_from_entries:
+        if awb:
+            all_awbs.add(awb)
+    for (awb,) in awb_from_fddq:
+        if awb:
+            all_awbs.add(awb)
+
+    shipments_count = 0
+
+    for awb_number in all_awbs:
+        # Check if shipment exists
+        shipment = db.query(Shipment).filter(Shipment.awb_number == awb_number).first()
+
+        if not shipment:
+            shipment = Shipment(awb_number=awb_number)
+            db.add(shipment)
+            db.flush()
+            shipments_count += 1
+
+        # Get AWB entry data (for shipment details)
+        awb_entry = db.query(AwbEntry).filter(AwbEntry.awb_number == awb_number).first()
+
+        if awb_entry:
+            # Update shipment details from AWB entry
+            shipment.shipment_date = awb_entry.shipment_date
+            shipment.origin = awb_entry.origin
+            shipment.destination = awb_entry.destination
+            shipment.shipper_name = awb_entry.shipper_name
+            shipment.shipper_address = awb_entry.shipper_address
+            shipment.shipper_city = awb_entry.shipper_city
+            shipment.shipper_country = awb_entry.shipper_country
+            shipment.consignee_name = awb_entry.consignee_name
+            shipment.consignee_address = awb_entry.consignee_address
+            shipment.consignee_city = awb_entry.consignee_city
+            shipment.consignee_country = awb_entry.consignee_country
+            shipment.pieces = awb_entry.pieces
+            shipment.weight_kg = awb_entry.weight
+            shipment.service_type = awb_entry.service_type
+            shipment.description = awb_entry.description
+
+        # Calculate FRET totals from AWB entries
+        awb_entries = db.query(AwbEntry).filter(AwbEntry.awb_number == awb_number).all()
+        total_fret_usd = sum(float(e.total_amount or 0) for e in awb_entries)
+        total_fret_eur = usd_to_eur(total_fret_usd, exchange_rate)
+
+        # Create/update FRET costs for each AWB entry with an invoice
+        fret_status = "unpaid"
+        for entry in awb_entries:
+            if entry.fret_document and entry.fret_document.fret_invoice:
+                fret_inv = entry.fret_document.fret_invoice
+
+                # Check if cost already exists
+                existing_cost = db.query(ShipmentCost).filter(
+                    ShipmentCost.shipment_id == shipment.id,
+                    ShipmentCost.cost_type == "fret",
+                    ShipmentCost.invoice_number == fret_inv.invoice_number
+                ).first()
+
+                if not existing_cost:
+                    amount_usd = float(entry.total_amount or 0)
+                    amount_eur = usd_to_eur(amount_usd, exchange_rate)
+
+                    cost = ShipmentCost(
+                        shipment_id=shipment.id,
+                        cost_type="fret",
+                        invoice_number=fret_inv.invoice_number,
+                        invoice_date=fret_inv.invoice_date,
+                        due_date=fret_inv.due_date,
+                        amount=amount_usd,
+                        currency="USD",
+                        amount_eur=amount_eur,
+                        exchange_rate=exchange_rate,
+                        status=fret_inv.status or "unpaid",
+                        pdf_path=fret_inv.pdf_path,
+                        source_document=entry.fret_document.document_name if entry.fret_document else None,
+                        odoo_id=fret_inv.odoo_id
+                    )
+                    db.add(cost)
+                else:
+                    # Update existing cost
+                    existing_cost.status = fret_inv.status or "unpaid"
+
+                if fret_inv.status == "paid":
+                    fret_status = "paid"
+
+        # Get FDDQ invoice for this AWB
+        fddq = db.query(FddqInvoice).filter(FddqInvoice.awb_number == awb_number).first()
+        total_fddq_eur = 0
+        fddq_status = "unpaid"
+
+        if fddq:
+            total_fddq_eur = float(fddq.amount or 0)
+            fddq_status = fddq.status or "unpaid"
+
+            # Check if FDDQ cost already exists
+            existing_fddq_cost = db.query(ShipmentCost).filter(
+                ShipmentCost.shipment_id == shipment.id,
+                ShipmentCost.cost_type == "fddq",
+                ShipmentCost.invoice_number == fddq.invoice_number
+            ).first()
+
+            if not existing_fddq_cost:
+                fddq_cost = ShipmentCost(
+                    shipment_id=shipment.id,
+                    cost_type="fddq",
+                    invoice_number=fddq.invoice_number,
+                    invoice_date=fddq.invoice_date,
+                    due_date=fddq.due_date,
+                    amount=fddq.amount,
+                    currency="EUR",
+                    amount_eur=fddq.amount,
+                    ddq_reference=fddq.ddq_reference,
+                    customs_value=fddq.customs_value,
+                    status=fddq.status or "unpaid",
+                    payment_link=fddq.payment_link,
+                    pdf_path=fddq.pdf_path,
+                    odoo_id=fddq.odoo_id
+                )
+                db.add(fddq_cost)
+            else:
+                # Update existing cost
+                existing_fddq_cost.status = fddq.status or "unpaid"
+                existing_fddq_cost.payment_link = fddq.payment_link
+
+        # Update shipment totals
+        shipment.total_fret_usd = total_fret_usd
+        shipment.total_fret_eur = total_fret_eur
+        shipment.total_fddq_eur = total_fddq_eur
+        shipment.total_cost_eur = total_fret_eur + total_fddq_eur
+        shipment.fret_status = fret_status
+        shipment.fddq_status = fddq_status
+
+    db.commit()
+    return shipments_count
+
+
 async def run_sync_task_with_progress(sync_log_id: int):
     """Background task to run full sync with real-time progress updates."""
     db = SessionLocal()
@@ -505,6 +657,10 @@ async def run_sync_task_with_progress(sync_log_id: int):
         match_stats = matcher.run_matching()
         progress.matches_new = match_stats["new_matches_created"]
 
+        # Phase 8: Create/Update Shipments from AWB data
+        await update_progress(SyncPhase.MATCHING, "Creation des expeditions...", 95)
+        shipments_created = await create_shipments_from_data(db)
+
         # Update sync log
         sync_log.status = "success"
         sync_log.completed_at = datetime.utcnow()
@@ -513,12 +669,12 @@ async def run_sync_task_with_progress(sync_log_id: int):
         sync_log.new_matches = match_stats["new_matches_created"]
         db.commit()
 
-        # Phase 8: Completed
+        # Phase 9: Completed
         progress.new_unpaid_invoices = new_unpaid_invoices
         progress.completed_at = datetime.utcnow().isoformat()
         await update_progress(
             SyncPhase.COMPLETED,
-            f"Sync termine: {fret_count} FRET, {fddq_count} FDDQ, {match_stats['new_matches_created']} matches",
+            f"Sync termine: {fret_count} FRET, {fddq_count} FDDQ, {shipments_created} expeditions",
             100
         )
 
@@ -1298,25 +1454,34 @@ async def list_shipments(
             "total_cost_eur": float(ship.total_cost_eur) if ship.total_cost_eur else 0,
             "fret_status": ship.fret_status,
             "fddq_status": ship.fddq_status,
-            "fret_invoices": [
+            "fret_costs": [
                 {
                     "id": c.id,
                     "invoice_number": c.invoice_number,
+                    "invoice_date": c.invoice_date.isoformat() if c.invoice_date else None,
                     "amount": float(c.amount) if c.amount else 0,
                     "amount_eur": float(c.amount_eur) if c.amount_eur else 0,
                     "currency": c.currency,
                     "status": c.status,
-                    "pdf_path": c.pdf_path
+                    "pdf_path": c.pdf_path,
+                    "fret_invoice_id": db.query(FretInvoice.id).filter(
+                        FretInvoice.invoice_number == c.invoice_number
+                    ).scalar()
                 } for c in fret_costs
             ],
-            "fddq_invoices": [
+            "fddq_costs": [
                 {
                     "id": c.id,
                     "invoice_number": c.invoice_number,
+                    "invoice_date": c.invoice_date.isoformat() if c.invoice_date else None,
+                    "ddq_reference": c.ddq_reference,
                     "amount_eur": float(c.amount_eur) if c.amount_eur else 0,
                     "status": c.status,
                     "payment_link": c.payment_link,
-                    "pdf_path": c.pdf_path
+                    "pdf_path": c.pdf_path,
+                    "fddq_invoice_id": db.query(FddqInvoice.id).filter(
+                        FddqInvoice.invoice_number == c.invoice_number
+                    ).scalar()
                 } for c in fddq_costs
             ],
         })

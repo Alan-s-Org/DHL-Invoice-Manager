@@ -167,7 +167,7 @@ export const getExportUrl = (type, params = {}) => {
 // Exchange Rate
 export const fetchExchangeRate = () => fetchApi('/exchange-rate')
 
-// Shipments with EUR conversion
+// Shipments with EUR conversion (legacy)
 export const fetchFretShipments = (fretId) => fetchApi(`/fret/${fretId}/shipments`)
 export const fetchShipments = (params = {}) => {
   const searchParams = new URLSearchParams()
@@ -175,6 +175,30 @@ export const fetchShipments = (params = {}) => {
   const query = searchParams.toString()
   return fetchApi(`/shipments${query ? `?${query}` : ''}`)
 }
+
+// V2 API - AWB-centric shipments
+export const fetchShipmentsV2 = (params = {}) => {
+  const searchParams = new URLSearchParams()
+  if (params.status) searchParams.set('status', params.status)
+  if (params.search) searchParams.set('search', params.search)
+  if (params.skip) searchParams.set('skip', params.skip)
+  if (params.limit) searchParams.set('limit', params.limit)
+  const query = searchParams.toString()
+  return fetchApi(`/v2/shipments${query ? `?${query}` : ''}`)
+}
+
+export const fetchShipmentDetail = (id) => fetchApi(`/v2/shipments/${id}`)
+
+export const fetchAccountingSummaryV2 = (params = {}) => {
+  const searchParams = new URLSearchParams()
+  if (params.year) searchParams.set('year', params.year)
+  if (params.month) searchParams.set('month', params.month)
+  const query = searchParams.toString()
+  return fetchApi(`/v2/accounting/summary${query ? `?${query}` : ''}`)
+}
+
+// Current sync status (persistent)
+export const getCurrentSync = () => fetchApi('/sync/current')
 
 // Notes
 export const fetchInvoiceNotes = (invoiceType, invoiceId) =>
