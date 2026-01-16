@@ -279,7 +279,7 @@ function InvoiceDetail() {
         </div>
       )}
 
-      {/* Shipments with EUR conversion */}
+      {/* Shipments - Clean grouped view */}
       {shipmentsData?.shipments?.length > 0 && (
         <div className="card">
           <div className="card-header flex items-center justify-between">
@@ -289,136 +289,81 @@ function InvoiceDetail() {
             </span>
           </div>
 
-          {/* Totals summary */}
-          <div className="bg-gray-50 border-b px-4 py-3">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-              <div>
-                <span className="text-gray-500 text-xs block">FRET (USD)</span>
-                <span className="font-bold">${shipmentsData.totals?.fret_usd?.toFixed(2)}</span>
-              </div>
-              <div>
-                <span className="text-gray-500 text-xs block">FRET (EUR)</span>
-                <span className="font-bold">{formatCurrency(shipmentsData.totals?.fret_eur)}</span>
-              </div>
-              <div>
-                <span className="text-gray-500 text-xs block">FDDQ Total</span>
-                <span className="font-bold">{formatCurrency(shipmentsData.totals?.fddq_eur)}</span>
-              </div>
-              <div>
-                <span className="text-gray-500 text-xs block">TOTAL</span>
-                <span className="font-bold text-lg text-green-700">{formatCurrency(shipmentsData.totals?.grand_total_eur)}</span>
-              </div>
-            </div>
-          </div>
-
           <div className="divide-y">
             {shipmentsData.shipments.map((shipment, idx) => (
-              <div key={idx} className="p-4">
-                {/* Header with AWB and route */}
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <div className="flex items-center gap-3">
-                    <Link
-                      to={`/search?awb=${shipment.awb_number}`}
-                      className="font-mono text-lg text-dhl-red hover:underline font-bold"
-                    >
-                      {shipment.awb_number}
-                    </Link>
-                    <span className="text-gray-400">|</span>
-                    <span className="font-mono text-sm">
-                      <span className="font-bold">{shipment.origin}</span>
-                      <span className="mx-1 text-gray-400">→</span>
-                      <span className="font-bold">{shipment.destination}</span>
-                    </span>
-                    {shipment.document_type && (
-                      <span className={`badge text-xs ${shipment.document_type === 'OB' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
-                        {shipment.document_type}
+              <div key={idx} className="p-4 space-y-3">
+                {/* Line 1: AWB - Shipper - Origin/Destination */}
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <Link
+                    to={`/search?awb=${shipment.awb_number}`}
+                    className="font-mono font-bold text-dhl-red hover:underline"
+                  >
+                    {shipment.awb_number}
+                  </Link>
+                  <span className="text-gray-400">-</span>
+                  <span className="font-medium">{shipment.shipper || 'N/A'}</span>
+                  <span className="text-gray-400">-</span>
+                  <span className="font-mono">
+                    {shipment.origin} → {shipment.destination}
+                  </span>
+                </div>
+
+                {/* Line 2: FRET invoice + price */}
+                <div className="flex items-center gap-2 text-sm pl-4 border-l-2 border-blue-300">
+                  <span className="text-gray-600">Facture FRET:</span>
+                  <button
+                    onClick={() => openPdf(getFretPdfUrl(invoice.id), invoice.invoice_number + '.pdf')}
+                    className="text-blue-600 hover:underline font-medium"
+                  >
+                    {invoice.invoice_number}
+                  </button>
+                  <span className="font-bold">
+                    ${shipment.fret_cost?.usd?.toFixed(2)} = {formatCurrency(shipment.fret_cost?.eur)}
+                  </span>
+                </div>
+
+                {/* Line 3: FDDQ invoices + prices */}
+                {shipment.fddq_invoices?.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2 text-sm pl-4 border-l-2 border-yellow-300">
+                    <span className="text-gray-600">Facture FDDQ:</span>
+                    {shipment.fddq_invoices.map((fddq, fddqIdx) => (
+                      <span key={fddq.id} className="inline-flex items-center gap-1">
+                        {fddqIdx > 0 && <span className="text-gray-400">+</span>}
+                        <button
+                          onClick={() => openPdf(getFddqPdfUrl(fddq.id), fddq.invoice_number + '.pdf')}
+                          className="text-yellow-700 hover:underline font-medium"
+                        >
+                          {fddq.invoice_number}
+                        </button>
+                        <span className="font-bold">{formatCurrency(fddq.amount_eur)}</span>
+                        <span className={`w-2 h-2 rounded-full ${fddq.status === 'paid' ? 'bg-green-500' : 'bg-red-500'}`}></span>
                       </span>
-                    )}
+                    ))}
                   </div>
-                  <div className="text-sm text-gray-500">
-                    {formatDate(shipment.date)}
+                ) : (
+                  <div className="text-sm pl-4 border-l-2 border-gray-200 text-gray-400">
+                    Pas de FDDQ associee
                   </div>
-                </div>
-
-                {/* Shipment details */}
-                <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-sm mb-3">
-                  <div>
-                    <span className="text-gray-500 text-xs block">Pieces</span>
-                    <span className="font-medium">{shipment.pieces || '-'}</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-500 text-xs block">Poids</span>
-                    <span className="font-medium">{shipment.weight_kg ? `${shipment.weight_kg} kg` : '-'}</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-500 text-xs block">Service</span>
-                    <span className="font-medium">{shipment.service_type || '-'}</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-500 text-xs block">Expediteur</span>
-                    <span className="font-medium text-xs">{shipment.shipper || '-'}</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-500 text-xs block">Destinataire</span>
-                    <span className="font-medium text-xs">{shipment.consignee || '-'}</span>
-                  </div>
-                </div>
-
-                {/* Costs breakdown */}
-                <div className="bg-gray-50 rounded-lg p-3 mt-2">
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                    <div>
-                      <span className="text-gray-500 text-xs block">FRET (Transport)</span>
-                      <div>
-                        <span className="font-medium">${shipment.fret_cost?.usd?.toFixed(2)}</span>
-                        <span className="text-gray-400 mx-1">=</span>
-                        <span className="font-bold text-blue-700">{formatCurrency(shipment.fret_cost?.eur)}</span>
-                      </div>
-                    </div>
-                    <div>
-                      <span className="text-gray-500 text-xs block">FDDQ (Droit de quai)</span>
-                      <span className="font-bold text-yellow-700">{formatCurrency(shipment.fddq_total_eur)}</span>
-                      {shipment.fddq_invoices?.length > 0 && (
-                        <span className="text-xs text-gray-500 ml-1">
-                          ({shipment.fddq_invoices.length} facture{shipment.fddq_invoices.length > 1 ? 's' : ''})
-                        </span>
-                      )}
-                    </div>
-                    <div className="col-span-2 md:col-span-2">
-                      <span className="text-gray-500 text-xs block">TOTAL ENVOI</span>
-                      <span className="font-bold text-lg text-green-700">{formatCurrency(shipment.total_cost_eur)}</span>
-                    </div>
-                  </div>
-
-                  {/* FDDQ details */}
-                  {shipment.fddq_invoices?.length > 0 && (
-                    <div className="mt-2 pt-2 border-t border-gray-200">
-                      <span className="text-xs text-gray-500 block mb-1">Factures FDDQ associees:</span>
-                      <div className="flex flex-wrap gap-2">
-                        {shipment.fddq_invoices.map((fddq) => (
-                          <button
-                            key={fddq.id}
-                            onClick={() => openPdf(getFddqPdfUrl(fddq.id), fddq.invoice_number + '.pdf')}
-                            className="inline-flex items-center gap-1 text-xs bg-yellow-100 text-yellow-800 px-2 py-1 rounded hover:bg-yellow-200"
-                          >
-                            <span>{fddq.invoice_number}</span>
-                            <span className="font-medium">{formatCurrency(fddq.amount_eur)}</span>
-                            <span className={`w-2 h-2 rounded-full ${fddq.status === 'paid' ? 'bg-green-500' : 'bg-red-500'}`}></span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Description */}
-                {shipment.description && (
-                  <p className="mt-2 text-xs text-gray-600">
-                    <span className="text-gray-500">Description:</span> {shipment.description}
-                  </p>
                 )}
+
+                {/* Line 4: Total */}
+                <div className="flex items-center gap-2 text-sm pl-4 border-l-2 border-green-400 bg-green-50 py-1 rounded-r">
+                  <span className="text-gray-600 font-medium">TOTAL:</span>
+                  <span className="font-bold text-lg text-green-700">{formatCurrency(shipment.total_cost_eur)}</span>
+                  <span className="text-xs text-gray-500">
+                    (FRET {formatCurrency(shipment.fret_cost?.eur)} + FDDQ {formatCurrency(shipment.fddq_total_eur || 0)})
+                  </span>
+                </div>
               </div>
             ))}
+          </div>
+
+          {/* Grand total */}
+          <div className="bg-gray-100 border-t px-4 py-3">
+            <div className="flex items-center justify-between">
+              <span className="font-medium">TOTAL GENERAL</span>
+              <span className="font-bold text-xl text-green-700">{formatCurrency(shipmentsData.totals?.grand_total_eur)}</span>
+            </div>
           </div>
         </div>
       )}

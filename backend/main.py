@@ -588,7 +588,7 @@ def download_fret_pdf(invoice_id: int, db: Session = Depends(get_db)):
     return FileResponse(
         path,
         media_type="application/pdf",
-        filename=f"{inv.invoice_number}.pdf"
+        headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
     )
 
 
@@ -607,7 +607,7 @@ def download_fddq_pdf(invoice_id: int, db: Session = Depends(get_db)):
     return FileResponse(
         path,
         media_type="application/pdf",
-        filename=f"{inv.invoice_number}.pdf"
+        headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
     )
 
 
@@ -626,7 +626,7 @@ def download_document_pdf(document_id: int, db: Session = Depends(get_db)):
     return FileResponse(
         path,
         media_type="application/pdf",
-        filename=doc.document_name
+        headers={"Content-Disposition": f"inline; filename=\"{doc.document_name}\""}
     )
 
 
@@ -1587,7 +1587,7 @@ def get_payment_proof(proof_id: int, db: Session = Depends(get_db)):
     return FileResponse(
         file_path,
         media_type=media_type,
-        filename=proof.filename
+        headers={"Content-Disposition": f"inline; filename=\"{proof.filename}\""}
     )
 
 
