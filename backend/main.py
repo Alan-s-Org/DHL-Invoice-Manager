@@ -2611,6 +2611,59 @@ def reparse_fddq_amounts(db: Session = Depends(get_db)):
     }
 
 
+@app.post("/api/reparse-fret-amounts")
+def reparse_fret_amounts(db: Session = Depends(get_db)):
+    """
+    Force re-parse ALL FRET invoice amounts from PDFs (Antelope invoices).
+    Use this after updating the Antelope parser to extract correct totals.
+    """
+    from .pdf_parser import PdfParser
+
+    logger.info("Starting forced FRET amount re-parse from PDFs")
+
+    frets = db.query(FretInvoice).filter(FretInvoice.pdf_path.isnot(None)).all()
+    updated_count = 0
+    errors = []
+
+    for fret in frets:
+        old_amount = float(fret.amount) if fret.amount else None
+        try:
+            # Parse the Antelope invoice PDF
+            data = PdfParser.parse_antelope_invoice(fret.pdf_path)
+
+            if data.get("total_eur"):
+                new_amount = data["total_eur"]
+                fret.amount = new_amount
+
+                # Also update other fields if available
+                if data.get("exchange_rate"):
+                    fret.exchange_rate = data["exchange_rate"]
+                if data.get("shipment_count"):
+                    fret.shipment_count = data["shipment_count"]
+                if data.get("total_weight_kg"):
+                    fret.total_weight_kg = data["total_weight_kg"]
+                if data.get("sequence_number"):
+                    fret.sequence_number = data["sequence_number"]
+
+                db.commit()
+
+                if old_amount != new_amount:
+                    updated_count += 1
+                    logger.info(f"FRET {fret.invoice_number}: {old_amount} -> {new_amount}")
+        except Exception as e:
+            errors.append(f"{fret.invoice_number}: {str(e)}")
+            logger.error(f"Error re-parsing FRET {fret.invoice_number}: {e}")
+
+    logger.info(f"FRET re-parse complete: {updated_count} amounts updated")
+
+    return {
+        "total_fret": len(frets),
+        "amounts_updated": updated_count,
+        "errors": errors,
+        "message": f"Re-parsed {len(frets)} FRET invoices, updated {updated_count} amounts"
+    }
+
+
 @app.post("/api/fix-amounts")
 def fix_invoice_amounts(db: Session = Depends(get_db)):
     """

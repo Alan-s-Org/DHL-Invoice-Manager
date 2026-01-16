@@ -664,13 +664,20 @@ class PdfParser:
                     except ValueError:
                         pass
 
-                # Total EUR: Total 367,17 €
-                total_match = re.search(r"[Tt]otal\s+([\d\s,\.]+)\s*€", text)
-                if total_match:
-                    try:
-                        result["total_eur"] = float(total_match.group(1).replace(" ", "").replace(",", "."))
-                    except ValueError:
-                        pass
+                # Total EUR: Total 367,17 € (in yellow box at bottom)
+                # Use findall and take the LAST match to get the invoice total, not a subtotal
+                total_matches = re.findall(r"[Tt]otal\s+([\d\s,\.]+)\s*€", text)
+                if total_matches:
+                    # Take the LAST total (the invoice total in the yellow box)
+                    for amount_str in reversed(total_matches):
+                        try:
+                            amount = float(amount_str.replace(" ", "").replace(",", "."))
+                            # Sanity check: invoice total should be reasonable (not a tiny subtotal)
+                            if amount > 0:
+                                result["total_eur"] = amount
+                                break
+                        except ValueError:
+                            continue
 
                 # Extract charge breakdowns
                 charge_patterns = [
