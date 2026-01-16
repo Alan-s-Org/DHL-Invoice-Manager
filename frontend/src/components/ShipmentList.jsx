@@ -12,9 +12,10 @@ function ShipmentList() {
   const [expandedId, setExpandedId] = useState(null)
 
   const status = searchParams.get('status') || ''
+  const origin = searchParams.get('origin') || ''
 
   const { data, isLoading } = useQuery({
-    queryKey: ['shipments-v2', status, searchParams.get('search')],
+    queryKey: ['shipments-v2', status, origin, searchParams.get('search')],
     queryFn: () =>
       fetchShipmentsV2({
         status: status || undefined,
@@ -58,7 +59,23 @@ function ShipmentList() {
     setExpandedId(expandedId === id ? null : id)
   }
 
-  const activeFiltersCount = [status].filter(Boolean).length
+  // Calculate summary
+  const summary = data?.shipments?.reduce(
+    (acc, s) => {
+      acc.total += parseFloat(s.total_cost_eur || 0)
+      acc.fret += parseFloat(s.total_fret_eur || 0)
+      acc.fddq += parseFloat(s.total_fddq_eur || 0)
+      if (s.fret_status === 'paid' && s.fddq_status === 'paid') {
+        acc.paid += parseFloat(s.total_cost_eur || 0)
+      } else {
+        acc.unpaid += parseFloat(s.total_cost_eur || 0)
+      }
+      return acc
+    },
+    { total: 0, fret: 0, fddq: 0, paid: 0, unpaid: 0 }
+  ) || { total: 0, fret: 0, fddq: 0, paid: 0, unpaid: 0 }
+
+  const activeFiltersCount = [status, origin].filter(Boolean).length
 
   return (
     <div className="space-y-3 md:space-y-4">
@@ -71,7 +88,7 @@ function ShipmentList() {
       />
 
       <div className="flex items-center justify-between">
-        <h2 className="text-lg md:text-xl font-semibold">Expeditions (AWB)</h2>
+        <h2 className="text-lg md:text-xl font-semibold">Suivi des Expeditions</h2>
         <button
           onClick={() => setShowFilters(!showFilters)}
           className="md:hidden btn-secondary text-sm flex items-center gap-1"
@@ -85,6 +102,28 @@ function ShipmentList() {
         </button>
       </div>
 
+      {/* Summary Cards */}
+      {data && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 md:gap-4">
+          <div className="card p-3 text-center">
+            <p className="text-xs text-gray-500">Expeditions</p>
+            <p className="text-lg font-bold">{data.total || 0}</p>
+          </div>
+          <div className="card p-3 text-center">
+            <p className="text-xs text-gray-500">Total Transport</p>
+            <p className="text-sm md:text-lg font-bold">{formatCurrency(summary.total)}</p>
+          </div>
+          <div className="card p-3 text-center">
+            <p className="text-xs text-gray-500">Paye</p>
+            <p className="text-sm md:text-lg font-bold text-green-600">{formatCurrency(summary.paid)}</p>
+          </div>
+          <div className="card p-3 text-center">
+            <p className="text-xs text-gray-500">A payer</p>
+            <p className="text-sm md:text-lg font-bold text-orange-600">{formatCurrency(summary.unpaid)}</p>
+          </div>
+        </div>
+      )}
+
       {/* Filters */}
       <div className={`card ${showFilters ? 'block' : 'hidden md:block'}`}>
         <div className="card-body">
@@ -95,7 +134,7 @@ function ShipmentList() {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="AWB, expediteur..."
+                placeholder="AWB, expediteur, destinataire, ville..."
                 className="input flex-1"
               />
               <button type="submit" className="btn-secondary">
@@ -136,27 +175,25 @@ function ShipmentList() {
           )}
 
           {data?.shipments?.map((shipment) => (
-            <div key={shipment.id} className="card">
-              {/* Header - AWB / Shipper / Route */}
+            <div key={shipment.id} className="card overflow-hidden">
+              {/* Header - AWB / Route / Date */}
               <div
                 className="p-4 cursor-pointer hover:bg-gray-50"
                 onClick={() => toggleExpand(shipment.id)}
               >
-                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+                {/* Top row: AWB and status */}
+                <div className="flex items-center justify-between mb-3">
                   <div className="flex items-center gap-3">
-                    <span className="font-mono font-bold text-dhl-red">
+                    <span className="font-mono text-lg font-bold text-dhl-red">
                       {shipment.awb_number}
                     </span>
-                    <span className="text-sm text-gray-600">
-                      {shipment.shipper_name || 'Expediteur inconnu'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-4">
-                    <span className="text-sm font-medium">
+                    <span className="text-sm px-2 py-1 bg-gray-100 rounded font-medium">
                       {shipment.origin || '?'} → {shipment.destination || '?'}
                     </span>
+                  </div>
+                  <div className="flex items-center gap-2">
                     {shipment.shipment_date && (
-                      <span className="text-xs text-gray-500">
+                      <span className="text-sm text-gray-500">
                         {formatDate(shipment.shipment_date)}
                       </span>
                     )}
@@ -173,8 +210,61 @@ function ShipmentList() {
                   </div>
                 </div>
 
-                {/* Summary row */}
-                <div className="flex flex-wrap gap-4 mt-2 text-sm">
+                {/* Shipper → Consignee */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+                  {/* Expediteur */}
+                  <div className="flex items-start gap-2">
+                    <span className="text-xs text-gray-400 w-16 shrink-0">De:</span>
+                    <div className="text-sm">
+                      <p className="font-medium text-gray-800">
+                        {shipment.shipper_name || 'Expediteur inconnu'}
+                      </p>
+                      {(shipment.shipper_city || shipment.shipper_country) && (
+                        <p className="text-gray-500 text-xs">
+                          {[shipment.shipper_city, shipment.shipper_country].filter(Boolean).join(', ')}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  {/* Destinataire */}
+                  <div className="flex items-start gap-2">
+                    <span className="text-xs text-gray-400 w-16 shrink-0">Vers:</span>
+                    <div className="text-sm">
+                      <p className="font-medium text-gray-800">
+                        {shipment.consignee_name || 'Destinataire inconnu'}
+                      </p>
+                      {(shipment.consignee_city || shipment.consignee_country) && (
+                        <p className="text-gray-500 text-xs">
+                          {[shipment.consignee_city, shipment.consignee_country].filter(Boolean).join(', ')}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Shipment specs */}
+                {(shipment.pieces || shipment.weight_kg || shipment.service_type) && (
+                  <div className="flex flex-wrap gap-3 mb-3 text-xs">
+                    {shipment.pieces && (
+                      <span className="px-2 py-1 bg-gray-100 rounded">
+                        {shipment.pieces} colis
+                      </span>
+                    )}
+                    {shipment.weight_kg && (
+                      <span className="px-2 py-1 bg-gray-100 rounded">
+                        {shipment.weight_kg} kg
+                      </span>
+                    )}
+                    {shipment.service_type && (
+                      <span className="px-2 py-1 bg-blue-50 text-blue-700 rounded">
+                        {shipment.service_type}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* Costs summary */}
+                <div className="flex flex-wrap items-center gap-4 pt-3 border-t">
                   {/* FRET */}
                   <div className="flex items-center gap-2">
                     <span className={`badge ${shipment.fret_status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
@@ -188,7 +278,7 @@ function ShipmentList() {
                   {/* FDDQ */}
                   <div className="flex items-center gap-2">
                     <span className={`badge ${shipment.fddq_status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
-                      FDDQ
+                      DDQ
                     </span>
                     <span className="font-medium">
                       {formatCurrency(shipment.total_fddq_eur)}
@@ -197,7 +287,7 @@ function ShipmentList() {
 
                   {/* Total */}
                   <div className="flex items-center gap-2 ml-auto">
-                    <span className="text-gray-500">Total:</span>
+                    <span className="text-gray-500 text-sm">Total:</span>
                     <span className="font-bold text-lg">
                       {formatCurrency(shipment.total_cost_eur)}
                     </span>
@@ -208,18 +298,37 @@ function ShipmentList() {
               {/* Expanded details */}
               {expandedId === shipment.id && (
                 <div className="border-t bg-gray-50 p-4 space-y-4">
-                  {/* Shipment details */}
-                  {(shipment.pieces || shipment.weight_kg || shipment.service_type) && (
-                    <div className="flex flex-wrap gap-4 text-sm text-gray-600">
-                      {shipment.pieces && (
-                        <span>{shipment.pieces} piece(s)</span>
+                  {/* Full address details */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Shipper full */}
+                    <div className="bg-white p-3 rounded border">
+                      <h4 className="text-xs font-medium text-gray-500 mb-2">EXPEDITEUR</h4>
+                      <p className="font-medium">{shipment.shipper_name || '-'}</p>
+                      {shipment.shipper_address && (
+                        <p className="text-sm text-gray-600">{shipment.shipper_address}</p>
                       )}
-                      {shipment.weight_kg && (
-                        <span>{shipment.weight_kg} kg</span>
+                      <p className="text-sm text-gray-600">
+                        {[shipment.shipper_city, shipment.shipper_country].filter(Boolean).join(', ') || '-'}
+                      </p>
+                    </div>
+                    {/* Consignee full */}
+                    <div className="bg-white p-3 rounded border">
+                      <h4 className="text-xs font-medium text-gray-500 mb-2">DESTINATAIRE</h4>
+                      <p className="font-medium">{shipment.consignee_name || '-'}</p>
+                      {shipment.consignee_address && (
+                        <p className="text-sm text-gray-600">{shipment.consignee_address}</p>
                       )}
-                      {shipment.service_type && (
-                        <span className="text-blue-600">{shipment.service_type}</span>
-                      )}
+                      <p className="text-sm text-gray-600">
+                        {[shipment.consignee_city, shipment.consignee_country].filter(Boolean).join(', ') || '-'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Description */}
+                  {shipment.description && (
+                    <div className="bg-white p-3 rounded border">
+                      <h4 className="text-xs font-medium text-gray-500 mb-1">DESCRIPTION</h4>
+                      <p className="text-sm">{shipment.description}</p>
                     </div>
                   )}
 
@@ -249,7 +358,7 @@ function ShipmentList() {
                                 <span className="font-medium">
                                   {formatCurrency(cost.amount_eur)}
                                 </span>
-                                {cost.currency === 'USD' && (
+                                {cost.currency === 'USD' && cost.amount && (
                                   <span className="text-xs text-gray-400 ml-1">
                                     ({formatCurrency(cost.amount, 'USD')})
                                   </span>
@@ -329,7 +438,7 @@ function ShipmentList() {
 
                   {/* No costs */}
                   {(!shipment.fret_costs?.length && !shipment.fddq_costs?.length) && (
-                    <p className="text-gray-500 text-sm">Aucune facture associee</p>
+                    <p className="text-gray-500 text-sm">Aucune facture associee a cette expedition</p>
                   )}
                 </div>
               )}

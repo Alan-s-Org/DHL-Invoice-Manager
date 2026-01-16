@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { fetchAccountingSummary, fetchMonthlyBreakdown, fetchOverdueInvoices, getExportUrl } from '../api'
+import { fetchAccountingSummary, fetchMonthlyBreakdown, fetchOverdueInvoices, getExportUrl, getFretPdfUrl, getFddqPdfUrl } from '../api'
+import PdfViewerModal from './PdfViewerModal'
 
 const MONTHS = [
   'Janvier', 'Fevrier', 'Mars', 'Avril', 'Mai', 'Juin',
@@ -10,8 +11,11 @@ const MONTHS = [
 
 function Accounting() {
   const currentYear = new Date().getFullYear()
+  const currentMonth = new Date().getMonth() + 1
   const [selectedYear, setSelectedYear] = useState(currentYear)
   const [selectedMonth, setSelectedMonth] = useState(null)
+  const [activeTab, setActiveTab] = useState('overview') // overview, monthly, overdue
+  const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
 
   const { data: summary, isLoading: summaryLoading } = useQuery({
     queryKey: ['accounting-summary', selectedYear, selectedMonth],
@@ -19,6 +23,11 @@ function Accounting() {
       year: selectedYear,
       month: selectedMonth
     }),
+  })
+
+  const { data: ytdSummary } = useQuery({
+    queryKey: ['accounting-summary-ytd', currentYear],
+    queryFn: () => fetchAccountingSummary({ year: currentYear }),
   })
 
   const { data: monthly, isLoading: monthlyLoading } = useQuery({
@@ -45,10 +54,36 @@ function Accounting() {
 
   const years = Array.from({ length: 5 }, (_, i) => currentYear - i)
 
+  const openPdf = (url, title) => {
+    setPdfModal({ isOpen: true, url, title })
+  }
+
+  // Calculate payment progress percentages
+  const getPaymentProgress = (paid, total) => {
+    if (!total || total === 0) return 0
+    return Math.round((paid / total) * 100)
+  }
+
+  // Urgency levels for overdue invoices
+  const getOverdueUrgency = (daysOverdue) => {
+    if (daysOverdue > 30) return { color: 'red', label: 'Critique' }
+    if (daysOverdue > 14) return { color: 'orange', label: 'Urgent' }
+    return { color: 'yellow', label: 'A surveiller' }
+  }
+
   return (
     <div className="space-y-4 md:space-y-6">
+      {/* PDF Viewer Modal */}
+      <PdfViewerModal
+        isOpen={pdfModal.isOpen}
+        onClose={() => setPdfModal({ isOpen: false, url: '', title: '' })}
+        pdfUrl={pdfModal.url}
+        title={pdfModal.title}
+      />
+
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <h2 className="text-lg md:text-xl font-semibold">Comptabilite</h2>
+        <h2 className="text-lg md:text-xl font-semibold">Comptabilite Transport</h2>
 
         {/* Period Selector */}
         <div className="flex flex-wrap gap-2">
@@ -74,236 +109,586 @@ function Accounting() {
         </div>
       </div>
 
-      {/* Summary Cards */}
-      {summaryLoading ? (
-        <div className="flex justify-center py-8">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-dhl-red"></div>
-        </div>
-      ) : summary && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
-          {/* Total */}
-          <div className="card col-span-2 lg:col-span-1">
-            <div className="card-body text-center">
-              <p className="text-xs md:text-sm text-gray-500">Total Factures</p>
-              <p className="text-xl md:text-2xl font-bold text-gray-900">
-                {formatCurrency(summary.combined.total_amount)}
-              </p>
-              <p className="text-xs text-gray-400">
-                {summary.fret.total_count + summary.fddq.total_count} factures
-              </p>
-            </div>
-          </div>
+      {/* Tab Navigation */}
+      <div className="flex gap-1 border-b overflow-x-auto">
+        <button
+          onClick={() => setActiveTab('overview')}
+          className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+            activeTab === 'overview'
+              ? 'border-dhl-red text-dhl-red'
+              : 'border-transparent text-gray-600 hover:text-gray-900'
+          }`}
+        >
+          Vue d'ensemble
+        </button>
+        <button
+          onClick={() => setActiveTab('monthly')}
+          className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+            activeTab === 'monthly'
+              ? 'border-dhl-red text-dhl-red'
+              : 'border-transparent text-gray-600 hover:text-gray-900'
+          }`}
+        >
+          Mensuel
+        </button>
+        <button
+          onClick={() => setActiveTab('overdue')}
+          className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap flex items-center gap-2 ${
+            activeTab === 'overdue'
+              ? 'border-dhl-red text-dhl-red'
+              : 'border-transparent text-gray-600 hover:text-gray-900'
+          }`}
+        >
+          En retard
+          {overdue && overdue.total_overdue_count > 0 && (
+            <span className="bg-red-500 text-white text-xs w-5 h-5 rounded-full flex items-center justify-center">
+              {overdue.total_overdue_count}
+            </span>
+          )}
+        </button>
+      </div>
 
-          {/* Paid */}
-          <div className="card">
-            <div className="card-body text-center">
-              <p className="text-xs md:text-sm text-gray-500">Paye</p>
-              <p className="text-lg md:text-xl font-bold text-green-600">
-                {formatCurrency(summary.combined.paid_amount)}
-              </p>
-              <p className="text-xs text-gray-400">
-                {summary.fret.paid_count + summary.fddq.paid_count} factures
-              </p>
-            </div>
-          </div>
-
-          {/* Unpaid */}
-          <div className="card">
-            <div className="card-body text-center">
-              <p className="text-xs md:text-sm text-gray-500">A payer</p>
-              <p className="text-lg md:text-xl font-bold text-orange-600">
-                {formatCurrency(summary.combined.unpaid_amount)}
-              </p>
-              <p className="text-xs text-gray-400">
-                {summary.fret.unpaid_count + summary.fddq.unpaid_count} factures
-              </p>
-            </div>
-          </div>
-
-          {/* Overdue */}
-          <div className="card">
-            <div className="card-body text-center">
-              <p className="text-xs md:text-sm text-gray-500">En retard</p>
-              <p className="text-lg md:text-xl font-bold text-red-600">
-                {summary.combined.overdue_count}
-              </p>
-              <p className="text-xs text-gray-400">factures</p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* FRET vs FDDQ Breakdown */}
-      {summary && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* FRET */}
-          <div className="card">
-            <div className="card-header">FRET (Transport)</div>
-            <div className="card-body space-y-3">
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-gray-600">Total</span>
-                <span className="font-medium">{formatCurrency(summary.fret.total_amount)}</span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-green-600">Paye</span>
-                <span className="font-medium text-green-600">{formatCurrency(summary.fret.paid_amount)}</span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-orange-600">A payer</span>
-                <span className="font-medium text-orange-600">{formatCurrency(summary.fret.unpaid_amount)}</span>
-              </div>
-              <div className="h-2 bg-gray-200 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-green-500"
-                  style={{ width: `${(summary.fret.paid_amount / (summary.fret.total_amount || 1)) * 100}%` }}
-                />
-              </div>
-              <p className="text-xs text-gray-400 text-center">
-                {summary.fret.paid_count} / {summary.fret.total_count} factures payees
-              </p>
-            </div>
-          </div>
-
-          {/* FDDQ */}
-          <div className="card">
-            <div className="card-header">FDDQ (Droit de Quai)</div>
-            <div className="card-body space-y-3">
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-gray-600">Total</span>
-                <span className="font-medium">{formatCurrency(summary.fddq.total_amount)}</span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-green-600">Paye</span>
-                <span className="font-medium text-green-600">{formatCurrency(summary.fddq.paid_amount)}</span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-orange-600">A payer</span>
-                <span className="font-medium text-orange-600">{formatCurrency(summary.fddq.unpaid_amount)}</span>
-              </div>
-              <div className="h-2 bg-gray-200 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-green-500"
-                  style={{ width: `${(summary.fddq.paid_amount / (summary.fddq.total_amount || 1)) * 100}%` }}
-                />
-              </div>
-              <p className="text-xs text-gray-400 text-center">
-                {summary.fddq.paid_count} / {summary.fddq.total_count} factures payees
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Monthly Chart */}
-      {monthly && !selectedMonth && (
-        <div className="card">
-          <div className="card-header">Evolution mensuelle {selectedYear}</div>
-          <div className="card-body overflow-x-auto">
-            <div className="min-w-[600px]">
-              <div className="flex items-end justify-between gap-1 h-48">
-                {monthly.months.map((m, i) => {
-                  const maxAmount = Math.max(...monthly.months.map(x => x.combined_total)) || 1
-                  const height = (m.combined_total / maxAmount) * 100
-                  const paidHeight = (m.combined_paid / maxAmount) * 100
-
-                  return (
-                    <div key={i} className="flex-1 flex flex-col items-center">
-                      <div className="w-full relative" style={{ height: '160px' }}>
-                        <div
-                          className="absolute bottom-0 left-1 right-1 bg-gray-200 rounded-t"
-                          style={{ height: `${height}%` }}
-                        />
-                        <div
-                          className="absolute bottom-0 left-1 right-1 bg-green-500 rounded-t"
-                          style={{ height: `${paidHeight}%` }}
-                        />
-                      </div>
-                      <span className="text-xs mt-1 text-gray-500">{MONTHS[i].slice(0, 3)}</span>
-                    </div>
-                  )
-                })}
-              </div>
-              <div className="flex justify-center gap-4 mt-4 text-xs">
-                <span className="flex items-center gap-1">
-                  <span className="w-3 h-3 bg-gray-200 rounded" /> Total
-                </span>
-                <span className="flex items-center gap-1">
-                  <span className="w-3 h-3 bg-green-500 rounded" /> Paye
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Overdue Invoices */}
-      {overdue && overdue.total_overdue_count > 0 && (
-        <div className="card border-red-200">
-          <div className="card-header bg-red-50 text-red-700 flex items-center justify-between">
-            <span>Factures en retard ({overdue.total_overdue_count})</span>
-            <span className="font-bold">{formatCurrency(overdue.total_overdue_amount)}</span>
-          </div>
-          <div className="divide-y max-h-64 overflow-y-auto">
-            {[...overdue.fret, ...overdue.fddq]
-              .sort((a, b) => b.days_overdue - a.days_overdue)
-              .slice(0, 10)
-              .map((inv, i) => (
-                <div key={i} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      {/* Overview Tab */}
+      {activeTab === 'overview' && (
+        <>
+          {/* YTD Quick Stats */}
+          {ytdSummary && selectedYear === currentYear && !selectedMonth && (
+            <div className="card bg-gradient-to-r from-gray-50 to-gray-100">
+              <div className="card-body">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="text-sm font-medium text-gray-700">
+                    Annee en cours ({currentYear})
+                  </span>
+                  <span className="text-xs text-gray-500">
+                    Mois {currentMonth}/12
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                   <div>
-                    <Link
-                      to={inv.awb_number ? `/fddq?search=${inv.invoice_number}` : `/fret/${inv.id}`}
-                      className="font-medium text-dhl-red hover:underline text-sm"
-                    >
-                      {inv.invoice_number}
-                    </Link>
-                    {inv.awb_number && (
-                      <span className="text-xs text-gray-500 ml-2">AWB: {inv.awb_number}</span>
-                    )}
+                    <p className="text-xs text-gray-500">Total depense</p>
+                    <p className="text-lg font-bold">{formatCurrency(ytdSummary.combined.total_amount)}</p>
                   </div>
-                  <div className="flex items-center gap-3 text-sm">
-                    <span className="font-medium">{formatCurrency(inv.amount)}</span>
-                    <span className="text-red-600 text-xs whitespace-nowrap">
-                      {inv.days_overdue}j de retard
+                  <div>
+                    <p className="text-xs text-gray-500">Paye</p>
+                    <p className="text-lg font-bold text-green-600">{formatCurrency(ytdSummary.combined.paid_amount)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-gray-500">Reste a payer</p>
+                    <p className="text-lg font-bold text-orange-600">{formatCurrency(ytdSummary.combined.unpaid_amount)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-gray-500">Moy. mensuelle</p>
+                    <p className="text-lg font-bold text-blue-600">
+                      {formatCurrency(ytdSummary.combined.total_amount / currentMonth)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Main Summary Cards */}
+          {summaryLoading ? (
+            <div className="flex justify-center py-8">
+              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-dhl-red"></div>
+            </div>
+          ) : summary && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+              {/* Total */}
+              <div className="card col-span-2 lg:col-span-1">
+                <div className="card-body text-center">
+                  <p className="text-xs md:text-sm text-gray-500">Total Factures</p>
+                  <p className="text-xl md:text-2xl font-bold text-gray-900">
+                    {formatCurrency(summary.combined.total_amount)}
+                  </p>
+                  <p className="text-xs text-gray-400">
+                    {summary.fret.total_count + summary.fddq.total_count} factures
+                  </p>
+                </div>
+              </div>
+
+              {/* Paid */}
+              <div className="card">
+                <div className="card-body text-center">
+                  <p className="text-xs md:text-sm text-gray-500">Paye</p>
+                  <p className="text-lg md:text-xl font-bold text-green-600">
+                    {formatCurrency(summary.combined.paid_amount)}
+                  </p>
+                  <div className="mt-2 h-1.5 bg-gray-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-green-500 transition-all"
+                      style={{ width: `${getPaymentProgress(summary.combined.paid_amount, summary.combined.total_amount)}%` }}
+                    />
+                  </div>
+                  <p className="text-xs text-gray-400 mt-1">
+                    {getPaymentProgress(summary.combined.paid_amount, summary.combined.total_amount)}%
+                  </p>
+                </div>
+              </div>
+
+              {/* Unpaid */}
+              <div className="card">
+                <div className="card-body text-center">
+                  <p className="text-xs md:text-sm text-gray-500">A payer</p>
+                  <p className="text-lg md:text-xl font-bold text-orange-600">
+                    {formatCurrency(summary.combined.unpaid_amount)}
+                  </p>
+                  <p className="text-xs text-gray-400 mt-2">
+                    {summary.fret.unpaid_count + summary.fddq.unpaid_count} factures
+                  </p>
+                </div>
+              </div>
+
+              {/* Overdue */}
+              <div className="card">
+                <div className="card-body text-center">
+                  <p className="text-xs md:text-sm text-gray-500">En retard</p>
+                  <p className={`text-lg md:text-xl font-bold ${summary.combined.overdue_count > 0 ? 'text-red-600' : 'text-gray-400'}`}>
+                    {summary.combined.overdue_count}
+                  </p>
+                  <p className="text-xs text-gray-400 mt-2">factures</p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* FRET vs FDDQ Breakdown */}
+          {summary && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* FRET */}
+              <div className="card">
+                <div className="card-header flex items-center justify-between">
+                  <span>FRET (Transport)</span>
+                  <span className="text-xs text-gray-500">{summary.fret.total_count} factures</span>
+                </div>
+                <div className="card-body space-y-4">
+                  <div className="text-center">
+                    <p className="text-2xl font-bold">{formatCurrency(summary.fret.total_amount)}</p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex justify-between items-center text-sm">
+                      <span className="text-green-600">Paye</span>
+                      <span className="font-medium text-green-600">{formatCurrency(summary.fret.paid_amount)}</span>
+                    </div>
+                    <div className="h-2 bg-gray-200 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-green-500"
+                        style={{ width: `${getPaymentProgress(summary.fret.paid_amount, summary.fret.total_amount)}%` }}
+                      />
+                    </div>
+                    <div className="flex justify-between items-center text-sm">
+                      <span className="text-orange-600">A payer</span>
+                      <span className="font-medium text-orange-600">{formatCurrency(summary.fret.unpaid_amount)}</span>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t text-center">
+                    <p className="text-xs text-gray-400">
+                      {summary.fret.paid_count} / {summary.fret.total_count} factures payees
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* FDDQ */}
+              <div className="card">
+                <div className="card-header flex items-center justify-between">
+                  <span>FDDQ (Droit de Quai)</span>
+                  <span className="text-xs text-gray-500">{summary.fddq.total_count} factures</span>
+                </div>
+                <div className="card-body space-y-4">
+                  <div className="text-center">
+                    <p className="text-2xl font-bold">{formatCurrency(summary.fddq.total_amount)}</p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex justify-between items-center text-sm">
+                      <span className="text-green-600">Paye</span>
+                      <span className="font-medium text-green-600">{formatCurrency(summary.fddq.paid_amount)}</span>
+                    </div>
+                    <div className="h-2 bg-gray-200 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-green-500"
+                        style={{ width: `${getPaymentProgress(summary.fddq.paid_amount, summary.fddq.total_amount)}%` }}
+                      />
+                    </div>
+                    <div className="flex justify-between items-center text-sm">
+                      <span className="text-orange-600">A payer</span>
+                      <span className="font-medium text-orange-600">{formatCurrency(summary.fddq.unpaid_amount)}</span>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t text-center">
+                    <p className="text-xs text-gray-400">
+                      {summary.fddq.paid_count} / {summary.fddq.total_count} factures payees
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Export Section */}
+          <div className="card">
+            <div className="card-header">Exporter les donnees</div>
+            <div className="card-body">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <a
+                  href={getExportUrl('fret', { year: selectedYear, month: selectedMonth })}
+                  className="btn-secondary text-center py-3 rounded-lg text-sm"
+                  download
+                >
+                  Export FRET (CSV)
+                </a>
+                <a
+                  href={getExportUrl('fddq', { year: selectedYear, month: selectedMonth })}
+                  className="btn-secondary text-center py-3 rounded-lg text-sm"
+                  download
+                >
+                  Export FDDQ (CSV)
+                </a>
+                <a
+                  href={getExportUrl('all', { year: selectedYear, month: selectedMonth })}
+                  className="btn-primary text-center py-3 rounded-lg text-sm"
+                  download
+                >
+                  Export Complet (CSV)
+                </a>
+              </div>
+              <p className="text-xs text-gray-500 mt-3 text-center">
+                Format CSV compatible Excel et logiciels comptables
+              </p>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Monthly Tab */}
+      {activeTab === 'monthly' && (
+        <>
+          {/* Monthly Chart */}
+          {monthly && (
+            <div className="card">
+              <div className="card-header">Evolution mensuelle {selectedYear}</div>
+              <div className="card-body overflow-x-auto">
+                <div className="min-w-[600px]">
+                  <div className="flex items-end justify-between gap-1 h-48">
+                    {monthly.months.map((m, i) => {
+                      const maxAmount = Math.max(...monthly.months.map(x => x.combined_total)) || 1
+                      const height = (m.combined_total / maxAmount) * 100
+                      const paidHeight = (m.combined_paid / maxAmount) * 100
+
+                      return (
+                        <div
+                          key={i}
+                          className="flex-1 flex flex-col items-center cursor-pointer hover:opacity-80"
+                          onClick={() => setSelectedMonth(i + 1)}
+                        >
+                          <div className="w-full relative" style={{ height: '160px' }}>
+                            <div
+                              className="absolute bottom-0 left-1 right-1 bg-gray-200 rounded-t"
+                              style={{ height: `${height}%` }}
+                            />
+                            <div
+                              className="absolute bottom-0 left-1 right-1 bg-green-500 rounded-t"
+                              style={{ height: `${paidHeight}%` }}
+                            />
+                          </div>
+                          <span className={`text-xs mt-1 ${selectedMonth === i + 1 ? 'text-dhl-red font-bold' : 'text-gray-500'}`}>
+                            {MONTHS[i].slice(0, 3)}
+                          </span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                  <div className="flex justify-center gap-4 mt-4 text-xs">
+                    <span className="flex items-center gap-1">
+                      <span className="w-3 h-3 bg-gray-200 rounded" /> Total
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <span className="w-3 h-3 bg-green-500 rounded" /> Paye
                     </span>
                   </div>
                 </div>
-              ))}
-          </div>
-        </div>
+              </div>
+            </div>
+          )}
+
+          {/* Monthly Table */}
+          {monthly && (
+            <div className="card">
+              <div className="card-header">Detail mensuel {selectedYear}</div>
+              <div className="overflow-x-auto">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Mois</th>
+                      <th className="text-right">FRET</th>
+                      <th className="text-right">FDDQ</th>
+                      <th className="text-right">Total</th>
+                      <th className="text-right">Paye</th>
+                      <th className="text-right">A payer</th>
+                      <th className="text-center">%</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-200">
+                    {monthly.months.map((m, i) => {
+                      const unpaid = m.combined_total - m.combined_paid
+                      const progress = getPaymentProgress(m.combined_paid, m.combined_total)
+                      const isCurrentMonth = selectedYear === currentYear && i + 1 === currentMonth
+
+                      return (
+                        <tr
+                          key={i}
+                          className={`cursor-pointer hover:bg-gray-50 ${isCurrentMonth ? 'bg-yellow-50' : ''}`}
+                          onClick={() => setSelectedMonth(i + 1)}
+                        >
+                          <td className="font-medium">
+                            {MONTHS[i]}
+                            {isCurrentMonth && <span className="ml-2 text-xs text-dhl-red">(actuel)</span>}
+                          </td>
+                          <td className="text-right text-blue-600">{formatCurrency(m.fret_total)}</td>
+                          <td className="text-right text-purple-600">{formatCurrency(m.fddq_total)}</td>
+                          <td className="text-right font-medium">{formatCurrency(m.combined_total)}</td>
+                          <td className="text-right text-green-600">{formatCurrency(m.combined_paid)}</td>
+                          <td className="text-right text-orange-600">{formatCurrency(unpaid)}</td>
+                          <td className="text-center">
+                            <div className="flex items-center justify-center gap-2">
+                              <div className="w-16 h-2 bg-gray-200 rounded-full overflow-hidden">
+                                <div
+                                  className="h-full bg-green-500"
+                                  style={{ width: `${progress}%` }}
+                                />
+                              </div>
+                              <span className="text-xs text-gray-500 w-8">{progress}%</span>
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                  <tfoot className="bg-gray-50 font-medium">
+                    <tr>
+                      <td>Total {selectedYear}</td>
+                      <td className="text-right text-blue-600">
+                        {formatCurrency(monthly.months.reduce((sum, m) => sum + m.fret_total, 0))}
+                      </td>
+                      <td className="text-right text-purple-600">
+                        {formatCurrency(monthly.months.reduce((sum, m) => sum + m.fddq_total, 0))}
+                      </td>
+                      <td className="text-right">
+                        {formatCurrency(monthly.months.reduce((sum, m) => sum + m.combined_total, 0))}
+                      </td>
+                      <td className="text-right text-green-600">
+                        {formatCurrency(monthly.months.reduce((sum, m) => sum + m.combined_paid, 0))}
+                      </td>
+                      <td className="text-right text-orange-600">
+                        {formatCurrency(monthly.months.reduce((sum, m) => sum + (m.combined_total - m.combined_paid), 0))}
+                      </td>
+                      <td className="text-center">
+                        {(() => {
+                          const totalAll = monthly.months.reduce((sum, m) => sum + m.combined_total, 0)
+                          const paidAll = monthly.months.reduce((sum, m) => sum + m.combined_paid, 0)
+                          return `${getPaymentProgress(paidAll, totalAll)}%`
+                        })()}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
       )}
 
-      {/* Export Section */}
-      <div className="card">
-        <div className="card-header">Exporter</div>
-        <div className="card-body">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <a
-              href={getExportUrl('fret', { year: selectedYear, month: selectedMonth })}
-              className="btn-secondary text-center py-3 rounded-lg text-sm"
-              download
-            >
-              Export FRET (CSV)
-            </a>
-            <a
-              href={getExportUrl('fddq', { year: selectedYear, month: selectedMonth })}
-              className="btn-secondary text-center py-3 rounded-lg text-sm"
-              download
-            >
-              Export FDDQ (CSV)
-            </a>
-            <a
-              href={getExportUrl('all', { year: selectedYear, month: selectedMonth })}
-              className="btn-primary text-center py-3 rounded-lg text-sm"
-              download
-            >
-              Export Complet (CSV)
-            </a>
-          </div>
-          <p className="text-xs text-gray-500 mt-3 text-center">
-            Format CSV compatible Excel et logiciels comptables
-          </p>
-        </div>
-      </div>
+      {/* Overdue Tab */}
+      {activeTab === 'overdue' && (
+        <>
+          {/* Overdue Summary */}
+          {overdue && (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="card">
+                <div className="card-body text-center">
+                  <p className="text-xs text-gray-500">Total en retard</p>
+                  <p className="text-xl font-bold text-red-600">{formatCurrency(overdue.total_overdue_amount)}</p>
+                </div>
+              </div>
+              <div className="card">
+                <div className="card-body text-center">
+                  <p className="text-xs text-gray-500">Nb factures</p>
+                  <p className="text-xl font-bold">{overdue.total_overdue_count}</p>
+                </div>
+              </div>
+              <div className="card">
+                <div className="card-body text-center">
+                  <p className="text-xs text-gray-500">FRET en retard</p>
+                  <p className="text-lg font-bold text-blue-600">{overdue.fret?.length || 0}</p>
+                </div>
+              </div>
+              <div className="card">
+                <div className="card-body text-center">
+                  <p className="text-xs text-gray-500">FDDQ en retard</p>
+                  <p className="text-lg font-bold text-purple-600">{overdue.fddq?.length || 0}</p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Overdue List */}
+          {overdue && overdue.total_overdue_count > 0 ? (
+            <div className="card">
+              <div className="card-header bg-red-50 text-red-700">
+                Factures en retard de paiement
+              </div>
+
+              {/* Mobile Card View */}
+              <div className="md:hidden divide-y">
+                {[...overdue.fret, ...overdue.fddq]
+                  .sort((a, b) => b.days_overdue - a.days_overdue)
+                  .map((inv, i) => {
+                    const urgency = getOverdueUrgency(inv.days_overdue)
+                    const isFddq = !!inv.awb_number
+
+                    return (
+                      <div key={i} className="p-3 space-y-2">
+                        <div className="flex justify-between items-start">
+                          <div>
+                            <span className={`text-xs px-2 py-0.5 rounded mr-2 ${
+                              isFddq ? 'bg-purple-100 text-purple-700' : 'bg-blue-100 text-blue-700'
+                            }`}>
+                              {isFddq ? 'FDDQ' : 'FRET'}
+                            </span>
+                            <span className="font-medium">{inv.invoice_number}</span>
+                          </div>
+                          <span className={`text-xs px-2 py-1 rounded ${
+                            urgency.color === 'red' ? 'bg-red-100 text-red-700' :
+                            urgency.color === 'orange' ? 'bg-orange-100 text-orange-700' :
+                            'bg-yellow-100 text-yellow-700'
+                          }`}>
+                            {inv.days_overdue}j
+                          </span>
+                        </div>
+
+                        {inv.awb_number && (
+                          <Link
+                            to={`/shipments?search=${inv.awb_number}`}
+                            className="text-xs text-gray-500 hover:underline block"
+                          >
+                            AWB: {inv.awb_number}
+                          </Link>
+                        )}
+
+                        <div className="flex justify-between items-center">
+                          <span className="text-sm text-gray-500">
+                            Echeance: {formatDate(inv.due_date)}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold">{formatCurrency(inv.amount)}</span>
+                            <button
+                              onClick={() => openPdf(
+                                isFddq ? getFddqPdfUrl(inv.id) : getFretPdfUrl(inv.id),
+                                inv.invoice_number + '.pdf'
+                              )}
+                              className="text-dhl-red text-sm"
+                            >
+                              PDF
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+              </div>
+
+              {/* Desktop Table View */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Type</th>
+                      <th>Facture</th>
+                      <th>AWB</th>
+                      <th>Montant</th>
+                      <th>Echeance</th>
+                      <th>Retard</th>
+                      <th>Urgence</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-200">
+                    {[...overdue.fret, ...overdue.fddq]
+                      .sort((a, b) => b.days_overdue - a.days_overdue)
+                      .map((inv, i) => {
+                        const urgency = getOverdueUrgency(inv.days_overdue)
+                        const isFddq = !!inv.awb_number
+
+                        return (
+                          <tr key={i} className="hover:bg-red-50">
+                            <td>
+                              <span className={`text-xs px-2 py-1 rounded font-medium ${
+                                isFddq ? 'bg-purple-100 text-purple-700' : 'bg-blue-100 text-blue-700'
+                              }`}>
+                                {isFddq ? 'FDDQ' : 'FRET'}
+                              </span>
+                            </td>
+                            <td className="font-medium">
+                              <Link
+                                to={isFddq ? `/fddq?search=${inv.invoice_number}` : `/fret/${inv.id}`}
+                                className="text-dhl-red hover:underline"
+                              >
+                                {inv.invoice_number}
+                              </Link>
+                            </td>
+                            <td>
+                              {inv.awb_number ? (
+                                <Link
+                                  to={`/shipments?search=${inv.awb_number}`}
+                                  className="font-mono text-sm text-gray-600 hover:underline"
+                                >
+                                  {inv.awb_number}
+                                </Link>
+                              ) : '-'}
+                            </td>
+                            <td className="font-medium">{formatCurrency(inv.amount)}</td>
+                            <td className="text-gray-600">{formatDate(inv.due_date)}</td>
+                            <td className="text-red-600 font-medium">{inv.days_overdue} jours</td>
+                            <td>
+                              <span className={`text-xs px-2 py-1 rounded ${
+                                urgency.color === 'red' ? 'bg-red-100 text-red-700' :
+                                urgency.color === 'orange' ? 'bg-orange-100 text-orange-700' :
+                                'bg-yellow-100 text-yellow-700'
+                              }`}>
+                                {urgency.label}
+                              </span>
+                            </td>
+                            <td>
+                              <button
+                                onClick={() => openPdf(
+                                  isFddq ? getFddqPdfUrl(inv.id) : getFretPdfUrl(inv.id),
+                                  inv.invoice_number + '.pdf'
+                                )}
+                                className="text-dhl-red hover:underline text-sm"
+                              >
+                                Voir PDF
+                              </button>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <div className="card p-8 text-center">
+              <div className="text-4xl mb-3">🎉</div>
+              <p className="text-gray-600">Aucune facture en retard</p>
+              <p className="text-sm text-gray-400 mt-1">Toutes les factures sont a jour</p>
+            </div>
+          )}
+        </>
+      )}
     </div>
   )
 }
