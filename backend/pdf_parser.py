@@ -78,15 +78,48 @@ class PdfParser:
                     result["ddq_reference"] = ddq_match.group(1)
 
                 # Extract total amount (Total followed by amount in EUR)
+                # Try multiple patterns for amount extraction
+                total_match = None
+
+                # Pattern 1: "Total : X,XX €" or "Total: X,XX €"
                 total_match = re.search(
-                    r"Total\s*[:\s]*([\d\s,]+)\s*€",
+                    r"Total\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€",
                     text,
                     re.IGNORECASE
                 )
+
+                # Pattern 2: "Total TTC" followed by amount
+                if not total_match:
+                    total_match = re.search(
+                        r"Total\s+TTC\s*[:\s]*([\d\s]+[,.][\d]{2})",
+                        text,
+                        re.IGNORECASE
+                    )
+
+                # Pattern 3: Amount at end of line after "Total"
+                if not total_match:
+                    total_match = re.search(
+                        r"Total[^\d]*([\d]+[,.][\d]{2})\s*$",
+                        text,
+                        re.IGNORECASE | re.MULTILINE
+                    )
+
+                # Pattern 4: Just look for € amount near "Total"
+                if not total_match:
+                    total_match = re.search(
+                        r"([\d]+[,.][\d]{2})\s*€\s*$",
+                        text,
+                        re.MULTILINE
+                    )
+
                 if total_match:
                     amount_str = total_match.group(1).replace(" ", "").replace(",", ".")
                     try:
-                        result["total_amount"] = float(amount_str)
+                        amount = float(amount_str)
+                        # Sanity check: FDDQ amounts are typically between 1€ and 500€
+                        # AWB numbers are 10-digit (billions), so filter those out
+                        if 0.01 < amount < 10000:
+                            result["total_amount"] = amount
                     except ValueError:
                         pass
 
@@ -252,8 +285,10 @@ class PdfParser:
                         awb_data_map[awb_num] = entry
 
                 # Extract Sub Total lines for amounts
-                # Format: Sub Total * AWBNUMBER PIECES WEIGHT CHARGES DISCOUNT TOTAL
-                subtotal_pattern = re.compile(
+                # Try multiple patterns to handle different OB formats
+
+                # Pattern 1: Sub Total * AWBNUMBER PIECES WEIGHT CHARGES DISCOUNT TOTAL
+                subtotal_pattern1 = re.compile(
                     r"Sub\s+Total\s+\*\s+(\d{10})\s+"  # AWB
                     r"(\d+)\s+"                         # Pieces
                     r"([\d.]+)\s+"                      # Weight (chargeable)
@@ -262,12 +297,50 @@ class PdfParser:
                     r"([\d.]+)"                         # Total
                 )
 
-                for match in subtotal_pattern.finditer(full_text):
+                for match in subtotal_pattern1.finditer(full_text):
                     awb = match.group(1)
                     if awb in awb_data_map:
                         awb_data_map[awb]["chargeable_weight"] = float(match.group(3))
                         awb_data_map[awb]["discount"] = float(match.group(5))
                         awb_data_map[awb]["total_amount"] = float(match.group(6))
+
+                # Pattern 2: Sub Total * AWBNUMBER followed by numbers on same line
+                subtotal_pattern2 = re.compile(
+                    r"Sub\s*Total\s*\*?\s*(\d{10})[^\n]*([\d]+\.[\d]{2})\s*$",
+                    re.MULTILINE
+                )
+
+                for match in subtotal_pattern2.finditer(full_text):
+                    awb = match.group(1)
+                    if awb in awb_data_map and not awb_data_map[awb]["total_amount"]:
+                        try:
+                            awb_data_map[awb]["total_amount"] = float(match.group(2))
+                        except ValueError:
+                            pass
+
+                # Pattern 3: Look for AWB followed by amounts in table format
+                # DATE ORIG AWB DEST PCS WEIGHT TYPE ... TOTAL
+                # Find lines containing AWB and extract last decimal number as total
+                for awb, entry in awb_data_map.items():
+                    if entry["total_amount"]:
+                        continue
+
+                    # Look for line with this AWB and extract amounts
+                    awb_line_pattern = re.compile(
+                        rf"{awb}[^\n]*?([\d]+\.[\d]{{2}})\s*$",
+                        re.MULTILINE
+                    )
+                    match = awb_line_pattern.search(full_text)
+                    if match:
+                        try:
+                            entry["total_amount"] = float(match.group(1))
+                        except ValueError:
+                            pass
+
+                # Fallback: Use freight_charges if total_amount still not set
+                for awb, entry in awb_data_map.items():
+                    if not entry["total_amount"] and entry.get("freight_charges"):
+                        entry["total_amount"] = entry["freight_charges"]
 
                 # Extract shipper/consignee info
                 # Multiple patterns to catch different formats

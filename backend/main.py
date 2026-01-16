@@ -1999,6 +1999,56 @@ def reparse_documents(db: Session = Depends(get_db)):
     }
 
 
+@app.post("/api/fix-amounts")
+def fix_invoice_amounts(db: Session = Depends(get_db)):
+    """
+    Fix FDDQ invoices with invalid amounts (e.g., AWB number as amount).
+    Also re-create shipment costs with correct amounts.
+    """
+    from .matcher import InvoiceMatcher
+    matcher = InvoiceMatcher(db)
+
+    fixed_fddq = 0
+    fixed_shipments = 0
+
+    # Fix FDDQ invoices with invalid amounts (> 10000€ likely means AWB was parsed as amount)
+    fddqs = db.query(FddqInvoice).filter(
+        or_(
+            FddqInvoice.amount > 10000,
+            FddqInvoice.amount.is_(None)
+        )
+    ).all()
+
+    for fddq in fddqs:
+        old_amount = fddq.amount
+        if fddq.pdf_path:
+            matcher.update_fddq_awb(fddq)
+            if fddq.amount != old_amount and fddq.amount and fddq.amount < 10000:
+                fixed_fddq += 1
+                print(f"Fixed FDDQ {fddq.invoice_number}: {old_amount} -> {fddq.amount}")
+
+    # Re-create shipment costs
+    # First delete existing ShipmentCost and Shipment records
+    db.query(ShipmentCost).delete()
+    db.query(Shipment).delete()
+    db.commit()
+
+    # Re-create shipments from data
+    import asyncio
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        fixed_shipments = loop.run_until_complete(create_shipments_from_data(db))
+    finally:
+        loop.close()
+
+    return {
+        "fddq_fixed": fixed_fddq,
+        "shipments_recreated": fixed_shipments,
+        "message": f"Fixed {fixed_fddq} FDDQ invoices and recreated {fixed_shipments} shipments"
+    }
+
+
 # ============== Accounting Endpoints ==============
 
 @app.get("/api/accounting/summary")
