@@ -118,6 +118,7 @@ class FddqInvoice(Base):
     currency = Column(String(3), default="EUR")
     odoo_status = Column(String(20))  # Status from Odoo
     status = Column(String(20))  # Computed status (can be overridden)
+    payment_link = Column(String(500))  # Payzen payment link from Odoo
     shipper_name = Column(String(200))
     shipper_address = Column(Text)
     partner_name = Column(String(200))  # Client name

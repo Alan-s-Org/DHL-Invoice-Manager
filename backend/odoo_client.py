@@ -333,7 +333,54 @@ class OdooClient:
                     "type": doc_type
                 })
 
+        # Extract payment link (Payzen or other payment providers)
+        payment_link = await self._extract_payment_link()
+        if payment_link:
+            details["payment_link"] = payment_link
+
         return details
+
+    async def _extract_payment_link(self) -> Optional[str]:
+        """Extract payment link from invoice page (Payzen, etc.)."""
+        if not self.page:
+            return None
+
+        # Try common payment link patterns
+        payment_selectors = [
+            'a[href*="payzen"]',
+            'a[href*="payment"]',
+            'a[href*="/pay/"]',
+            'a[href*="pay."]',
+            'a.btn-primary[href*="pay"]',
+            'a:has-text("Payer")',
+            'a:has-text("Pay")',
+            'button:has-text("Payer")',
+        ]
+
+        for selector in payment_selectors:
+            try:
+                elem = await self.page.query_selector(selector)
+                if elem:
+                    href = await elem.get_attribute("href")
+                    if href:
+                        # Make absolute URL if needed
+                        if href.startswith("/"):
+                            href = f"{ODOO_URL}{href}"
+                        return href
+            except:
+                continue
+
+        # Also try to find payment URL in page text (sometimes in scripts or data attributes)
+        try:
+            page_content = await self.page.content()
+            # Look for Payzen URLs
+            payzen_match = re.search(r'https?://[^"\s]*payzen[^"\s]*', page_content)
+            if payzen_match:
+                return payzen_match.group(0).rstrip('"\'')
+        except:
+            pass
+
+        return None
 
     async def download_pdf(self, url: str, filename: str, subfolder: str = "") -> str:
         """

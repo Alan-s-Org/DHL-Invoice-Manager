@@ -7,6 +7,7 @@ import FddqList from './components/FddqList'
 import MatchList from './components/MatchList'
 import AwbSearch from './components/AwbSearch'
 import Accounting from './components/Accounting'
+import NotificationToast from './components/NotificationToast'
 
 function App() {
   const location = useLocation()
@@ -142,6 +143,9 @@ function App() {
           DHL Invoice Matcher - Antelope Saint-Barthelemy
         </div>
       </footer>
+
+      {/* Notification Toast */}
+      <NotificationToast />
     </div>
   )
 }

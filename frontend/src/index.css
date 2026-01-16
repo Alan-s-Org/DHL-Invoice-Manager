@@ -246,3 +246,25 @@ a, button {
 .sticky-actions {
   @apply sticky bottom-16 md:bottom-0 bg-white border-t p-3 -mx-3 md:mx-0 md:p-0 md:border-0 md:bg-transparent md:static;
 }
+
+/* Notification slide-in animation */
+@keyframes slide-in {
+  from {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.animate-slide-in {
+  animation: slide-in 0.3s ease-out;
+}
+
+/* Payment button */
+.btn-pay {
+  @apply inline-flex items-center gap-1 bg-green-600 text-white px-3 py-1.5 rounded-lg text-sm font-medium
+         hover:bg-green-700 active:bg-green-800 transition-colors;
+}

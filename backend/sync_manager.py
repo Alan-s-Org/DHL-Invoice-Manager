@@ -1,0 +1,216 @@
+"""Sync manager with real-time progress updates via SSE."""
+import asyncio
+import json
+from datetime import datetime, timedelta
+from typing import Optional, Dict, Any, List, Set
+from dataclasses import dataclass, field, asdict
+from enum import Enum
+
+
+class SyncPhase(str, Enum):
+    CONNECTING = "connecting"
+    FETCHING_FRET = "fetching_fret"
+    PROCESSING_FRET = "processing_fret"
+    FETCHING_FDDQ = "fetching_fddq"
+    PROCESSING_FDDQ = "processing_fddq"
+    PARSING_DOCUMENTS = "parsing_documents"
+    MATCHING = "matching"
+    COMPLETED = "completed"
+    ERROR = "error"
+
+
+@dataclass
+class SyncProgress:
+    """Tracks sync progress for SSE updates."""
+    sync_id: int
+    phase: SyncPhase = SyncPhase.CONNECTING
+    message: str = ""
+    progress_percent: int = 0
+    fret_total: int = 0
+    fret_processed: int = 0
+    fret_new: int = 0
+    fddq_total: int = 0
+    fddq_processed: int = 0
+    fddq_new: int = 0
+    documents_total: int = 0
+    documents_parsed: int = 0
+    matches_new: int = 0
+    new_unpaid_invoices: List[Dict] = field(default_factory=list)
+    error: Optional[str] = None
+    started_at: Optional[str] = None
+    completed_at: Optional[str] = None
+
+    def to_dict(self) -> Dict:
+        return {
+            "sync_id": self.sync_id,
+            "phase": self.phase.value,
+            "message": self.message,
+            "progress_percent": self.progress_percent,
+            "fret": {
+                "total": self.fret_total,
+                "processed": self.fret_processed,
+                "new": self.fret_new,
+            },
+            "fddq": {
+                "total": self.fddq_total,
+                "processed": self.fddq_processed,
+                "new": self.fddq_new,
+            },
+            "documents": {
+                "total": self.documents_total,
+                "parsed": self.documents_parsed,
+            },
+            "matches_new": self.matches_new,
+            "new_unpaid_invoices": self.new_unpaid_invoices,
+            "error": self.error,
+            "started_at": self.started_at,
+            "completed_at": self.completed_at,
+        }
+
+
+class SyncManager:
+    """Manages sync state and SSE subscriptions."""
+
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+            cls._instance._initialized = False
+        return cls._instance
+
+    def __init__(self):
+        if self._initialized:
+            return
+        self._initialized = True
+        self._subscribers: Dict[int, Set[asyncio.Queue]] = {}  # sync_id -> queues
+        self._global_subscribers: Set[asyncio.Queue] = set()  # For notifications
+        self._current_sync: Optional[SyncProgress] = None
+        self._sync_lock = asyncio.Lock()
+        self._auto_sync_enabled = True
+        self._auto_sync_interval_minutes = 15
+        self._last_sync_time: Optional[datetime] = None
+        self._scheduler_task: Optional[asyncio.Task] = None
+
+    def subscribe(self, sync_id: Optional[int] = None) -> asyncio.Queue:
+        """Subscribe to sync updates."""
+        queue = asyncio.Queue()
+        if sync_id is not None:
+            if sync_id not in self._subscribers:
+                self._subscribers[sync_id] = set()
+            self._subscribers[sync_id].add(queue)
+        else:
+            self._global_subscribers.add(queue)
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue, sync_id: Optional[int] = None):
+        """Unsubscribe from sync updates."""
+        if sync_id is not None and sync_id in self._subscribers:
+            self._subscribers[sync_id].discard(queue)
+        self._global_subscribers.discard(queue)
+
+    async def broadcast(self, sync_id: int, data: Dict):
+        """Broadcast update to all subscribers."""
+        event_data = json.dumps(data)
+
+        # Notify sync-specific subscribers
+        if sync_id in self._subscribers:
+            dead_queues = []
+            for queue in self._subscribers[sync_id]:
+                try:
+                    await asyncio.wait_for(queue.put(event_data), timeout=1.0)
+                except (asyncio.TimeoutError, Exception):
+                    dead_queues.append(queue)
+            for q in dead_queues:
+                self._subscribers[sync_id].discard(q)
+
+        # Notify global subscribers (for notifications)
+        dead_global = []
+        for queue in self._global_subscribers:
+            try:
+                await asyncio.wait_for(queue.put(event_data), timeout=1.0)
+            except (asyncio.TimeoutError, Exception):
+                dead_global.append(queue)
+        for q in dead_global:
+            self._global_subscribers.discard(q)
+
+    async def notify_new_unpaid(self, invoices: List[Dict]):
+        """Send notification about new unpaid invoices."""
+        if not invoices:
+            return
+
+        notification = {
+            "type": "new_unpaid_invoices",
+            "invoices": invoices,
+            "timestamp": datetime.utcnow().isoformat(),
+        }
+
+        event_data = json.dumps(notification)
+        for queue in self._global_subscribers:
+            try:
+                await asyncio.wait_for(queue.put(event_data), timeout=1.0)
+            except:
+                pass
+
+    def get_current_sync(self) -> Optional[SyncProgress]:
+        return self._current_sync
+
+    def is_syncing(self) -> bool:
+        return self._current_sync is not None and self._current_sync.phase not in [
+            SyncPhase.COMPLETED, SyncPhase.ERROR
+        ]
+
+    def set_auto_sync(self, enabled: bool, interval_minutes: int = 15):
+        """Configure automatic sync."""
+        self._auto_sync_enabled = enabled
+        self._auto_sync_interval_minutes = interval_minutes
+
+    def get_auto_sync_config(self) -> Dict:
+        return {
+            "enabled": self._auto_sync_enabled,
+            "interval_minutes": self._auto_sync_interval_minutes,
+            "last_sync": self._last_sync_time.isoformat() if self._last_sync_time else None,
+            "next_sync": (
+                (self._last_sync_time + timedelta(minutes=self._auto_sync_interval_minutes)).isoformat()
+                if self._last_sync_time and self._auto_sync_enabled else None
+            ),
+        }
+
+    async def start_scheduler(self, sync_callback):
+        """Start the auto-sync scheduler."""
+        async def scheduler_loop():
+            while True:
+                try:
+                    await asyncio.sleep(60)  # Check every minute
+
+                    if not self._auto_sync_enabled:
+                        continue
+
+                    if self.is_syncing():
+                        continue
+
+                    # Check if it's time for auto sync
+                    if self._last_sync_time is None:
+                        # First sync
+                        await sync_callback()
+                    else:
+                        time_since_last = datetime.utcnow() - self._last_sync_time
+                        if time_since_last >= timedelta(minutes=self._auto_sync_interval_minutes):
+                            await sync_callback()
+
+                except asyncio.CancelledError:
+                    break
+                except Exception as e:
+                    print(f"Scheduler error: {e}")
+
+        self._scheduler_task = asyncio.create_task(scheduler_loop())
+
+    def stop_scheduler(self):
+        """Stop the auto-sync scheduler."""
+        if self._scheduler_task:
+            self._scheduler_task.cancel()
+            self._scheduler_task = None
+
+
+# Global instance
+sync_manager = SyncManager()

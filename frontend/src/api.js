@@ -28,6 +28,56 @@ export const fetchStats = () => fetchApi('/stats')
 export const startSync = () => fetchApi('/sync', { method: 'POST' })
 export const getSyncStatus = (syncId) => fetchApi(`/sync/status/${syncId}`)
 
+// SSE for real-time sync progress
+export const subscribeSyncProgress = (syncId, onMessage, onError) => {
+  const eventSource = new EventSource(`${API_BASE}/sync/stream/${syncId}`)
+
+  eventSource.onmessage = (event) => {
+    try {
+      const data = JSON.parse(event.data)
+      onMessage(data)
+    } catch (e) {
+      console.error('Failed to parse SSE message:', e)
+    }
+  }
+
+  eventSource.onerror = (error) => {
+    console.error('SSE error:', error)
+    if (onError) onError(error)
+    eventSource.close()
+  }
+
+  return eventSource
+}
+
+// SSE for global events (notifications)
+export const subscribeGlobalEvents = (onMessage, onError) => {
+  const eventSource = new EventSource(`${API_BASE}/sync/events`)
+
+  eventSource.onmessage = (event) => {
+    try {
+      const data = JSON.parse(event.data)
+      onMessage(data)
+    } catch (e) {
+      console.error('Failed to parse SSE message:', e)
+    }
+  }
+
+  eventSource.onerror = (error) => {
+    console.error('SSE error:', error)
+    if (onError) onError(error)
+  }
+
+  return eventSource
+}
+
+// Auto-sync config
+export const getAutoSyncConfig = () => fetchApi('/sync/auto-config')
+export const setAutoSyncConfig = (config) => fetchApi('/sync/auto-config', {
+  method: 'POST',
+  body: JSON.stringify(config)
+})
+
 // FRET Invoices
 export const fetchFretInvoices = (params = {}) => {
   const searchParams = new URLSearchParams()
