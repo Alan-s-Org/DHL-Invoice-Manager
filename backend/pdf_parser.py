@@ -310,8 +310,8 @@ class PdfParser:
                 logger.debug(f"[OB] Full text:\n{full_text[:2000]}")
 
                 # ============ HEADER INFO ============
-                # SEQUENCE NO: SBHR000009080
-                seq_match = re.search(r"SEQUENCE\s*NO[.:]?\s*([A-Z]{4}\d+)", full_text, re.IGNORECASE)
+                # SEQUENCE NO: SBHR000009080 or SBHIR00010130 (4-5 letters + digits)
+                seq_match = re.search(r"SEQUENCE\s*NO[.:]?\s*([A-Z]{4,5}\d+)", full_text, re.IGNORECASE)
                 if seq_match:
                     result["sequence_number"] = seq_match.group(1)
                     logger.info(f"[OB] Sequence: {result['sequence_number']}")
@@ -574,6 +574,8 @@ class PdfParser:
             "total_eur": None,
             "exchange_rate": None,
             "charges_breakdown": {},
+            "payment_date": None,       # Date de paiement (Payé le...)
+            "amount_due": None,         # Montant dû
         }
 
         try:
@@ -595,8 +597,8 @@ class PdfParser:
                     result["invoice_number"] = inv_match.group(1)
                     logger.info(f"[ANTELOPE] Found invoice: {result['invoice_number']}")
 
-                # Sequence number: Numéro de séquence DHL : SBHR000009080
-                seq_match = re.search(r"[Nn]um[eé]ro\s+de\s+s[eé]quence\s+DHL\s*[:\s]+([A-Z]{4}\d+)", text)
+                # Sequence number: Numéro de séquence DHL : SBHR000009080 or SBHIR00010130
+                seq_match = re.search(r"[Nn]um[eé]ro\s+de\s+s[eé]quence\s+DHL\s*[:\s]+([A-Z]{4,5}\d+)", text)
                 if seq_match:
                     result["sequence_number"] = seq_match.group(1)
                     logger.info(f"[ANTELOPE] Found sequence: {result['sequence_number']}")
@@ -665,6 +667,23 @@ class PdfParser:
                             continue
                 else:
                     logger.warning(f"[ANTELOPE] No Total € found in {pdf_path}")
+
+                # Payment status: "Payé le 02/01/2026" and "Montant dû: 0,00 €"
+                payment_match = re.search(r"[Pp]ay[eé]\s+le\s+(\d{2}/\d{2}/\d{4})", text)
+                if payment_match:
+                    try:
+                        result["payment_date"] = datetime.strptime(payment_match.group(1), "%d/%m/%Y")
+                        logger.info(f"[ANTELOPE] Payment date: {result['payment_date']}")
+                    except ValueError:
+                        pass
+
+                amount_due_match = re.search(r"[Mm]ontant\s+d[uû]\s*[:\s]*([\d\s,\.]+)\s*€", text)
+                if amount_due_match:
+                    try:
+                        result["amount_due"] = float(amount_due_match.group(1).replace(" ", "").replace(",", "."))
+                        logger.info(f"[ANTELOPE] Amount due: {result['amount_due']}€")
+                    except ValueError:
+                        pass
 
                 # Extract charge breakdowns
                 charge_patterns = [
