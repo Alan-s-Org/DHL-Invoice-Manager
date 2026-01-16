@@ -3,6 +3,7 @@ import Dashboard from './components/Dashboard'
 import InvoiceList from './components/InvoiceList'
 import InvoiceDetail from './components/InvoiceDetail'
 import FddqList from './components/FddqList'
+import MatchList from './components/MatchList'
 import AwbSearch from './components/AwbSearch'
 
 function App() {
@@ -12,6 +13,7 @@ function App() {
     { path: '/', label: 'Dashboard' },
     { path: '/fret', label: 'Factures FRET' },
     { path: '/fddq', label: 'Factures FDDQ' },
+    { path: '/matches', label: 'Matches' },
     { path: '/search', label: 'Recherche AWB' },
   ]
 
@@ -59,6 +61,7 @@ function App() {
           <Route path="/fret" element={<InvoiceList />} />
           <Route path="/fret/:id" element={<InvoiceDetail />} />
           <Route path="/fddq" element={<FddqList />} />
+          <Route path="/matches" element={<MatchList />} />
           <Route path="/search" element={<AwbSearch />} />
         </Routes>
       </main>

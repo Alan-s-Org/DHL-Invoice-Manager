@@ -587,6 +587,63 @@ def search_awb(awb_number: str, db: Session = Depends(get_db)):
     }
 
 
+# ============== Matches Endpoint ==============
+
+@app.get("/api/matches")
+def get_all_matches(db: Session = Depends(get_db)):
+    """Get all matches grouped by FRET invoice."""
+    # Get all matches
+    matches = db.query(InvoiceMatch).all()
+
+    # Group by FRET invoice
+    fret_groups = {}
+    for match in matches:
+        fret_id = match.fret_invoice_id
+        if fret_id not in fret_groups:
+            fret = match.fret_invoice
+            fret_groups[fret_id] = {
+                "fret_id": fret_id,
+                "fret_number": fret.invoice_number,
+                "fret_date": fret.invoice_date.isoformat() if fret.invoice_date else None,
+                "fret_amount": float(fret.amount) if fret.amount else None,
+                "fddq_invoices": [],
+                "total_fddq_amount": 0
+            }
+
+        fddq = match.fddq_invoice
+        fddq_data = {
+            "id": fddq.id,
+            "invoice_number": fddq.invoice_number,
+            "awb_number": match.awb_number,
+            "invoice_date": fddq.invoice_date.isoformat() if fddq.invoice_date else None,
+            "amount": float(fddq.amount) if fddq.amount else None,
+            "status": fddq.status
+        }
+        fret_groups[fret_id]["fddq_invoices"].append(fddq_data)
+        if fddq.amount:
+            fret_groups[fret_id]["total_fddq_amount"] += float(fddq.amount)
+
+    # Convert to list and add counts
+    matches_by_fret = list(fret_groups.values())
+    for group in matches_by_fret:
+        group["fddq_count"] = len(group["fddq_invoices"])
+
+    # Sort by FRET date descending
+    matches_by_fret.sort(key=lambda x: x["fret_date"] or "", reverse=True)
+
+    # Calculate totals
+    total_fddq_amount = sum(g["total_fddq_amount"] for g in matches_by_fret)
+    fddq_matched = sum(g["fddq_count"] for g in matches_by_fret)
+
+    return {
+        "total": len(matches),
+        "fret_with_matches": len(matches_by_fret),
+        "fddq_matched": fddq_matched,
+        "total_fddq_amount": total_fddq_amount,
+        "matches_by_fret": matches_by_fret
+    }
+
+
 # ============== Health Check ==============
 
 @app.get("/api/health")
