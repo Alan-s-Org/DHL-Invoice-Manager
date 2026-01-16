@@ -30,12 +30,31 @@ from .pdf_parser import PdfParser
 from .exchange_rate import get_usd_eur_rate, usd_to_eur, get_cached_rate
 from .sync_manager import sync_manager, SyncProgress, SyncPhase
 from pydantic import BaseModel
-from sqlalchemy import func, desc
+from sqlalchemy import func, desc, text
 
 load_dotenv()
 
 # Create tables
 Base.metadata.create_all(bind=engine)
+
+
+def run_migrations():
+    """Run database migrations for schema updates."""
+    from sqlalchemy import inspect
+    inspector = inspect(engine)
+
+    # Check if custom_name column exists in shipments table
+    if 'shipments' in inspector.get_table_names():
+        columns = [c['name'] for c in inspector.get_columns('shipments')]
+        if 'custom_name' not in columns:
+            with engine.connect() as conn:
+                conn.execute(text('ALTER TABLE shipments ADD COLUMN custom_name VARCHAR(200)'))
+                conn.commit()
+                print("Migration: Added custom_name column to shipments table")
+
+
+# Run migrations
+run_migrations()
 
 
 @asynccontextmanager
