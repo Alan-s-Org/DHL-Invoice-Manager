@@ -400,38 +400,46 @@ class PdfParser:
                         awb_data_map[awb_num] = entry
 
                 # Extract Sub Total lines for amounts
-                # Try multiple patterns to handle different OB formats
+                # Format: Sub Total * AWB PIECES WEIGHT CHARGES DISCOUNT [spaces] TOTAL
+                # The TOTAL is the last number on the line
 
-                # Pattern 1: Sub Total * AWBNUMBER PIECES WEIGHT CHARGES DISCOUNT TOTAL
-                subtotal_pattern1 = re.compile(
-                    r"Sub\s+Total\s+\*\s+(\d{10})\s+"  # AWB
-                    r"(\d+)\s+"                         # Pieces
-                    r"([\d.]+)\s+"                      # Weight (chargeable)
-                    r"([\d.]+)\s+"                      # Charges
-                    r"(-?[\d.]+)\s+"                    # Discount
-                    r"([\d.]+)"                         # Total
-                )
-
-                for match in subtotal_pattern1.finditer(full_text):
-                    awb = match.group(1)
-                    if awb in awb_data_map:
-                        awb_data_map[awb]["chargeable_weight"] = float(match.group(3))
-                        awb_data_map[awb]["discount"] = float(match.group(5))
-                        awb_data_map[awb]["total_amount"] = float(match.group(6))
-
-                # Pattern 2: Sub Total * AWBNUMBER followed by numbers on same line
-                subtotal_pattern2 = re.compile(
-                    r"Sub\s*Total\s*\*?\s*(\d{10})[^\n]*([\d]+\.[\d]{2})\s*$",
+                # Pattern 1: Sub Total * AWBNUMBER ... and capture the LAST decimal on the line
+                subtotal_pattern = re.compile(
+                    r"Sub\s*Total\s*\*?\s*(\d{10})"  # AWB number
+                    r".*?"                            # any characters
+                    r"([\d]+\.[\d]{2})\s*$",          # Last decimal number (TOTAL)
                     re.MULTILINE
                 )
 
-                for match in subtotal_pattern2.finditer(full_text):
+                for match in subtotal_pattern.finditer(full_text):
                     awb = match.group(1)
-                    if awb in awb_data_map and not awb_data_map[awb]["total_amount"]:
+                    if awb in awb_data_map:
                         try:
                             awb_data_map[awb]["total_amount"] = float(match.group(2))
                         except ValueError:
                             pass
+
+                # Also try to extract CHARGES and DISCOUNT from Sub Total line
+                # Sub Total * AWB PIECES WEIGHT CHARGES DISCOUNT ... TOTAL
+                subtotal_detailed = re.compile(
+                    r"Sub\s*Total\s*\*?\s*(\d{10})\s+"  # AWB
+                    r"(\d+)\s+"                          # Pieces
+                    r"([\d.]+)\s+"                       # Weight
+                    r"([\d.]+)\s+"                       # Charges
+                    r"(-?[\d.]+)"                        # Discount
+                )
+
+                for match in subtotal_detailed.finditer(full_text):
+                    awb = match.group(1)
+                    if awb in awb_data_map:
+                        awb_data_map[awb]["chargeable_weight"] = float(match.group(3))
+                        # Store charges before discount
+                        charges = float(match.group(4))
+                        discount = float(match.group(5))
+                        awb_data_map[awb]["discount"] = discount
+                        # If total wasn't set, calculate it
+                        if not awb_data_map[awb]["total_amount"]:
+                            awb_data_map[awb]["total_amount"] = charges + discount
 
                 # Pattern 3: Look for AWB followed by amounts in table format
                 # DATE ORIG AWB DEST PCS WEIGHT TYPE ... TOTAL

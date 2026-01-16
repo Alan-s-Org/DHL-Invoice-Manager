@@ -1710,7 +1710,10 @@ async def get_shipments_grouped(
                 "invoice_number": fret.invoice_number,
                 "invoice_date": fret.invoice_date.isoformat() if fret.invoice_date else None,
                 "amount": float(fret.amount) if fret.amount else None,
-                "status": fret.status
+                "amount_usd": float(fret.amount_usd) if fret.amount_usd else None,
+                "exchange_rate": float(fret.exchange_rate) if fret.exchange_rate else None,
+                "status": fret.status,
+                "pdf_path": fret.pdf_path  # Antelope invoice PDF
             }
 
         # Get matching FDDQ invoices via AWB number
@@ -1779,7 +1782,8 @@ async def get_shipments_grouped(
             "document": {
                 "id": entry.fret_document.id if entry.fret_document else None,
                 "name": entry.fret_document.document_name if entry.fret_document else None,
-                "type": entry.fret_document.document_type if entry.fret_document else None
+                "type": entry.fret_document.document_type if entry.fret_document else None,
+                "pdf_path": entry.fret_document.pdf_path if entry.fret_document else None  # OB document PDF
             }
         })
 
@@ -1980,6 +1984,12 @@ async def list_shipments(
                     "pdf_path": c.pdf_path,
                     "fret_invoice_id": db.query(FretInvoice.id).filter(
                         FretInvoice.invoice_number == c.invoice_number
+                    ).scalar(),
+                    # OB document info for the OB PDF
+                    "ob_document_id": db.query(FretDocument.id).join(
+                        AwbEntry, AwbEntry.fret_document_id == FretDocument.id
+                    ).filter(
+                        AwbEntry.awb_number == ship.awb_number
                     ).scalar()
                 } for c in fret_costs
             ],

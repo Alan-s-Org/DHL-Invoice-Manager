@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { fetchShipmentsV2, fetchShipmentDetail, updateShipment, addShipmentNote, deleteShipmentNote, getFretPdfUrl, getFddqPdfUrl } from '../api'
+import { fetchShipmentsV2, fetchShipmentDetail, updateShipment, addShipmentNote, deleteShipmentNote, getFretPdfUrl, getFddqPdfUrl, getDocumentPdfUrl } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 
 function ShipmentList() {
@@ -562,17 +562,32 @@ function ShipmentList() {
                                   </span>
                                 )}
                               </div>
-                              {cost.fret_invoice_id && (
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    openPdf(getFretPdfUrl(cost.fret_invoice_id), cost.invoice_number + '.pdf')
-                                  }}
-                                  className="text-dhl-red hover:underline text-sm"
-                                >
-                                  PDF
-                                </button>
-                              )}
+                              <div className="flex items-center gap-2">
+                                {cost.fret_invoice_id && (
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      openPdf(getFretPdfUrl(cost.fret_invoice_id), 'Facture ' + cost.invoice_number + '.pdf')
+                                    }}
+                                    className="text-dhl-red hover:underline text-sm"
+                                    title="Facture Antelope"
+                                  >
+                                    Facture
+                                  </button>
+                                )}
+                                {cost.ob_document_id && (
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      openPdf(getDocumentPdfUrl(cost.ob_document_id), 'OB_' + shipment.awb_number + '.pdf')
+                                    }}
+                                    className="text-blue-600 hover:underline text-sm"
+                                    title="Document OB"
+                                  >
+                                    OB
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           </div>
                         ))}
