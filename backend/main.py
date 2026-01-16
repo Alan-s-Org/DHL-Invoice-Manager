@@ -2588,89 +2588,152 @@ def reparse_documents(db: Session = Depends(get_db)):
 @app.post("/api/reparse-fddq-amounts")
 def reparse_fddq_amounts(db: Session = Depends(get_db)):
     """
-    Force re-parse ALL FDDQ invoice amounts from PDFs.
-    Use this after updating the FDDQ parser to extract correct totals.
+    Force re-parse ALL FDDQ invoice amounts from PDFs using parallel processing.
+    Uses all available CPU cores for maximum speed.
     """
-    logger.info("Starting forced FDDQ amount re-parse")
-    matcher = InvoiceMatcher(db)
+    import time
+    from .parallel_parser import parse_fddq_batch, CPU_COUNT
 
+    start_time = time.time()
+    logger.info(f"Starting parallel FDDQ amount re-parse with {CPU_COUNT} workers")
+
+    # Get all FDDQ with PDFs
     fddqs = db.query(FddqInvoice).filter(FddqInvoice.pdf_path.isnot(None)).all()
+    if not fddqs:
+        return {"total_fddq": 0, "amounts_updated": 0, "errors": [], "message": "No FDDQ invoices with PDFs found"}
+
+    # Create mapping of path -> fddq for quick lookup
+    path_to_fddq = {fddq.pdf_path: fddq for fddq in fddqs}
+    pdf_paths = list(path_to_fddq.keys())
+
+    # Parse all PDFs in parallel
+    parse_results = parse_fddq_batch(pdf_paths)
+
+    # Update database with results
     updated_count = 0
     errors = []
 
-    for fddq in fddqs:
+    for path, result in parse_results.items():
+        fddq = path_to_fddq.get(path)
+        if not fddq:
+            continue
+
+        if result["error"]:
+            errors.append(f"{fddq.invoice_number}: {result['error']}")
+            continue
+
+        data = result["data"]
+        if not data:
+            continue
+
         old_amount = float(fddq.amount) if fddq.amount else None
-        try:
-            matcher.update_fddq_awb(fddq, force_amount=True)
-            new_amount = float(fddq.amount) if fddq.amount else None
 
-            if old_amount != new_amount:
-                updated_count += 1
-                logger.info(f"FDDQ {fddq.invoice_number}: {old_amount} -> {new_amount}")
-        except Exception as e:
-            errors.append(f"{fddq.invoice_number}: {str(e)}")
-            logger.error(f"Error re-parsing FDDQ {fddq.invoice_number}: {e}")
+        # Update fields from parsed data
+        if data.get("awb_number"):
+            fddq.awb_number = data["awb_number"]
+        if data.get("ddq_reference"):
+            fddq.ddq_reference = data["ddq_reference"]
+        if data.get("customs_value"):
+            fddq.customs_value = data["customs_value"]
+        if data.get("shipper_name"):
+            fddq.shipper_name = data["shipper_name"]
+        if data.get("total_amount"):
+            fddq.amount = data["total_amount"]
 
-    logger.info(f"FDDQ re-parse complete: {updated_count} amounts updated")
+        new_amount = float(fddq.amount) if fddq.amount else None
+        if old_amount != new_amount:
+            updated_count += 1
+            logger.info(f"FDDQ {fddq.invoice_number}: {old_amount} -> {new_amount}")
+
+    # Commit all changes at once
+    db.commit()
+
+    elapsed = time.time() - start_time
+    logger.info(f"FDDQ re-parse complete: {updated_count} amounts updated in {elapsed:.2f}s")
 
     return {
         "total_fddq": len(fddqs),
         "amounts_updated": updated_count,
         "errors": errors,
-        "message": f"Re-parsed {len(fddqs)} FDDQ invoices, updated {updated_count} amounts"
+        "elapsed_seconds": round(elapsed, 2),
+        "workers_used": CPU_COUNT,
+        "message": f"Re-parsed {len(fddqs)} FDDQ invoices in {elapsed:.1f}s, updated {updated_count} amounts"
     }
 
 
 @app.post("/api/reparse-fret-amounts")
 def reparse_fret_amounts(db: Session = Depends(get_db)):
     """
-    Force re-parse ALL FRET invoice amounts from PDFs (Antelope invoices).
-    Use this after updating the Antelope parser to extract correct totals.
+    Force re-parse ALL FRET invoice amounts from PDFs (Antelope invoices) using parallel processing.
+    Uses all available CPU cores for maximum speed.
     """
-    from .pdf_parser import PdfParser
+    import time
+    from .parallel_parser import parse_antelope_batch, CPU_COUNT
 
-    logger.info("Starting forced FRET amount re-parse from PDFs")
+    start_time = time.time()
+    logger.info(f"Starting parallel FRET amount re-parse with {CPU_COUNT} workers")
 
+    # Get all FRET invoices with PDFs
     frets = db.query(FretInvoice).filter(FretInvoice.pdf_path.isnot(None)).all()
+    if not frets:
+        return {"total_fret": 0, "amounts_updated": 0, "errors": [], "message": "No FRET invoices with PDFs found"}
+
+    # Create mapping of path -> fret for quick lookup
+    path_to_fret = {fret.pdf_path: fret for fret in frets}
+    pdf_paths = list(path_to_fret.keys())
+
+    # Parse all PDFs in parallel
+    parse_results = parse_antelope_batch(pdf_paths)
+
+    # Update database with results
     updated_count = 0
     errors = []
 
-    for fret in frets:
+    for path, result in parse_results.items():
+        fret = path_to_fret.get(path)
+        if not fret:
+            continue
+
+        if result["error"]:
+            errors.append(f"{fret.invoice_number}: {result['error']}")
+            continue
+
+        data = result["data"]
+        if not data:
+            continue
+
         old_amount = float(fret.amount) if fret.amount else None
-        try:
-            # Parse the Antelope invoice PDF
-            data = PdfParser.parse_antelope_invoice(fret.pdf_path)
 
-            if data.get("total_eur"):
-                new_amount = data["total_eur"]
-                fret.amount = new_amount
+        # Update fields from parsed data
+        if data.get("total_eur"):
+            fret.amount = data["total_eur"]
+        if data.get("exchange_rate"):
+            fret.exchange_rate = data["exchange_rate"]
+        if data.get("shipment_count"):
+            fret.shipment_count = data["shipment_count"]
+        if data.get("total_weight_kg"):
+            fret.total_weight_kg = data["total_weight_kg"]
+        if data.get("sequence_number"):
+            fret.sequence_number = data["sequence_number"]
 
-                # Also update other fields if available
-                if data.get("exchange_rate"):
-                    fret.exchange_rate = data["exchange_rate"]
-                if data.get("shipment_count"):
-                    fret.shipment_count = data["shipment_count"]
-                if data.get("total_weight_kg"):
-                    fret.total_weight_kg = data["total_weight_kg"]
-                if data.get("sequence_number"):
-                    fret.sequence_number = data["sequence_number"]
+        new_amount = float(fret.amount) if fret.amount else None
+        if old_amount != new_amount:
+            updated_count += 1
+            logger.info(f"FRET {fret.invoice_number}: {old_amount} -> {new_amount}")
 
-                db.commit()
+    # Commit all changes at once
+    db.commit()
 
-                if old_amount != new_amount:
-                    updated_count += 1
-                    logger.info(f"FRET {fret.invoice_number}: {old_amount} -> {new_amount}")
-        except Exception as e:
-            errors.append(f"{fret.invoice_number}: {str(e)}")
-            logger.error(f"Error re-parsing FRET {fret.invoice_number}: {e}")
-
-    logger.info(f"FRET re-parse complete: {updated_count} amounts updated")
+    elapsed = time.time() - start_time
+    logger.info(f"FRET re-parse complete: {updated_count} amounts updated in {elapsed:.2f}s")
 
     return {
         "total_fret": len(frets),
         "amounts_updated": updated_count,
         "errors": errors,
-        "message": f"Re-parsed {len(frets)} FRET invoices, updated {updated_count} amounts"
+        "elapsed_seconds": round(elapsed, 2),
+        "workers_used": CPU_COUNT,
+        "message": f"Re-parsed {len(frets)} FRET invoices in {elapsed:.1f}s, updated {updated_count} amounts"
     }
 
 

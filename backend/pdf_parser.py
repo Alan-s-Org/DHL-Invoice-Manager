@@ -6,6 +6,36 @@ from typing import Optional
 import pdfplumber
 
 
+# Pre-compiled regex patterns for better performance (compiled once at module load)
+# FDDQ patterns
+RE_FDDQ_INVOICE = re.compile(r"(FDDQ\d{2}-\d+)")
+RE_FDDQ_AWB = re.compile(r"AWB[:\s]*[\n\s]*(\d{10})", re.IGNORECASE)
+RE_FDDQ_DDQ_REF = re.compile(r"(DDQ\d{6}-\d+)")
+RE_FDDQ_TOTAL_TTC = re.compile(r"Total\s+TTC\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?", re.IGNORECASE)
+RE_FDDQ_A_PAYER = re.compile(r"(?:NET\s+)?[AÀ]\s*PAYER\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?", re.IGNORECASE)
+RE_FDDQ_CUSTOMS = re.compile(r"[Vv]aleur\s+en\s+douane[:\s]*([\d\s,]+)")
+RE_FDDQ_DATE = re.compile(r"[Dd]ate\s+(?:de\s+)?facture[:\s]*(\d{2}/\d{2}/\d{4})")
+
+# OB patterns
+RE_OB_SEQUENCE = re.compile(r"SEQUENCE\s*NO[.:]?\s*([A-Z]{4}\d+)", re.IGNORECASE)
+RE_OB_ACCOUNT = re.compile(r"ACCOUNT\s*NO[.:]?\s*(\d+)", re.IGNORECASE)
+RE_OB_INV_DATE = re.compile(r"INVOICE\s*DATE[.:]?\s*(\d{2}/\d{2}/\d{4})", re.IGNORECASE)
+RE_OB_DUE_DATE = re.compile(r"DUE\s*DATE[.:]?\s*(\d{2}/\d{2}/\d{4})", re.IGNORECASE)
+RE_OB_TOTAL_USD = re.compile(r"TOTAL\s+USD\s+([\d,]+\.?\d*)", re.IGNORECASE)
+
+# Antelope patterns
+RE_ANTELOPE_INV = re.compile(r"(DHL\d{2}-\d{2}-\d+)")
+RE_ANTELOPE_SEQUENCE = re.compile(r"[Nn]um[eé]ro\s+de\s+s[eé]quence\s+DHL\s*[:\s]+([A-Z]{4}\d+)")
+RE_ANTELOPE_DATE = re.compile(r"[Dd]ate\s+de\s+la\s+facture\s*[:\s]+(\d{2}/\d{2}/\d{4})")
+RE_ANTELOPE_DUE = re.compile(r"[Dd]ate\s+d['\u2019]?[eé]ch[eé]ance\s*[:\s]+(\d{2}/\d{2}/\d{4})")
+RE_ANTELOPE_RATE = re.compile(r"[Tt]aux\s+EUR/USD\s+(?:de\s+)?([\d,\.]+)")
+RE_ANTELOPE_TOTAL = re.compile(r"[Tt]otal\s+([\d\s,\.]+)\s*€")
+
+# General patterns
+RE_10_DIGIT = re.compile(r"\b(\d{10})\b")
+RE_AMOUNT_EUR = re.compile(r"([\d\s]+[,.][\d]{2})\s*€")
+
+
 class PdfParser:
     """Parser for DHL invoice and shipment documents."""
 
