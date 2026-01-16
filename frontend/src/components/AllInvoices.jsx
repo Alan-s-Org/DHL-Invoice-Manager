@@ -237,9 +237,6 @@ function AllInvoices() {
                       AWB: {invoice.awb_number}
                     </Link>
                   )}
-                  {invoice.partner_name && (
-                    <p className="text-xs text-gray-500 truncate max-w-[200px]">{invoice.partner_name}</p>
-                  )}
                 </div>
                 <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
                   {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
@@ -288,7 +285,6 @@ function AllInvoices() {
                   <th>Type</th>
                   <th>Numero</th>
                   <th>AWB</th>
-                  <th>Client</th>
                   <th>Montant</th>
                   <th>Statut</th>
                   <th>Echeance</th>
@@ -298,7 +294,7 @@ function AllInvoices() {
               <tbody className="divide-y divide-gray-200">
                 {data?.invoices?.length === 0 && (
                   <tr>
-                    <td colSpan="9" className="text-center text-gray-500 py-8">
+                    <td colSpan="8" className="text-center text-gray-500 py-8">
                       Aucune facture trouvee
                     </td>
                   </tr>
@@ -334,9 +330,6 @@ function AllInvoices() {
                       ) : (
                         <span className="text-gray-400">-</span>
                       )}
-                    </td>
-                    <td className="text-gray-600 max-w-[200px] truncate" title={invoice.partner_name}>
-                      {invoice.partner_name || '-'}
                     </td>
                     <td className="font-medium whitespace-nowrap">
                       {formatCurrency(invoice.amount_eur || invoice.amount, 'EUR')}

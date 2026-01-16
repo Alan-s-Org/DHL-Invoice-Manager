@@ -345,40 +345,103 @@ class OdooClient:
         if not self.page:
             return None
 
-        # Try common payment link patterns
-        payment_selectors = [
-            'a[href*="payzen"]',
-            'a[href*="payment"]',
-            'a[href*="/pay/"]',
-            'a[href*="pay."]',
-            'a.btn-primary[href*="pay"]',
-            'a:has-text("Payer")',
-            'a:has-text("Pay")',
-            'button:has-text("Payer")',
-        ]
+        current_url = self.page.url
 
-        for selector in payment_selectors:
-            try:
-                elem = await self.page.query_selector(selector)
-                if elem:
-                    href = await elem.get_attribute("href")
-                    if href:
-                        # Make absolute URL if needed
-                        if href.startswith("/"):
-                            href = f"{ODOO_URL}{href}"
-                        return href
-            except:
-                continue
-
-        # Also try to find payment URL in page text (sometimes in scripts or data attributes)
+        # First try: Look for direct payment links in page content
         try:
             page_content = await self.page.content()
-            # Look for Payzen URLs
-            payzen_match = re.search(r'https?://[^"\s]*payzen[^"\s]*', page_content)
+            # Look for Payzen URLs directly in the page
+            payzen_match = re.search(r'https?://[^"\s\']*payzen[^"\s\']*', page_content)
             if payzen_match:
                 return payzen_match.group(0).rstrip('"\'')
         except:
             pass
+
+        # Second try: Click through the "Pay Now" button to get the payment URL
+        try:
+            # Look for "Payer maintenant" or similar payment button
+            pay_button_selectors = [
+                'a:has-text("Payer maintenant")',
+                'button:has-text("Payer maintenant")',
+                'a:has-text("Pay Now")',
+                'a.btn-primary:has-text("Payer")',
+                'button.btn-primary:has-text("Payer")',
+                'a[href*="/payment/"]',
+                'a[href*="/pay"]',
+            ]
+
+            for selector in pay_button_selectors:
+                try:
+                    elem = await self.page.query_selector(selector)
+                    if elem:
+                        href = await elem.get_attribute("href")
+                        if href:
+                            # If it's a direct payment URL, follow it
+                            full_url = href if href.startswith("http") else f"{ODOO_URL}{href}"
+
+                            # Navigate to the payment page to get the actual PayZen link
+                            await self.page.goto(full_url)
+                            await self.page.wait_for_load_state("networkidle")
+
+                            # Check if we got redirected to PayZen
+                            if "payzen" in self.page.url.lower():
+                                payment_url = self.page.url
+                                # Navigate back to original page
+                                await self.page.goto(current_url)
+                                await self.page.wait_for_load_state("networkidle")
+                                return payment_url
+
+                            # Look for PayZen link on this payment page
+                            payment_content = await self.page.content()
+                            payzen_match = re.search(r'https?://[^"\s\']*payzen[^"\s\']*', payment_content)
+                            if payzen_match:
+                                payment_url = payzen_match.group(0).rstrip('"\'')
+                                await self.page.goto(current_url)
+                                await self.page.wait_for_load_state("networkidle")
+                                return payment_url
+
+                            # Try clicking the final "Payer" button on the payment modal/page
+                            final_pay_selectors = [
+                                'a:has-text("Payer"):not(:has-text("maintenant"))',
+                                'button:has-text("Payer"):not(:has-text("maintenant"))',
+                                'input[type="submit"][value*="Payer"]',
+                                'form[action*="payzen"] button[type="submit"]',
+                            ]
+
+                            for final_selector in final_pay_selectors:
+                                try:
+                                    final_btn = await self.page.query_selector(final_selector)
+                                    if final_btn:
+                                        # Click and wait for navigation
+                                        async with self.page.expect_navigation(timeout=5000):
+                                            await final_btn.click()
+
+                                        # Check if we're now on PayZen
+                                        if "payzen" in self.page.url.lower():
+                                            payment_url = self.page.url
+                                            await self.page.goto(current_url)
+                                            await self.page.wait_for_load_state("networkidle")
+                                            return payment_url
+                                except:
+                                    continue
+
+                            # Return to original page
+                            await self.page.goto(current_url)
+                            await self.page.wait_for_load_state("networkidle")
+
+                            # If we couldn't get PayZen URL, return the payment page URL
+                            return full_url
+                except Exception as e:
+                    print(f"Payment extraction attempt failed: {e}")
+                    continue
+        except Exception as e:
+            print(f"Payment link extraction error: {e}")
+
+        # Fallback: Return the invoice page URL with /pay suffix as a hint
+        # This allows users to manually complete the payment
+        invoice_id_match = re.search(r'/my/invoices/(\d+)', current_url)
+        if invoice_id_match:
+            return f"{ODOO_URL}/my/invoices/{invoice_id_match.group(1)}"
 
         return None
 

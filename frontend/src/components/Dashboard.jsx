@@ -1,7 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { fetchStats, fetchFretInvoices } from '../api'
+import { fetchStats } from '../api'
 import SyncButton from './SyncButton'
+
+const API_BASE = '/api'
+
+// Fetch all recent invoices combined
+async function fetchRecentInvoices(limit = 5) {
+  const response = await fetch(`${API_BASE}/v2/invoices/all?limit=${limit}`)
+  if (!response.ok) throw new Error('Failed to fetch invoices')
+  return response.json()
+}
 
 function StatCard({ title, value, subtitle, color = 'blue' }) {
   const colorClasses = {
@@ -28,9 +37,9 @@ function Dashboard() {
     queryFn: fetchStats,
   })
 
-  const { data: recentFret, isLoading: fretLoading } = useQuery({
-    queryKey: ['fret-recent'],
-    queryFn: () => fetchFretInvoices({ limit: 5 }),
+  const { data: recentInvoices, isLoading: invoicesLoading } = useQuery({
+    queryKey: ['invoices-recent'],
+    queryFn: () => fetchRecentInvoices(5),
   })
 
   const formatCurrency = (amount, currency = 'EUR') => {
@@ -98,37 +107,44 @@ function Dashboard() {
         </div>
       )}
 
-      {/* Recent FRET invoices */}
+      {/* Recent invoices (all types) */}
       <div className="card">
         <div className="card-header flex items-center justify-between">
-          <span className="text-sm md:text-base">Dernieres factures FRET</span>
-          <Link to="/fret" className="text-xs md:text-sm text-dhl-red hover:underline">
+          <span className="text-sm md:text-base">Dernieres factures</span>
+          <Link to="/invoices" className="text-xs md:text-sm text-dhl-red hover:underline">
             Voir tout
           </Link>
         </div>
 
         {/* Mobile Card View */}
         <div className="md:hidden divide-y">
-          {fretLoading ? (
+          {invoicesLoading ? (
             <div className="p-4 text-center">
               <div className="spinner mx-auto"></div>
             </div>
           ) : (
-            recentFret?.invoices?.map((invoice) => (
+            recentInvoices?.invoices?.map((invoice) => (
               <Link
-                key={invoice.id}
-                to={`/fret/${invoice.id}`}
+                key={`${invoice.type}-${invoice.id}`}
+                to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq?search=${invoice.invoice_number}`}
                 className="block p-3 hover:bg-gray-50"
               >
                 <div className="flex justify-between items-start mb-1">
-                  <span className="font-medium text-dhl-red text-sm">{invoice.invoice_number}</span>
+                  <div className="flex items-center gap-2">
+                    <span className={`text-xs px-1.5 py-0.5 rounded ${
+                      invoice.type === 'fret' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'
+                    }`}>
+                      {invoice.type.toUpperCase()}
+                    </span>
+                    <span className="font-medium text-dhl-red text-sm">{invoice.invoice_number}</span>
+                  </div>
                   <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
                     {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
                   </span>
                 </div>
                 <div className="flex justify-between items-end">
                   <span className="text-xs text-gray-500">{formatDate(invoice.invoice_date)}</span>
-                  <span className="font-medium text-sm">{formatCurrency(invoice.amount)}</span>
+                  <span className="font-medium text-sm">{formatCurrency(invoice.amount_eur || invoice.amount)}</span>
                 </div>
               </Link>
             ))
@@ -137,46 +153,43 @@ function Dashboard() {
 
         {/* Desktop Table View */}
         <div className="table-container hidden md:block">
-          {fretLoading ? (
+          {invoicesLoading ? (
             <div className="p-4 text-center text-gray-500">Chargement...</div>
           ) : (
             <table className="table">
               <thead>
                 <tr>
+                  <th>Type</th>
                   <th>Numero</th>
                   <th>Date</th>
                   <th>Montant</th>
                   <th>Statut</th>
-                  <th>FDDQ Matchees</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-200">
-                {recentFret?.invoices?.map((invoice) => (
-                  <tr key={invoice.id}>
+                {recentInvoices?.invoices?.map((invoice) => (
+                  <tr key={`${invoice.type}-${invoice.id}`}>
+                    <td>
+                      <span className={`text-xs px-2 py-1 rounded font-medium ${
+                        invoice.type === 'fret' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'
+                      }`}>
+                        {invoice.type.toUpperCase()}
+                      </span>
+                    </td>
                     <td>
                       <Link
-                        to={`/fret/${invoice.id}`}
+                        to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq?search=${invoice.invoice_number}`}
                         className="text-dhl-red hover:underline font-medium"
                       >
                         {invoice.invoice_number}
                       </Link>
                     </td>
                     <td className="text-gray-600">{formatDate(invoice.invoice_date)}</td>
-                    <td>{formatCurrency(invoice.amount)}</td>
+                    <td>{formatCurrency(invoice.amount_eur || invoice.amount)}</td>
                     <td>
                       <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
                         {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
                       </span>
-                    </td>
-                    <td>
-                      <span className={`font-medium ${invoice.matched_fddq_count > 0 ? 'text-green-600' : 'text-gray-400'}`}>
-                        {invoice.matched_fddq_count}
-                      </span>
-                      {invoice.matched_fddq_count > 0 && (
-                        <span className="text-gray-500 text-xs ml-1">
-                          ({formatCurrency(invoice.total_fddq_amount)})
-                        </span>
-                      )}
                     </td>
                   </tr>
                 ))}
