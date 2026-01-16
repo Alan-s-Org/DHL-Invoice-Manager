@@ -727,6 +727,32 @@ async def run_sync_task_with_progress(sync_log_id: int):
                         existing.invoice_date = inv_data.get("invoice_date")
                     if inv_data.get("due_date"):
                         existing.due_date = inv_data.get("due_date")
+
+                    # FIX: If amount is missing, try to download and parse PDF
+                    if existing.amount is None and inv_data.get("odoo_id"):
+                        logger.info(f"[SYNC] FRET {existing.invoice_number} has no amount, attempting to parse PDF...")
+                        try:
+                            # Download PDF if not already present
+                            if not existing.pdf_path:
+                                pdf_path = await client.download_invoice_pdf(
+                                    inv_data["odoo_id"],
+                                    inv_data["invoice_number"]
+                                )
+                                existing.pdf_path = pdf_path
+
+                            # Parse Antelope invoice PDF for amounts
+                            if existing.pdf_path:
+                                parsed = PdfParser.parse_antelope_invoice(existing.pdf_path)
+                                if parsed.get("total_eur"):
+                                    existing.amount = parsed["total_eur"]
+                                    logger.info(f"[SYNC] FRET {existing.invoice_number} amount fixed: {existing.amount}€")
+                                if parsed.get("exchange_rate") and not existing.exchange_rate:
+                                    existing.exchange_rate = parsed["exchange_rate"]
+                                if parsed.get("sequence_number") and not existing.sequence_number:
+                                    existing.sequence_number = parsed["sequence_number"]
+                        except Exception as e:
+                            logger.warning(f"[SYNC] Failed to parse PDF for {existing.invoice_number}: {e}")
+
                     db.commit()
                     fret_updated += 1
                 else:
@@ -1096,6 +1122,32 @@ async def run_fetch_only_task(sync_log_id: int):
                     existing.odoo_status = inv_data.get("status")
                     existing.status = compute_invoice_status(db, "fret", existing.id, inv_data.get("status"))
                     # Don't update amount from Odoo - use parsed PDF amounts only
+
+                    # FIX: If amount is missing, try to download and parse PDF
+                    if existing.amount is None and inv_data.get("odoo_id"):
+                        logger.info(f"[FETCH] FRET {existing.invoice_number} has no amount, attempting to parse PDF...")
+                        try:
+                            # Download PDF if not already present
+                            if not existing.pdf_path:
+                                pdf_path = await client.download_invoice_pdf(
+                                    inv_data["odoo_id"],
+                                    inv_data["invoice_number"]
+                                )
+                                existing.pdf_path = pdf_path
+
+                            # Parse Antelope invoice PDF for amounts
+                            if existing.pdf_path:
+                                parsed = PdfParser.parse_antelope_invoice(existing.pdf_path)
+                                if parsed.get("total_eur"):
+                                    existing.amount = parsed["total_eur"]
+                                    logger.info(f"[FETCH] FRET {existing.invoice_number} amount fixed: {existing.amount}€")
+                                if parsed.get("exchange_rate") and not existing.exchange_rate:
+                                    existing.exchange_rate = parsed["exchange_rate"]
+                                if parsed.get("sequence_number") and not existing.sequence_number:
+                                    existing.sequence_number = parsed["sequence_number"]
+                        except Exception as e:
+                            logger.warning(f"[FETCH] Failed to parse PDF for {existing.invoice_number}: {e}")
+
                     db.commit()
                 else:
                     fret = FretInvoice(
