@@ -23,7 +23,7 @@ from .database import get_db, init_db, engine, SessionLocal
 from .models import (
     FretInvoice, FretDocument, AwbEntry,
     FddqInvoice, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base,
-    Shipment, ShipmentCost, ShipmentNote, SyncTask, AppSetting
+    Shipment, ShipmentCost, ShipmentNote, SyncTask, AppSetting, ParsingError
 )
 from .matcher import InvoiceMatcher
 from .odoo_client import OdooClient
@@ -463,9 +463,12 @@ async def create_shipments_from_data(db: Session) -> int:
     Create or update Shipment records from AWB data.
     Aggregates FRET costs from AwbEntry and FDDQ costs from FddqInvoice.
     Returns the number of shipments created/updated.
+
+    NOTE: Exchange rates are taken from individual FretInvoice records (parsed from Antelope PDFs),
+    NOT from a generic cached rate. This ensures accurate USD->EUR conversion.
     """
-    # Get current exchange rate
-    exchange_rate = get_cached_rate() or 0.92  # Default rate if not available
+    # Fallback exchange rate only used when no invoice-specific rate is available
+    fallback_exchange_rate = get_cached_rate() or 1.10
 
     # Get all unique AWB numbers from both sources
     awb_from_entries = db.query(AwbEntry.awb_number).distinct().all()
@@ -515,15 +518,26 @@ async def create_shipments_from_data(db: Session) -> int:
             shipment.description = awb_entry.description
 
         # Calculate FRET totals from AWB entries
+        # Each entry uses the exchange rate from its associated FretInvoice
         awb_entries = db.query(AwbEntry).filter(AwbEntry.awb_number == awb_number).all()
-        total_fret_usd = sum(float(e.total_amount or 0) for e in awb_entries)
-        total_fret_eur = usd_to_eur(total_fret_usd, exchange_rate)
+        total_fret_usd = 0.0
+        total_fret_eur = 0.0
 
         # Create/update FRET costs for each AWB entry with an invoice
         fret_status = "unpaid"
         for entry in awb_entries:
+            amount_usd = float(entry.total_amount or 0)
+            total_fret_usd += amount_usd
+
             if entry.fret_document and entry.fret_document.fret_invoice:
                 fret_inv = entry.fret_document.fret_invoice
+
+                # Use exchange rate from the specific invoice (parsed from Antelope PDF)
+                invoice_exchange_rate = float(fret_inv.exchange_rate) if fret_inv.exchange_rate else fallback_exchange_rate
+
+                # Convert USD to EUR using the invoice-specific rate
+                amount_eur = usd_to_eur(amount_usd, invoice_exchange_rate)
+                total_fret_eur += amount_eur
 
                 # Check if cost already exists
                 existing_cost = db.query(ShipmentCost).filter(
@@ -533,9 +547,6 @@ async def create_shipments_from_data(db: Session) -> int:
                 ).first()
 
                 if not existing_cost:
-                    amount_usd = float(entry.total_amount or 0)
-                    amount_eur = usd_to_eur(amount_usd, exchange_rate)
-
                     cost = ShipmentCost(
                         shipment_id=shipment.id,
                         cost_type="fret",
@@ -545,7 +556,7 @@ async def create_shipments_from_data(db: Session) -> int:
                         amount=amount_usd,
                         currency="USD",
                         amount_eur=amount_eur,
-                        exchange_rate=exchange_rate,
+                        exchange_rate=invoice_exchange_rate,  # Store the actual rate used
                         status=fret_inv.status or "unpaid",
                         pdf_path=fret_inv.pdf_path,
                         source_document=entry.fret_document.document_name if entry.fret_document else None,
@@ -553,11 +564,17 @@ async def create_shipments_from_data(db: Session) -> int:
                     )
                     db.add(cost)
                 else:
-                    # Update existing cost
+                    # Update existing cost status and recalculate EUR if rate changed
                     existing_cost.status = fret_inv.status or "unpaid"
+                    if existing_cost.exchange_rate != invoice_exchange_rate:
+                        existing_cost.exchange_rate = invoice_exchange_rate
+                        existing_cost.amount_eur = amount_eur
 
                 if fret_inv.status == "paid":
                     fret_status = "paid"
+            else:
+                # AWB entry without invoice - use fallback rate for total calculation
+                total_fret_eur += usd_to_eur(amount_usd, fallback_exchange_rate)
 
         # Get FDDQ invoice for this AWB
         fddq = db.query(FddqInvoice).filter(FddqInvoice.awb_number == awb_number).first()
@@ -2656,6 +2673,86 @@ def debug_info(db: Session = Depends(get_db)):
             "sample_files": [str(f.name) for f in pdf_files[:10]]
         }
     }
+
+
+@app.get("/api/debug/parsing-errors")
+def get_parsing_errors(
+    document_type: Optional[str] = Query(None, description="Filter by document type (fddq, ob, antelope)"),
+    resolved: Optional[bool] = Query(None, description="Filter by resolved status"),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db)
+):
+    """
+    Get parsing errors for debugging and quality monitoring.
+
+    Returns list of parsing errors with summary statistics.
+    """
+    query = db.query(ParsingError)
+
+    if document_type:
+        query = query.filter(ParsingError.document_type == document_type)
+    if resolved is not None:
+        query = query.filter(ParsingError.resolved == resolved)
+
+    total = query.count()
+    errors = query.order_by(desc(ParsingError.created_at)).offset(offset).limit(limit).all()
+
+    # Summary by type
+    summary = db.query(
+        ParsingError.document_type,
+        ParsingError.error_type,
+        func.count(ParsingError.id).label("count")
+    ).filter(
+        ParsingError.resolved == False
+    ).group_by(
+        ParsingError.document_type,
+        ParsingError.error_type
+    ).all()
+
+    return {
+        "total": total,
+        "unresolved_summary": [
+            {"document_type": s[0], "error_type": s[1], "count": s[2]}
+            for s in summary
+        ],
+        "errors": [
+            {
+                "id": e.id,
+                "document_type": e.document_type,
+                "document_name": e.document_name,
+                "document_path": e.document_path,
+                "error_type": e.error_type,
+                "field_name": e.field_name,
+                "error_message": e.error_message,
+                "actual_value": e.actual_value,
+                "expected_value": e.expected_value,
+                "resolved": e.resolved,
+                "created_at": e.created_at.isoformat() if e.created_at else None
+            }
+            for e in errors
+        ]
+    }
+
+
+@app.post("/api/debug/parsing-errors/{error_id}/resolve")
+def resolve_parsing_error(error_id: int, db: Session = Depends(get_db)):
+    """Mark a parsing error as resolved."""
+    error = db.query(ParsingError).filter(ParsingError.id == error_id).first()
+    if not error:
+        raise HTTPException(status_code=404, detail="Error not found")
+
+    error.resolved = True
+    db.commit()
+    return {"success": True, "id": error_id}
+
+
+@app.delete("/api/debug/parsing-errors")
+def clear_resolved_errors(db: Session = Depends(get_db)):
+    """Delete all resolved parsing errors."""
+    deleted = db.query(ParsingError).filter(ParsingError.resolved == True).delete()
+    db.commit()
+    return {"deleted": deleted}
 
 
 @app.get("/api/debug/fddq/{invoice_id}")

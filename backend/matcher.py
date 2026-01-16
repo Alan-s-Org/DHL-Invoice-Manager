@@ -8,6 +8,7 @@ from .models import (
     FddqInvoice, InvoiceMatch, SyncLog, PaymentProof
 )
 from .pdf_parser import PdfParser
+from .validators import smart_parse_date
 
 
 class InvoiceMatcher:
@@ -155,15 +156,10 @@ class InvoiceMatcher:
                     existing.product_code = data["product_code"]
                 continue
 
-            # Parse date (DD/MM format, assume current year)
-            shipment_date = None
-            if data.get("date"):
-                try:
-                    day, month = data["date"].split("/")
-                    year = datetime.now().year
-                    shipment_date = datetime(year, int(month), int(day))
-                except (ValueError, TypeError):
-                    pass
+            # Parse date (DD/MM format with intelligent year selection)
+            # Uses invoice date as reference when available for accurate year
+            reference_date = document.fret_invoice.invoice_date if document.fret_invoice else None
+            shipment_date = smart_parse_date(data.get("date", ""), reference_date)
 
             # Calculate EUR amount if we have exchange rate and USD amount
             total_amount_eur = None
@@ -249,15 +245,10 @@ class InvoiceMatcher:
             if existing:
                 continue  # Skip existing entries in fast sync
 
-            # Parse date (DD/MM format, assume current year)
-            shipment_date = None
-            if data.get("date"):
-                try:
-                    day, month = data["date"].split("/")
-                    year = datetime.now().year
-                    shipment_date = datetime(year, int(month), int(day))
-                except (ValueError, TypeError):
-                    pass
+            # Parse date (DD/MM format with intelligent year selection)
+            # Uses invoice date as reference when available for accurate year
+            reference_date = document.fret_invoice.invoice_date if document.fret_invoice else None
+            shipment_date = smart_parse_date(data.get("date", ""), reference_date)
 
             # Calculate EUR amount if we have exchange rate and USD amount
             total_amount_eur = None

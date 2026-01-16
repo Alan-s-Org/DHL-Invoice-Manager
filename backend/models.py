@@ -386,3 +386,31 @@ class AppSetting(Base):
 
     def __repr__(self):
         return f"<AppSetting {self.key}>"
+
+
+class ParsingError(Base):
+    """
+    Persistent storage for parsing errors.
+    Allows review of failed/problematic parsing attempts.
+    """
+    __tablename__ = "parsing_errors"
+
+    id = Column(Integer, primary_key=True, index=True)
+    document_type = Column(String(20), nullable=False)  # 'fddq', 'ob', 'antelope'
+    document_path = Column(String(500))
+    document_name = Column(String(200))
+    error_type = Column(String(50), nullable=False)  # 'validation', 'parsing', 'conversion'
+    field_name = Column(String(50))  # Which field failed
+    error_message = Column(Text, nullable=False)
+    actual_value = Column(String(200))  # What was found
+    expected_value = Column(String(200))  # What was expected
+    resolved = Column(Boolean, default=False)  # Mark as resolved after fixing
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        Index('ix_parsing_errors_type_date', 'document_type', 'created_at'),
+        Index('ix_parsing_errors_resolved', 'resolved'),
+    )
+
+    def __repr__(self):
+        return f"<ParsingError {self.id} - {self.document_type}: {self.error_type}>"

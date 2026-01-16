@@ -9,6 +9,13 @@ import pdfplumber
 # Setup logger
 logger = logging.getLogger("pdf-parser")
 
+# ============== AMOUNT LIMITS ==============
+# These limits help filter out incorrect values (e.g., parsing errors, AWB numbers as amounts)
+# Increase if legitimate invoices exceed these thresholds
+MAX_FDDQ_AMOUNT = 50000  # FDDQ invoices rarely exceed 50k€
+MAX_FDDQ_AMOUNT_FALLBACK = 10000  # More conservative limit for fallback strategy
+MAX_FRET_AMOUNT = 500000  # FRET invoices rarely exceed 500k€
+
 
 # Pre-compiled regex patterns for better performance (compiled once at module load)
 # FDDQ patterns
@@ -136,7 +143,7 @@ class PdfParser:
                         try:
                             amount = float(amount_str)
                             # Accept 0.00 for non-taxable invoices, max 10000
-                            if 0 <= amount < 10000:
+                            if 0 <= amount < MAX_FDDQ_AMOUNT:
                                 result["total_amount"] = amount
                                 amount_found = True
                                 logger.info(f"[FDDQ] Strategy 1 ({label}): {amount}€")
@@ -157,7 +164,7 @@ class PdfParser:
                         amount_str = total_lines[-1].replace(" ", "").replace(",", ".")
                         try:
                             amount = float(amount_str)
-                            if 0 <= amount < 10000:
+                            if 0 <= amount < MAX_FDDQ_AMOUNT:
                                 result["total_amount"] = amount
                                 amount_found = True
                                 logger.info(f"[FDDQ] Strategy 2 (last Total): {amount}€")
@@ -193,7 +200,7 @@ class PdfParser:
                                                 amt_str = amount_match.group(1).replace(" ", "").replace(",", ".")
                                                 try:
                                                     amt = float(amt_str)
-                                                    if 0 <= amt < 10000:
+                                                    if 0 <= amt < MAX_FDDQ_AMOUNT:
                                                         candidate_amounts.append(amt)
                                                         logger.debug(f"[FDDQ] Table candidate: {amt}€")
                                                         break
@@ -221,7 +228,7 @@ class PdfParser:
                             try:
                                 amount = float(amount_str)
                                 # Accept 0.00 for non-taxable, max 1000 for fallback
-                                if 0 <= amount < 1000:
+                                if 0 <= amount < MAX_FDDQ_AMOUNT_FALLBACK:
                                     result["total_amount"] = amount
                                     logger.info(f"[FDDQ] Strategy 4 (last €): {amount}€")
                                     break
