@@ -16,6 +16,7 @@ class SyncPhase(str, Enum):
     PARSING_DOCUMENTS = "parsing_documents"
     MATCHING = "matching"
     COMPLETED = "completed"
+    CANCELLED = "cancelled"
     ERROR = "error"
 
 
@@ -91,6 +92,7 @@ class SyncManager:
         self._auto_sync_interval_minutes = 15
         self._last_sync_time: Optional[datetime] = None
         self._scheduler_task: Optional[asyncio.Task] = None
+        self._cancel_requested: bool = False
 
     def subscribe(self, sync_id: Optional[int] = None) -> asyncio.Queue:
         """Subscribe to sync updates."""
@@ -157,8 +159,23 @@ class SyncManager:
 
     def is_syncing(self) -> bool:
         return self._current_sync is not None and self._current_sync.phase not in [
-            SyncPhase.COMPLETED, SyncPhase.ERROR
+            SyncPhase.COMPLETED, SyncPhase.ERROR, SyncPhase.CANCELLED
         ]
+
+    def request_cancel(self) -> bool:
+        """Request cancellation of current sync."""
+        if self.is_syncing():
+            self._cancel_requested = True
+            return True
+        return False
+
+    def is_cancel_requested(self) -> bool:
+        """Check if cancellation was requested."""
+        return self._cancel_requested
+
+    def clear_cancel(self):
+        """Clear the cancellation flag (call at start of new sync)."""
+        self._cancel_requested = False
 
     def set_auto_sync(self, enabled: bool, interval_minutes: int = 15):
         """Configure automatic sync."""

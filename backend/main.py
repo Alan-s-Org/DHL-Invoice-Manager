@@ -329,6 +329,14 @@ def set_auto_sync_config(config: AutoSyncConfigRequest):
     return sync_manager.get_auto_sync_config()
 
 
+@app.post("/api/sync/cancel")
+async def cancel_sync():
+    """Cancel the current running sync."""
+    if sync_manager.request_cancel():
+        return {"success": True, "message": "Annulation demandée"}
+    return {"success": False, "message": "Aucune synchronisation en cours"}
+
+
 @app.post("/api/sync/fast")
 async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     """
@@ -625,6 +633,9 @@ async def run_sync_task_with_progress(sync_log_id: int):
 
     logger.info(f"[SYNC {sync_task.id}] Starting full sync...")
 
+    # Clear any previous cancellation request
+    sync_manager.clear_cancel()
+
     # Initialize progress tracker
     progress = SyncProgress(
         sync_id=sync_log_id,
@@ -674,6 +685,11 @@ async def run_sync_task_with_progress(sync_log_id: int):
             fret_updated = 0
 
             for idx, inv_data in enumerate(fret_invoices):
+                # Check for cancellation
+                if sync_manager.is_cancel_requested():
+                    logger.info(f"[SYNC {sync_task.id}] Cancellation requested during FRET processing")
+                    raise asyncio.CancelledError("Sync cancelled by user")
+
                 progress.fret_processed = idx + 1
                 progress.progress_percent = 10 + int((idx / max(len(fret_invoices), 1)) * 25)
                 progress.message = f"Traitement FRET {idx + 1}/{len(fret_invoices)}: {inv_data['invoice_number']}"
@@ -791,6 +807,11 @@ async def run_sync_task_with_progress(sync_log_id: int):
             fddq_updated = 0
 
             for idx, inv_data in enumerate(fddq_invoices):
+                # Check for cancellation
+                if sync_manager.is_cancel_requested():
+                    logger.info(f"[SYNC {sync_task.id}] Cancellation requested during FDDQ processing")
+                    raise asyncio.CancelledError("Sync cancelled by user")
+
                 progress.fddq_processed = idx + 1
                 progress.progress_percent = 40 + int((idx / max(len(fddq_invoices), 1)) * 30)
                 progress.message = f"Traitement FDDQ {idx + 1}/{len(fddq_invoices)}: {inv_data['invoice_number']}"
@@ -945,6 +966,21 @@ async def run_sync_task_with_progress(sync_log_id: int):
         logger.info(f"[SYNC {sync_task.id}] Completed: {fret_count} new FRET, {fret_updated} updated FRET, "
                     f"{fddq_count} new FDDQ, {fddq_updated} updated FDDQ, {shipments_created} shipments")
 
+    except asyncio.CancelledError:
+        logger.info(f"[SYNC {sync_task.id}] Sync cancelled by user")
+
+        sync_log.status = "cancelled"
+        sync_log.error_message = "Annulé par l'utilisateur"
+        sync_log.completed_at = datetime.utcnow()
+
+        sync_task.status = "cancelled"
+        sync_task.error_message = "Annulé par l'utilisateur"
+        sync_task.completed_at = datetime.utcnow()
+        db.commit()
+
+        progress.completed_at = datetime.utcnow().isoformat()
+        await update_progress(SyncPhase.CANCELLED, "Synchronisation annulée", progress.progress_percent)
+
     except Exception as e:
         logger.error(f"[SYNC {sync_task.id}] Error: {str(e)}")
 
@@ -964,6 +1000,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
 
     finally:
         sync_manager._current_sync = None
+        sync_manager.clear_cancel()
         db.close()
 
 

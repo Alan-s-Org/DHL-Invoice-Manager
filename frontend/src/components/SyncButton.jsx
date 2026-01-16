@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { startSync, startFetchOnly, startMatchParse, startFastSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync, subscribeReparseProgress } from '../api'
+import { startSync, startFetchOnly, startMatchParse, startFastSync, cancelSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync, subscribeReparseProgress } from '../api'
 
 function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const [syncId, setSyncId] = useState(null)
@@ -51,6 +51,13 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
           if (data.new_unpaid_invoices?.length > 0 && onNewUnpaidInvoices) {
             onNewUnpaidInvoices(data.new_unpaid_invoices)
           }
+          setTimeout(() => {
+            setSyncId(null)
+            setProgress(null)
+          }, 3000)
+          es.close()
+        } else if (data.phase === 'cancelled') {
+          queryClient.invalidateQueries()
           setTimeout(() => {
             setSyncId(null)
             setProgress(null)
@@ -199,8 +206,19 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   }
 
   const isLoading = fullSyncMutation.isPending || fetchOnlyMutation.isPending || matchParseMutation.isPending || fastSyncMutation.isPending ||
-    (syncId && progress?.phase !== 'completed' && progress?.phase !== 'error')
+    (syncId && progress?.phase !== 'completed' && progress?.phase !== 'error' && progress?.phase !== 'cancelled')
   const progressPercent = progress?.progress_percent || 0
+
+  // Cancel sync mutation
+  const cancelMutation = useMutation({
+    mutationFn: cancelSync,
+    onSuccess: () => {
+      // The SSE will handle the UI update when cancelled phase is received
+    },
+    onError: (err) => {
+      console.error('Cancel error:', err)
+    },
+  })
 
   // Phase labels in French
   const phaseLabels = {
@@ -212,6 +230,7 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     parsing_documents: 'Analyse documents...',
     matching: 'Matching AWB...',
     completed: 'Termine!',
+    cancelled: 'Annule',
     error: 'Erreur',
   }
 
@@ -342,7 +361,17 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
             <span className="font-medium text-gray-700">
               {phaseLabels[progress.phase] || progress.phase}
             </span>
-            <span className="text-gray-500 text-xs">{progressPercent}%</span>
+            <div className="flex items-center gap-2">
+              <span className="text-gray-500 text-xs">{progressPercent}%</span>
+              <button
+                onClick={() => cancelMutation.mutate()}
+                disabled={cancelMutation.isPending}
+                className="px-2 py-1 text-xs bg-red-100 text-red-700 hover:bg-red-200 rounded transition-colors disabled:opacity-50"
+                title="Annuler la synchronisation"
+              >
+                {cancelMutation.isPending ? 'Annulation...' : 'Annuler'}
+              </button>
+            </div>
           </div>
 
           <div className="w-full bg-gray-200 rounded-full h-2 mb-2">
@@ -381,6 +410,21 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
             {progress.fret?.new > 0 && <span className="mr-2">+{progress.fret.new} FRET</span>}
             {progress.fddq?.new > 0 && <span className="mr-2">+{progress.fddq.new} FDDQ</span>}
             {progress.matches_new > 0 && <span>+{progress.matches_new} matches</span>}
+          </div>
+        </div>
+      )}
+
+      {/* Cancelled message */}
+      {progress?.phase === 'cancelled' && (
+        <div className="bg-orange-50 border border-orange-200 rounded-lg p-3 text-sm text-orange-700">
+          <div className="flex items-center gap-2">
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+            <span>Synchronisation annulee</span>
+          </div>
+          <div className="mt-1 text-xs text-orange-600">
+            Les donnees deja synchronisees ont ete conservees
           </div>
         </div>
       )}
