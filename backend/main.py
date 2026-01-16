@@ -595,6 +595,119 @@ def health_check():
     return {"status": "healthy", "timestamp": datetime.utcnow().isoformat()}
 
 
+# ============== Debug Endpoint ==============
+
+@app.get("/api/debug")
+def debug_info(db: Session = Depends(get_db)):
+    """Debug endpoint to check database state."""
+    # Count records
+    fret_count = db.query(FretInvoice).count()
+    fret_with_pdf = db.query(FretInvoice).filter(FretInvoice.pdf_path.isnot(None)).count()
+
+    doc_count = db.query(FretDocument).count()
+    doc_with_pdf = db.query(FretDocument).filter(FretDocument.pdf_path.isnot(None)).count()
+    doc_parsed = db.query(FretDocument).filter(FretDocument.parsed == True).count()
+
+    awb_count = db.query(AwbEntry).count()
+
+    fddq_count = db.query(FddqInvoice).count()
+    fddq_with_pdf = db.query(FddqInvoice).filter(FddqInvoice.pdf_path.isnot(None)).count()
+    fddq_with_awb = db.query(FddqInvoice).filter(FddqInvoice.awb_number.isnot(None)).count()
+
+    match_count = db.query(InvoiceMatch).count()
+
+    # Sample data
+    sample_fddq = db.query(FddqInvoice).limit(5).all()
+    sample_awb = db.query(AwbEntry).limit(5).all()
+
+    # Check PDF storage
+    pdf_path = Path(os.getenv("PDF_STORAGE_PATH", "./data/pdfs"))
+    pdf_files = list(pdf_path.rglob("*.pdf")) if pdf_path.exists() else []
+
+    return {
+        "fret_invoices": {
+            "total": fret_count,
+            "with_pdf": fret_with_pdf
+        },
+        "fret_documents": {
+            "total": doc_count,
+            "with_pdf": doc_with_pdf,
+            "parsed": doc_parsed
+        },
+        "awb_entries": {
+            "total": awb_count,
+            "sample": [
+                {"awb": e.awb_number, "origin": e.origin, "dest": e.destination}
+                for e in sample_awb
+            ]
+        },
+        "fddq_invoices": {
+            "total": fddq_count,
+            "with_pdf": fddq_with_pdf,
+            "with_awb": fddq_with_awb,
+            "sample": [
+                {"number": f.invoice_number, "awb": f.awb_number, "pdf": f.pdf_path}
+                for f in sample_fddq
+            ]
+        },
+        "matches": {
+            "total": match_count
+        },
+        "pdf_storage": {
+            "path": str(pdf_path),
+            "exists": pdf_path.exists(),
+            "file_count": len(pdf_files),
+            "sample_files": [str(f.name) for f in pdf_files[:10]]
+        }
+    }
+
+
+@app.post("/api/reparse")
+def reparse_documents(db: Session = Depends(get_db)):
+    """Force re-parse all documents and re-run matching."""
+    # Reset parsed status
+    db.query(FretDocument).update({FretDocument.parsed: False})
+    db.query(AwbEntry).delete()
+    db.query(InvoiceMatch).delete()
+    db.commit()
+
+    # Re-parse documents
+    docs = db.query(FretDocument).filter(FretDocument.pdf_path.isnot(None)).all()
+    matcher = InvoiceMatcher(db)
+
+    parsed_count = 0
+    awb_count = 0
+    for doc in docs:
+        try:
+            count = matcher.parse_and_store_document(doc)
+            awb_count += count
+            parsed_count += 1
+            print(f"Parsed {doc.document_name}: {count} AWBs")
+        except Exception as e:
+            print(f"Error parsing {doc.document_name}: {e}")
+
+    # Re-parse FDDQ for AWB
+    fddqs = db.query(FddqInvoice).filter(FddqInvoice.pdf_path.isnot(None)).all()
+    fddq_awb_count = 0
+    for fddq in fddqs:
+        try:
+            if matcher.update_fddq_awb(fddq):
+                fddq_awb_count += 1
+                print(f"FDDQ {fddq.invoice_number}: AWB {fddq.awb_number}")
+        except Exception as e:
+            print(f"Error parsing FDDQ {fddq.invoice_number}: {e}")
+
+    # Run matching
+    match_stats = matcher.run_matching()
+
+    return {
+        "documents_parsed": parsed_count,
+        "awb_extracted": awb_count,
+        "fddq_with_awb": fddq_awb_count,
+        "matching": match_stats
+    }
+
+
 # ============== Static Files (Frontend) ==============
 
 # Path to frontend build directory
