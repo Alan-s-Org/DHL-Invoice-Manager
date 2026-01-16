@@ -1520,14 +1520,31 @@ def list_fret_invoices(
 
         total_fddq_amount = sum(f.amount or 0 for f in matched_fddq)
 
+        # FretInvoice.amount contains EUR (from Antelope PDF total_eur)
+        # If amount is NULL but PDF exists, re-parse it
+        amount_eur = float(inv.amount) if inv.amount else None
+        if amount_eur is None and inv.pdf_path:
+            try:
+                parsed = PdfParser.parse_antelope_invoice(inv.pdf_path)
+                if parsed.get("total_eur"):
+                    amount_eur = parsed["total_eur"]
+                    # Update the database record
+                    inv.amount = amount_eur
+                    if parsed.get("exchange_rate") and not inv.exchange_rate:
+                        inv.exchange_rate = parsed["exchange_rate"]
+                    db.commit()
+                    logger.info(f"[FRET-LIST] Auto-parsed FRET {inv.invoice_number}: {amount_eur}€")
+            except Exception as e:
+                logger.warning(f"[FRET-LIST] Failed to parse {inv.invoice_number}: {e}")
+
         result.append({
             "id": inv.id,
             "invoice_number": inv.invoice_number,
             "sequence_number": inv.sequence_number,
             "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
             "due_date": inv.due_date.isoformat() if inv.due_date else None,
-            "amount": float(inv.amount) if inv.amount else None,
-            "currency": inv.currency,
+            "amount": amount_eur,
+            "currency": inv.currency or "EUR",
             "status": inv.status,
             "matched_fddq_count": matched_count,
             "total_fddq_amount": float(total_fddq_amount)
@@ -2435,9 +2452,26 @@ async def list_all_invoices(
                     if awb.awb_number and awb.awb_number not in awb_numbers:
                         awb_numbers.append(awb.awb_number)
 
-            # Calculate EUR amount (FRET is in USD)
-            amount_usd = float(inv.amount or 0)
-            amount_eur = usd_to_eur(amount_usd, exchange_rate)
+            # FretInvoice.amount contains EUR (from Antelope PDF total_eur)
+            # If amount is NULL but PDF exists, re-parse it
+            amount_eur = float(inv.amount) if inv.amount else None
+            if amount_eur is None and inv.pdf_path:
+                try:
+                    parsed = PdfParser.parse_antelope_invoice(inv.pdf_path)
+                    if parsed.get("total_eur"):
+                        amount_eur = parsed["total_eur"]
+                        # Update the database record
+                        inv.amount = amount_eur
+                        if parsed.get("exchange_rate") and not inv.exchange_rate:
+                            inv.exchange_rate = parsed["exchange_rate"]
+                        db.commit()
+                        logger.info(f"[INVOICES] Auto-parsed FRET {inv.invoice_number}: {amount_eur}€")
+                except Exception as e:
+                    logger.warning(f"[INVOICES] Failed to parse {inv.invoice_number}: {e}")
+
+            amount_eur = amount_eur or 0
+            # amount_usd comes from OB documents, stored in amount_usd field
+            amount_usd = float(inv.amount_usd) if inv.amount_usd else None
 
             invoices.append({
                 "id": inv.id,
@@ -2445,9 +2479,10 @@ async def list_all_invoices(
                 "invoice_number": inv.invoice_number,
                 "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
                 "due_date": inv.due_date.isoformat() if inv.due_date else None,
-                "amount": amount_usd,
+                "amount": amount_eur,
                 "amount_eur": amount_eur,
-                "currency": "USD",
+                "amount_usd": amount_usd,
+                "currency": "EUR",
                 "status": inv.status or "unpaid",
                 "partner_name": inv.partner_name,
                 "awb_number": awb_numbers[0] if awb_numbers else None,
