@@ -1,13 +1,41 @@
-import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link } from 'react-router-dom'
-import { fetchFretInvoice, getFretPdfUrl, getDocumentPdfUrl, getFddqPdfUrl } from '../api'
+import { fetchFretInvoice, getFretPdfUrl, getDocumentPdfUrl, getFddqPdfUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof } from '../api'
+import PdfViewerModal from './PdfViewerModal'
 
 function InvoiceDetail() {
   const { id } = useParams()
+  const queryClient = useQueryClient()
+
+  // PDF viewer modal state
+  const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
+
+  // Upload state
+  const [uploading, setUploading] = useState(false)
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['fret-invoice', id],
     queryFn: () => fetchFretInvoice(id),
+  })
+
+  const uploadMutation = useMutation({
+    mutationFn: ({ file }) => uploadPaymentProof('fret', id, file),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['fret-invoice', id] })
+      setUploading(false)
+    },
+    onError: (error) => {
+      alert('Erreur lors de l\'upload: ' + error.message)
+      setUploading(false)
+    }
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (proofId) => deletePaymentProof(proofId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['fret-invoice', id] })
+    }
   })
 
   const formatCurrency = (amount, currency = 'EUR') => {
@@ -21,6 +49,25 @@ function InvoiceDetail() {
   const formatDate = (dateStr) => {
     if (!dateStr) return '-'
     return new Date(dateStr).toLocaleDateString('fr-FR')
+  }
+
+  const openPdf = (url, title) => {
+    setPdfModal({ isOpen: true, url, title })
+  }
+
+  const handleFileUpload = (e) => {
+    const file = e.target.files?.[0]
+    if (file) {
+      setUploading(true)
+      uploadMutation.mutate({ file })
+    }
+    e.target.value = ''
+  }
+
+  const handleDeleteProof = (proofId) => {
+    if (confirm('Supprimer cette preuve de paiement ?')) {
+      deleteMutation.mutate(proofId)
+    }
   }
 
   if (isLoading) {
@@ -42,10 +89,18 @@ function InvoiceDetail() {
     )
   }
 
-  const { invoice, documents, awb_entries, matched_fddq, total_fddq_amount } = data
+  const { invoice, documents, awb_entries, matched_fddq, total_fddq_amount, payment_proofs } = data
 
   return (
     <div className="space-y-6">
+      {/* PDF Viewer Modal */}
+      <PdfViewerModal
+        isOpen={pdfModal.isOpen}
+        onClose={() => setPdfModal({ isOpen: false, url: '', title: '' })}
+        pdfUrl={pdfModal.url}
+        title={pdfModal.title}
+      />
+
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
@@ -54,14 +109,12 @@ function InvoiceDetail() {
           </Link>
           <h2 className="text-xl font-semibold mt-1">{invoice.invoice_number}</h2>
         </div>
-        <a
-          href={getFretPdfUrl(invoice.id)}
-          target="_blank"
-          rel="noopener noreferrer"
+        <button
+          onClick={() => openPdf(getFretPdfUrl(invoice.id), invoice.invoice_number + '.pdf')}
           className="px-4 py-2 bg-dhl-red text-white rounded-lg text-sm hover:bg-red-700"
         >
-          Telecharger PDF
-        </a>
+          Voir PDF
+        </button>
       </div>
 
       {/* Invoice info */}
@@ -107,6 +160,69 @@ function InvoiceDetail() {
         </div>
       </div>
 
+      {/* Payment Proofs */}
+      <div className="card">
+        <div className="card-header flex items-center justify-between">
+          <span>Preuves de paiement</span>
+          <label className="px-3 py-1.5 bg-dhl-yellow text-gray-900 rounded-lg text-sm hover:bg-yellow-400 cursor-pointer transition-colors">
+            {uploading ? 'Upload...' : 'Ajouter'}
+            <input
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png"
+              onChange={handleFileUpload}
+              className="hidden"
+              disabled={uploading}
+            />
+          </label>
+        </div>
+        <div className="card-body">
+          {(!payment_proofs || payment_proofs.length === 0) ? (
+            <p className="text-gray-500 text-center py-4">Aucune preuve de paiement</p>
+          ) : (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              {payment_proofs.map((proof) => (
+                <div key={proof.id} className="border rounded-lg p-3 relative group">
+                  <button
+                    onClick={() => handleDeleteProof(proof.id)}
+                    className="absolute top-1 right-1 p-1 bg-red-100 text-red-600 rounded-full opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-200"
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                  {proof.file_type === 'pdf' ? (
+                    <button
+                      onClick={() => openPdf(getPaymentProofUrl(proof.id), proof.filename)}
+                      className="w-full"
+                    >
+                      <div className="h-20 bg-gray-100 rounded flex items-center justify-center mb-2">
+                        <svg className="w-10 h-10 text-red-500" fill="currentColor" viewBox="0 0 24 24">
+                          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6z" />
+                          <path d="M14 2v6h6" fill="none" stroke="currentColor" strokeWidth={2} />
+                        </svg>
+                      </div>
+                      <p className="text-xs text-gray-600 truncate">{proof.filename}</p>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => openPdf(getPaymentProofUrl(proof.id), proof.filename)}
+                      className="w-full"
+                    >
+                      <img
+                        src={getPaymentProofUrl(proof.id)}
+                        alt={proof.filename}
+                        className="h-20 w-full object-cover rounded mb-2"
+                      />
+                      <p className="text-xs text-gray-600 truncate">{proof.filename}</p>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Documents */}
       {documents.length > 0 && (
         <div className="card">
@@ -140,14 +256,12 @@ function InvoiceDetail() {
                     </td>
                     <td>{doc.awb_count}</td>
                     <td>
-                      <a
-                        href={getDocumentPdfUrl(doc.id)}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <button
+                        onClick={() => openPdf(getDocumentPdfUrl(doc.id), doc.name)}
                         className="text-dhl-red hover:underline text-sm"
                       >
-                        Telecharger
-                      </a>
+                        Voir PDF
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -246,14 +360,12 @@ function InvoiceDetail() {
                       </span>
                     </td>
                     <td>
-                      <a
-                        href={getFddqPdfUrl(fddq.id)}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <button
+                        onClick={() => openPdf(getFddqPdfUrl(fddq.id), fddq.invoice_number + '.pdf')}
                         className="text-dhl-red hover:underline text-sm"
                       >
                         PDF
-                      </a>
+                      </button>
                     </td>
                   </tr>
                 ))}

@@ -68,5 +68,28 @@ export const getFretPdfUrl = (id) => `${API_BASE}/pdf/fret/${id}`
 export const getFddqPdfUrl = (id) => `${API_BASE}/pdf/fddq/${id}`
 export const getDocumentPdfUrl = (id) => `${API_BASE}/pdf/document/${id}`
 
+// Payment Proofs
+export const getPaymentProofUrl = (id) => `${API_BASE}/payment-proof/${id}`
+
+export const uploadPaymentProof = async (invoiceType, invoiceId, file) => {
+  const formData = new FormData()
+  formData.append('file', file)
+
+  const response = await fetch(`${API_BASE}/payment-proof/${invoiceType}/${invoiceId}`, {
+    method: 'POST',
+    body: formData,
+  })
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: 'Unknown error' }))
+    throw new Error(error.detail || `HTTP ${response.status}`)
+  }
+
+  return response.json()
+}
+
+export const deletePaymentProof = (proofId) =>
+  fetchApi(`/payment-proof/${proofId}`, { method: 'DELETE' })
+
 // Health
 export const healthCheck = () => fetchApi('/health')

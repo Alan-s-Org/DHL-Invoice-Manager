@@ -5,7 +5,7 @@ from sqlalchemy import func
 
 from .models import (
     FretInvoice, FretDocument, AwbEntry,
-    FddqInvoice, InvoiceMatch, SyncLog
+    FddqInvoice, InvoiceMatch, SyncLog, PaymentProof
 )
 from .pdf_parser import PdfParser
 
@@ -266,6 +266,12 @@ class InvoiceMatcher:
                 "ddq_reference": fddq.ddq_reference
             })
 
+        # Get payment proofs
+        payment_proofs = self.db.query(PaymentProof).filter(
+            PaymentProof.invoice_type == "fret",
+            PaymentProof.invoice_id == fret.id
+        ).all()
+
         return {
             "invoice": {
                 "id": fret.id,
@@ -287,7 +293,16 @@ class InvoiceMatcher:
             ],
             "awb_entries": awb_entries,
             "matched_fddq": matched_fddq,
-            "total_fddq_amount": sum(f["amount"] or 0 for f in matched_fddq)
+            "total_fddq_amount": sum(f["amount"] or 0 for f in matched_fddq),
+            "payment_proofs": [
+                {
+                    "id": proof.id,
+                    "filename": proof.filename,
+                    "file_type": proof.file_type,
+                    "uploaded_at": proof.uploaded_at.isoformat() if proof.uploaded_at else None
+                }
+                for proof in payment_proofs
+            ]
         }
 
     def get_orphan_fddq(self) -> list[dict]:

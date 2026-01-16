@@ -1,21 +1,24 @@
 """FastAPI application for DHL Invoice Matcher."""
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, Depends, HTTPException, Query, BackgroundTasks, Request
+from fastapi import FastAPI, Depends, HTTPException, Query, BackgroundTasks, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from dotenv import load_dotenv
+import uuid
+import shutil
 
 from .database import get_db, init_db, engine
 from .models import (
     FretInvoice, FretDocument, AwbEntry,
-    FddqInvoice, InvoiceMatch, SyncLog, Base
+    FddqInvoice, InvoiceMatch, SyncLog, PaymentProof, Base
 )
 from .matcher import InvoiceMatcher
 from .odoo_client import OdooClient
@@ -42,6 +45,8 @@ app.add_middleware(
 )
 
 PDF_STORAGE_PATH = Path(os.getenv("PDF_STORAGE_PATH", "./data/pdfs"))
+PROOFS_STORAGE_PATH = PDF_STORAGE_PATH / "proofs"
+PROOFS_STORAGE_PATH.mkdir(parents=True, exist_ok=True)
 
 
 # ============== Sync Endpoints ==============
@@ -812,6 +817,126 @@ def reparse_documents(db: Session = Depends(get_db)):
         "fddq_with_awb": fddq_awb_count,
         "matching": match_stats
     }
+
+
+# ============== Payment Proof Endpoints ==============
+
+@app.post("/api/payment-proof/{invoice_type}/{invoice_id}")
+async def upload_payment_proof(
+    invoice_type: str,
+    invoice_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db)
+):
+    """Upload a payment proof (PDF or image) for an invoice."""
+    if invoice_type not in ("fret", "fddq"):
+        raise HTTPException(status_code=400, detail="Invalid invoice type")
+
+    # Validate invoice exists
+    if invoice_type == "fret":
+        invoice = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
+    else:
+        invoice = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    # Validate file type
+    allowed_types = {
+        "application/pdf": "pdf",
+        "image/jpeg": "image",
+        "image/jpg": "image",
+        "image/png": "image"
+    }
+
+    content_type = file.content_type
+    if content_type not in allowed_types:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid file type. Allowed: PDF, JPEG, PNG"
+        )
+
+    file_type = allowed_types[content_type]
+
+    # Generate unique filename
+    ext = Path(file.filename).suffix or (".pdf" if file_type == "pdf" else ".jpg")
+    unique_filename = f"{uuid.uuid4()}{ext}"
+    file_path = PROOFS_STORAGE_PATH / unique_filename
+
+    # Save file
+    try:
+        with open(file_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error saving file: {e}")
+
+    # Create database record
+    proof = PaymentProof(
+        invoice_type=invoice_type,
+        invoice_id=invoice_id,
+        filename=file.filename,
+        file_type=file_type,
+        file_path=str(file_path)
+    )
+    db.add(proof)
+    db.commit()
+    db.refresh(proof)
+
+    return {
+        "id": proof.id,
+        "filename": proof.filename,
+        "file_type": proof.file_type,
+        "uploaded_at": proof.uploaded_at.isoformat()
+    }
+
+
+@app.get("/api/payment-proof/{proof_id}")
+def get_payment_proof(proof_id: int, db: Session = Depends(get_db)):
+    """Download/view a payment proof file."""
+    proof = db.query(PaymentProof).filter(PaymentProof.id == proof_id).first()
+
+    if not proof:
+        raise HTTPException(status_code=404, detail="Proof not found")
+
+    file_path = Path(proof.file_path)
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    if proof.file_type == "pdf":
+        media_type = "application/pdf"
+    else:
+        ext = file_path.suffix.lower()
+        media_types = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
+        media_type = media_types.get(ext, "application/octet-stream")
+
+    return FileResponse(
+        file_path,
+        media_type=media_type,
+        filename=proof.filename
+    )
+
+
+@app.delete("/api/payment-proof/{proof_id}")
+def delete_payment_proof(proof_id: int, db: Session = Depends(get_db)):
+    """Delete a payment proof."""
+    proof = db.query(PaymentProof).filter(PaymentProof.id == proof_id).first()
+
+    if not proof:
+        raise HTTPException(status_code=404, detail="Proof not found")
+
+    # Delete file
+    file_path = Path(proof.file_path)
+    if file_path.exists():
+        try:
+            file_path.unlink()
+        except Exception as e:
+            print(f"Error deleting file: {e}")
+
+    # Delete database record
+    db.delete(proof)
+    db.commit()
+
+    return {"status": "deleted", "id": proof_id}
 
 
 # ============== Static Files (Frontend) ==============

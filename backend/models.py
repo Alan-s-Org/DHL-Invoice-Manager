@@ -147,3 +147,23 @@ class SyncLog(Base):
 
     def __repr__(self):
         return f"<SyncLog {self.id} - {self.status}>"
+
+
+class PaymentProof(Base):
+    """Preuves de paiement (PDF ou images)."""
+    __tablename__ = "payment_proofs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    invoice_type = Column(String(10), nullable=False)  # 'fret' ou 'fddq'
+    invoice_id = Column(Integer, nullable=False)
+    filename = Column(String(255), nullable=False)
+    file_type = Column(String(10), nullable=False)  # 'pdf', 'image'
+    file_path = Column(String(500), nullable=False)
+    uploaded_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        Index('ix_payment_proofs_invoice', 'invoice_type', 'invoice_id'),
+    )
+
+    def __repr__(self):
+        return f"<PaymentProof {self.id} - {self.filename}>"

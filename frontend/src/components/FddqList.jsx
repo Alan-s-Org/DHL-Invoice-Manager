@@ -2,10 +2,12 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { fetchFddqInvoices, getFddqPdfUrl } from '../api'
+import PdfViewerModal from './PdfViewerModal'
 
 function FddqList() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [search, setSearch] = useState(searchParams.get('search') || '')
+  const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
 
   const matched = searchParams.get('matched')
   const status = searchParams.get('status') || ''
@@ -48,8 +50,20 @@ function FddqList() {
     handleFilterChange('search', search)
   }
 
+  const openPdf = (url, title) => {
+    setPdfModal({ isOpen: true, url, title })
+  }
+
   return (
     <div className="space-y-4">
+      {/* PDF Viewer Modal */}
+      <PdfViewerModal
+        isOpen={pdfModal.isOpen}
+        onClose={() => setPdfModal({ isOpen: false, url: '', title: '' })}
+        pdfUrl={pdfModal.url}
+        title={pdfModal.title}
+      />
+
       <h2 className="text-xl font-semibold">Factures FDDQ (Droit de Quai)</h2>
 
       {/* Filters */}
@@ -175,14 +189,12 @@ function FddqList() {
                       )}
                     </td>
                     <td>
-                      <a
-                        href={getFddqPdfUrl(invoice.id)}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <button
+                        onClick={() => openPdf(getFddqPdfUrl(invoice.id), invoice.invoice_number + '.pdf')}
                         className="text-dhl-red hover:underline text-sm"
                       >
                         PDF
-                      </a>
+                      </button>
                     </td>
                   </tr>
                 ))}
