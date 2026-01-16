@@ -2575,6 +2575,42 @@ def reparse_documents(db: Session = Depends(get_db)):
     }
 
 
+@app.post("/api/reparse-fddq-amounts")
+def reparse_fddq_amounts(db: Session = Depends(get_db)):
+    """
+    Force re-parse ALL FDDQ invoice amounts from PDFs.
+    Use this after updating the FDDQ parser to extract correct totals.
+    """
+    logger.info("Starting forced FDDQ amount re-parse")
+    matcher = InvoiceMatcher(db)
+
+    fddqs = db.query(FddqInvoice).filter(FddqInvoice.pdf_path.isnot(None)).all()
+    updated_count = 0
+    errors = []
+
+    for fddq in fddqs:
+        old_amount = float(fddq.amount) if fddq.amount else None
+        try:
+            matcher.update_fddq_awb(fddq, force_amount=True)
+            new_amount = float(fddq.amount) if fddq.amount else None
+
+            if old_amount != new_amount:
+                updated_count += 1
+                logger.info(f"FDDQ {fddq.invoice_number}: {old_amount} -> {new_amount}")
+        except Exception as e:
+            errors.append(f"{fddq.invoice_number}: {str(e)}")
+            logger.error(f"Error re-parsing FDDQ {fddq.invoice_number}: {e}")
+
+    logger.info(f"FDDQ re-parse complete: {updated_count} amounts updated")
+
+    return {
+        "total_fddq": len(fddqs),
+        "amounts_updated": updated_count,
+        "errors": errors,
+        "message": f"Re-parsed {len(fddqs)} FDDQ invoices, updated {updated_count} amounts"
+    }
+
+
 @app.post("/api/fix-amounts")
 def fix_invoice_amounts(db: Session = Depends(get_db)):
     """

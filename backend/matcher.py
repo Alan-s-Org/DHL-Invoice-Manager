@@ -212,12 +212,13 @@ class InvoiceMatcher:
 
         return count
 
-    def update_fddq_awb(self, fddq: FddqInvoice) -> bool:
+    def update_fddq_awb(self, fddq: FddqInvoice, force_amount: bool = False) -> bool:
         """
         Parse FDDQ PDF to extract and update AWB number and other data.
 
         Args:
             fddq: FddqInvoice to update
+            force_amount: If True, always update the amount from PDF
 
         Returns:
             True if AWB was found and updated
@@ -239,15 +240,13 @@ class InvoiceMatcher:
         if data.get("shipper_name"):
             fddq.shipper_name = data["shipper_name"]
 
-        # Update amount from PDF if not set or if current amount looks invalid
-        # (e.g., if it's a 10-digit AWB number that was incorrectly parsed as amount)
+        # Update amount from PDF
         if data.get("total_amount"):
             current_amount = float(fddq.amount) if fddq.amount else 0
             new_amount = data["total_amount"]
 
-            # Replace if: no current amount, or current looks like an AWB (too large)
-            # FDDQ amounts are typically between 1€ and 500€
-            if current_amount == 0 or current_amount > 10000:
+            # Replace if: forced, no current amount, or current looks like an AWB (too large)
+            if force_amount or current_amount == 0 or current_amount > 10000:
                 fddq.amount = new_amount
 
         self.db.commit()
