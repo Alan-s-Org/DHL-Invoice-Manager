@@ -67,10 +67,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY backend/requirements.txt ./backend/
 RUN pip install --no-cache-dir -r backend/requirements.txt
 
-# Create non-root user for security
-RUN useradd --create-home --shell /bin/bash appuser
-
-# Install Playwright browsers (after setting PLAYWRIGHT_BROWSERS_PATH)
+# Install Playwright browsers
 RUN playwright install chromium
 
 # Copy backend source code
@@ -79,11 +76,8 @@ COPY backend/ ./backend/
 # Copy built frontend from stage 1
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
-# Create data directories and set permissions
-RUN mkdir -p /app/data/pdfs \
-    && chown -R appuser:appuser /app
-
-USER appuser
+# Create data directories
+RUN mkdir -p /app/data/pdfs
 
 # Expose port
 EXPOSE 8000
