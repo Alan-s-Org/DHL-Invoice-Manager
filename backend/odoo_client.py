@@ -206,15 +206,18 @@ class OdooClient:
         target_dir.mkdir(parents=True, exist_ok=True)
         target_path = target_dir / filename
 
-        # Set up download handler
-        async with self.page.expect_download() as download_info:
-            # Navigate to download URL
-            await self.page.goto(url if url.startswith("http") else f"{ODOO_URL}{url}")
+        full_url = url if url.startswith("http") else f"{ODOO_URL}{url}"
 
-        download = await download_info.value
-        await download.save_as(str(target_path))
+        # Use the page's request context to download with session cookies
+        response = await self.page.request.get(full_url)
 
-        return str(target_path)
+        if response.ok:
+            content = await response.body()
+            with open(target_path, 'wb') as f:
+                f.write(content)
+            return str(target_path)
+        else:
+            raise Exception(f"Failed to download: HTTP {response.status}")
 
     async def download_invoice_pdf(self, odoo_id: int, invoice_number: str) -> str:
         """
