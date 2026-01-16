@@ -221,6 +221,7 @@ class Shipment(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     awb_number = Column(String(20), unique=True, nullable=False, index=True)
+    custom_name = Column(String(200))  # User-defined name for easy identification
 
     # Shipment details
     shipment_date = Column(Date)

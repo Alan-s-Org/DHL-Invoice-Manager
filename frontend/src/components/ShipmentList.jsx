@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { fetchShipmentsV2, getFretPdfUrl, getFddqPdfUrl } from '../api'
+import { fetchShipmentsV2, fetchShipmentDetail, updateShipment, addShipmentNote, deleteShipmentNote, getFretPdfUrl, getFddqPdfUrl } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 
 function ShipmentList() {
@@ -10,17 +10,56 @@ function ShipmentList() {
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
   const [showFilters, setShowFilters] = useState(false)
   const [expandedId, setExpandedId] = useState(null)
+  const [editingNameId, setEditingNameId] = useState(null)
+  const [editName, setEditName] = useState('')
+  const [showNotesId, setShowNotesId] = useState(null)
+  const [newNote, setNewNote] = useState('')
 
+  const queryClient = useQueryClient()
   const status = searchParams.get('status') || ''
-  const origin = searchParams.get('origin') || ''
 
   const { data, isLoading } = useQuery({
-    queryKey: ['shipments-v2', status, origin, searchParams.get('search')],
+    queryKey: ['shipments-v2', status, searchParams.get('search')],
     queryFn: () =>
       fetchShipmentsV2({
         status: status || undefined,
         search: searchParams.get('search') || undefined,
       }),
+  })
+
+  // Fetch shipment detail for notes
+  const { data: shipmentDetail } = useQuery({
+    queryKey: ['shipment-detail', showNotesId],
+    queryFn: () => fetchShipmentDetail(showNotesId),
+    enabled: !!showNotesId,
+  })
+
+  // Update name mutation
+  const updateNameMutation = useMutation({
+    mutationFn: ({ id, custom_name }) => updateShipment(id, { custom_name }),
+    onSuccess: () => {
+      queryClient.invalidateQueries(['shipments-v2'])
+      setEditingNameId(null)
+    },
+  })
+
+  // Add note mutation
+  const addNoteMutation = useMutation({
+    mutationFn: ({ shipmentId, content }) => addShipmentNote(shipmentId, content),
+    onSuccess: () => {
+      queryClient.invalidateQueries(['shipment-detail', showNotesId])
+      queryClient.invalidateQueries(['shipments-v2'])
+      setNewNote('')
+    },
+  })
+
+  // Delete note mutation
+  const deleteNoteMutation = useMutation({
+    mutationFn: ({ shipmentId, noteId }) => deleteShipmentNote(shipmentId, noteId),
+    onSuccess: () => {
+      queryClient.invalidateQueries(['shipment-detail', showNotesId])
+      queryClient.invalidateQueries(['shipments-v2'])
+    },
   })
 
   const formatCurrency = (amount, currency = 'EUR') => {
@@ -59,6 +98,34 @@ function ShipmentList() {
     setExpandedId(expandedId === id ? null : id)
   }
 
+  const startEditName = (e, shipment) => {
+    e.stopPropagation()
+    setEditingNameId(shipment.id)
+    setEditName(shipment.custom_name || '')
+  }
+
+  const saveName = (e, id) => {
+    e.stopPropagation()
+    updateNameMutation.mutate({ id, custom_name: editName })
+  }
+
+  const cancelEditName = (e) => {
+    e.stopPropagation()
+    setEditingNameId(null)
+  }
+
+  const openNotes = (e, id) => {
+    e.stopPropagation()
+    setShowNotesId(showNotesId === id ? null : id)
+  }
+
+  const handleAddNote = (e) => {
+    e.preventDefault()
+    if (newNote.trim() && showNotesId) {
+      addNoteMutation.mutate({ shipmentId: showNotesId, content: newNote })
+    }
+  }
+
   // Calculate summary
   const summary = data?.shipments?.reduce(
     (acc, s) => {
@@ -75,7 +142,7 @@ function ShipmentList() {
     { total: 0, fret: 0, fddq: 0, paid: 0, unpaid: 0 }
   ) || { total: 0, fret: 0, fddq: 0, paid: 0, unpaid: 0 }
 
-  const activeFiltersCount = [status, origin].filter(Boolean).length
+  const activeFiltersCount = [status].filter(Boolean).length
 
   return (
     <div className="space-y-3 md:space-y-4">
@@ -134,7 +201,7 @@ function ShipmentList() {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="AWB, expediteur, destinataire, ville..."
+                placeholder="AWB, nom, expediteur, destinataire..."
                 className="input flex-1"
               />
               <button type="submit" className="btn-secondary">
@@ -181,16 +248,87 @@ function ShipmentList() {
                 className="p-4 cursor-pointer hover:bg-gray-50"
                 onClick={() => toggleExpand(shipment.id)}
               >
-                {/* Top row: AWB and status */}
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-3">
-                    <span className="font-mono text-lg font-bold text-dhl-red">
-                      {shipment.awb_number}
-                    </span>
-                    <span className="text-sm px-2 py-1 bg-gray-100 rounded font-medium">
-                      {shipment.origin || '?'} → {shipment.destination || '?'}
-                    </span>
+                {/* Top row: AWB, name, and actions */}
+                <div className="flex items-start justify-between mb-3">
+                  <div className="flex-1">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <span className="font-mono text-lg font-bold text-dhl-red">
+                        {shipment.awb_number}
+                      </span>
+                      <span className="text-sm px-2 py-1 bg-gray-100 rounded font-medium">
+                        {shipment.origin || '?'} → {shipment.destination || '?'}
+                      </span>
+
+                      {/* Notes indicator */}
+                      <button
+                        onClick={(e) => openNotes(e, shipment.id)}
+                        className={`flex items-center gap-1 text-sm px-2 py-1 rounded transition-colors ${
+                          showNotesId === shipment.id
+                            ? 'bg-yellow-100 text-yellow-700'
+                            : shipment.notes_count > 0
+                            ? 'bg-yellow-50 text-yellow-600 hover:bg-yellow-100'
+                            : 'bg-gray-50 text-gray-400 hover:bg-gray-100'
+                        }`}
+                        title="Notes"
+                      >
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z" />
+                        </svg>
+                        {shipment.notes_count > 0 && <span>{shipment.notes_count}</span>}
+                      </button>
+                    </div>
+
+                    {/* Custom name */}
+                    {editingNameId === shipment.id ? (
+                      <div className="flex items-center gap-2 mt-2" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="text"
+                          value={editName}
+                          onChange={(e) => setEditName(e.target.value)}
+                          placeholder="Nom personnalise..."
+                          className="input input-sm flex-1 max-w-xs"
+                          autoFocus
+                        />
+                        <button
+                          onClick={(e) => saveName(e, shipment.id)}
+                          className="text-green-600 hover:text-green-700 p-1"
+                          disabled={updateNameMutation.isPending}
+                        >
+                          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                          </svg>
+                        </button>
+                        <button
+                          onClick={cancelEditName}
+                          className="text-gray-400 hover:text-gray-600 p-1"
+                        >
+                          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                          </svg>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 mt-1">
+                        {shipment.custom_name ? (
+                          <span className="text-sm font-medium text-gray-700">
+                            {shipment.custom_name}
+                          </span>
+                        ) : (
+                          <span className="text-sm text-gray-400 italic">Sans nom</span>
+                        )}
+                        <button
+                          onClick={(e) => startEditName(e, shipment)}
+                          className="text-gray-400 hover:text-gray-600 p-1"
+                          title="Modifier le nom"
+                        >
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                          </svg>
+                        </button>
+                      </div>
+                    )}
                   </div>
+
                   <div className="flex items-center gap-2">
                     {shipment.shipment_date && (
                       <span className="text-sm text-gray-500">
@@ -209,6 +347,66 @@ function ShipmentList() {
                     </svg>
                   </div>
                 </div>
+
+                {/* Notes panel (inline) */}
+                {showNotesId === shipment.id && (
+                  <div
+                    className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 mb-3"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <h4 className="font-medium text-sm mb-2 flex items-center gap-2">
+                      <svg className="w-4 h-4 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z" />
+                      </svg>
+                      Notes
+                    </h4>
+
+                    {/* Existing notes */}
+                    {shipmentDetail?.notes?.length > 0 ? (
+                      <div className="space-y-2 mb-3">
+                        {shipmentDetail.notes.map((note) => (
+                          <div key={note.id} className="bg-white p-2 rounded border flex justify-between items-start gap-2">
+                            <div className="flex-1">
+                              <p className="text-sm whitespace-pre-wrap">{note.content}</p>
+                              <p className="text-xs text-gray-400 mt-1">
+                                {new Date(note.created_at).toLocaleString('fr-FR')}
+                              </p>
+                            </div>
+                            <button
+                              onClick={() => deleteNoteMutation.mutate({ shipmentId: shipment.id, noteId: note.id })}
+                              className="text-red-400 hover:text-red-600 p-1"
+                              disabled={deleteNoteMutation.isPending}
+                            >
+                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                              </svg>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-sm text-gray-500 mb-3">Aucune note</p>
+                    )}
+
+                    {/* Add note form */}
+                    <form onSubmit={handleAddNote} className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newNote}
+                        onChange={(e) => setNewNote(e.target.value)}
+                        placeholder="Ajouter une note..."
+                        className="input input-sm flex-1"
+                      />
+                      <button
+                        type="submit"
+                        className="btn-primary text-sm px-3"
+                        disabled={!newNote.trim() || addNoteMutation.isPending}
+                      >
+                        {addNoteMutation.isPending ? '...' : 'Ajouter'}
+                      </button>
+                    </form>
+                  </div>
+                )}
 
                 {/* Shipper → Consignee */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">

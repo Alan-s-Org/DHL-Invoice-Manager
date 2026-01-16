@@ -1722,6 +1722,7 @@ async def list_shipments(
         query = query.filter(
             or_(
                 Shipment.awb_number.contains(search),
+                Shipment.custom_name.contains(search),
                 Shipment.shipper_name.contains(search),
                 Shipment.consignee_name.contains(search),
                 Shipment.origin.contains(search),
@@ -1759,13 +1760,18 @@ async def list_shipments(
         fret_costs = [c for c in costs if c.cost_type == "fret"]
         fddq_costs = [c for c in costs if c.cost_type == "fddq"]
 
+        # Get note count
+        notes_count = db.query(ShipmentNote).filter(ShipmentNote.shipment_id == ship.id).count()
+
         result.append({
             "id": ship.id,
             "awb_number": ship.awb_number,
+            "custom_name": ship.custom_name,
             "shipment_date": ship.shipment_date.isoformat() if ship.shipment_date else None,
             "origin": ship.origin,
             "destination": ship.destination,
             "shipper_name": ship.shipper_name,
+            "notes_count": notes_count,
             "shipper_address": ship.shipper_address,
             "shipper_city": ship.shipper_city,
             "shipper_country": ship.shipper_country,
@@ -1836,6 +1842,7 @@ async def get_shipment_detail(shipment_id: int, db: Session = Depends(get_db)):
     return {
         "id": ship.id,
         "awb_number": ship.awb_number,
+        "custom_name": ship.custom_name,
         "shipment_date": ship.shipment_date.isoformat() if ship.shipment_date else None,
         "origin": ship.origin,
         "destination": ship.destination,
@@ -1888,6 +1895,73 @@ async def get_shipment_detail(shipment_id: int, db: Session = Depends(get_db)):
             } for n in notes
         ]
     }
+
+
+class ShipmentUpdateRequest(BaseModel):
+    custom_name: Optional[str] = None
+
+
+@app.patch("/api/v2/shipments/{shipment_id}")
+async def update_shipment(shipment_id: int, data: ShipmentUpdateRequest, db: Session = Depends(get_db)):
+    """Update shipment custom name."""
+    ship = db.query(Shipment).filter(Shipment.id == shipment_id).first()
+    if not ship:
+        raise HTTPException(status_code=404, detail="Shipment not found")
+
+    if data.custom_name is not None:
+        ship.custom_name = data.custom_name if data.custom_name.strip() else None
+
+    db.commit()
+    db.refresh(ship)
+
+    return {
+        "id": ship.id,
+        "awb_number": ship.awb_number,
+        "custom_name": ship.custom_name
+    }
+
+
+class ShipmentNoteRequest(BaseModel):
+    content: str
+
+
+@app.post("/api/v2/shipments/{shipment_id}/notes")
+async def add_shipment_note(shipment_id: int, data: ShipmentNoteRequest, db: Session = Depends(get_db)):
+    """Add a note to a shipment."""
+    ship = db.query(Shipment).filter(Shipment.id == shipment_id).first()
+    if not ship:
+        raise HTTPException(status_code=404, detail="Shipment not found")
+
+    note = ShipmentNote(
+        shipment_id=shipment_id,
+        content=data.content.strip()
+    )
+    db.add(note)
+    db.commit()
+    db.refresh(note)
+
+    return {
+        "id": note.id,
+        "content": note.content,
+        "created_at": note.created_at.isoformat()
+    }
+
+
+@app.delete("/api/v2/shipments/{shipment_id}/notes/{note_id}")
+async def delete_shipment_note(shipment_id: int, note_id: int, db: Session = Depends(get_db)):
+    """Delete a note from a shipment."""
+    note = db.query(ShipmentNote).filter(
+        ShipmentNote.id == note_id,
+        ShipmentNote.shipment_id == shipment_id
+    ).first()
+
+    if not note:
+        raise HTTPException(status_code=404, detail="Note not found")
+
+    db.delete(note)
+    db.commit()
+
+    return {"status": "deleted", "id": note_id}
 
 
 @app.get("/api/v2/invoices/all")

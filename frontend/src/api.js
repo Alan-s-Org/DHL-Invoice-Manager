@@ -191,6 +191,23 @@ export const fetchShipmentsV2 = (params = {}) => {
 
 export const fetchShipmentDetail = (id) => fetchApi(`/v2/shipments/${id}`)
 
+export const updateShipment = (id, data) =>
+  fetchApi(`/v2/shipments/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  })
+
+export const addShipmentNote = (shipmentId, content) =>
+  fetchApi(`/v2/shipments/${shipmentId}/notes`, {
+    method: 'POST',
+    body: JSON.stringify({ content }),
+  })
+
+export const deleteShipmentNote = (shipmentId, noteId) =>
+  fetchApi(`/v2/shipments/${shipmentId}/notes/${noteId}`, {
+    method: 'DELETE',
+  })
+
 export const fetchAccountingSummaryV2 = (params = {}) => {
   const searchParams = new URLSearchParams()
   if (params.year) searchParams.set('year', params.year)
