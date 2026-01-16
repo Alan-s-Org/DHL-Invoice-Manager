@@ -3243,22 +3243,42 @@ def fix_invoice_amounts(db: Session = Depends(get_db)):
 def get_accounting_summary(
     year: Optional[int] = Query(None, description="Filter by year"),
     month: Optional[int] = Query(None, ge=1, le=12, description="Filter by month"),
+    season: Optional[int] = Query(None, description="Filter by season (start year, e.g., 2025 = Sept 2025 - Aug 2026)"),
     db: Session = Depends(get_db)
 ):
-    """Get accounting summary with totals by status."""
-    from sqlalchemy import extract, func
+    """Get accounting summary with totals by status.
+
+    Season filter: A season runs from September to August of the following year.
+    Example: season=2025 means September 2025 to August 2026.
+    """
+    from sqlalchemy import extract, func, and_, or_
+    from datetime import date
 
     # Base queries
     fret_query = db.query(FretInvoice)
     fddq_query = db.query(FddqInvoice)
 
-    # Apply date filters
-    if year:
-        fret_query = fret_query.filter(extract('year', FretInvoice.invoice_date) == year)
-        fddq_query = fddq_query.filter(extract('year', FddqInvoice.invoice_date) == year)
-    if month:
-        fret_query = fret_query.filter(extract('month', FretInvoice.invoice_date) == month)
-        fddq_query = fddq_query.filter(extract('month', FddqInvoice.invoice_date) == month)
+    # Apply date filters - Season takes precedence over year/month
+    if season:
+        # Season = Sept of season_year to Aug of season_year+1
+        season_start = date(season, 9, 1)  # September 1st
+        season_end = date(season + 1, 8, 31)  # August 31st of next year
+
+        fret_query = fret_query.filter(
+            FretInvoice.invoice_date >= season_start,
+            FretInvoice.invoice_date <= season_end
+        )
+        fddq_query = fddq_query.filter(
+            FddqInvoice.invoice_date >= season_start,
+            FddqInvoice.invoice_date <= season_end
+        )
+    else:
+        if year:
+            fret_query = fret_query.filter(extract('year', FretInvoice.invoice_date) == year)
+            fddq_query = fddq_query.filter(extract('year', FddqInvoice.invoice_date) == year)
+        if month:
+            fret_query = fret_query.filter(extract('month', FretInvoice.invoice_date) == month)
+            fddq_query = fddq_query.filter(extract('month', FddqInvoice.invoice_date) == month)
 
     # FRET totals
     fret_total = fret_query.count()
@@ -3300,7 +3320,9 @@ def get_accounting_summary(
     return {
         "period": {
             "year": year,
-            "month": month
+            "month": month,
+            "season": season,
+            "season_label": f"Sept {season} - Aout {season + 1}" if season else None
         },
         "fret": {
             "total_count": fret_total,
@@ -3331,56 +3353,127 @@ def get_accounting_summary(
 
 @app.get("/api/accounting/monthly")
 def get_monthly_breakdown(
-    year: int = Query(..., description="Year for breakdown"),
+    year: Optional[int] = Query(None, description="Year for breakdown"),
+    season: Optional[int] = Query(None, description="Season start year (e.g., 2025 = Sept 2025 - Aug 2026)"),
     db: Session = Depends(get_db)
 ):
-    """Get monthly breakdown of invoices for a year."""
+    """Get monthly breakdown of invoices for a year or season.
+
+    Season mode: Returns months from September to August, spanning two calendar years.
+    """
     from sqlalchemy import extract, func
 
+    # Default to current year if neither is provided
+    if not year and not season:
+        year = datetime.now().year
+
     months = []
-    for month in range(1, 13):
-        # FRET for this month
-        fret_invoices = db.query(FretInvoice).filter(
-            extract('year', FretInvoice.invoice_date) == year,
-            extract('month', FretInvoice.invoice_date) == month
-        ).all()
 
-        fret_total = sum(float(f.amount or 0) for f in fret_invoices)
-        fret_paid = sum(float(f.amount or 0) for f in fret_invoices if f.status == "paid")
+    if season:
+        # Season mode: Sept(Y) -> Aug(Y+1)
+        # Month order: 9, 10, 11, 12 (year=season), 1, 2, 3, 4, 5, 6, 7, 8 (year=season+1)
+        month_sequence = [
+            (season, 9), (season, 10), (season, 11), (season, 12),
+            (season + 1, 1), (season + 1, 2), (season + 1, 3), (season + 1, 4),
+            (season + 1, 5), (season + 1, 6), (season + 1, 7), (season + 1, 8)
+        ]
 
-        # FDDQ for this month
-        fddq_invoices = db.query(FddqInvoice).filter(
-            extract('year', FddqInvoice.invoice_date) == year,
-            extract('month', FddqInvoice.invoice_date) == month
-        ).all()
+        for yr, month in month_sequence:
+            # FRET for this month
+            fret_invoices = db.query(FretInvoice).filter(
+                extract('year', FretInvoice.invoice_date) == yr,
+                extract('month', FretInvoice.invoice_date) == month
+            ).all()
 
-        fddq_total = sum(float(f.amount or 0) for f in fddq_invoices)
-        fddq_paid = sum(float(f.amount or 0) for f in fddq_invoices if f.status == "paid")
+            fret_total = sum(float(f.amount or 0) for f in fret_invoices)
+            fret_paid = sum(float(f.amount or 0) for f in fret_invoices if f.status == "paid")
 
-        months.append({
-            "month": month,
-            "fret": {
-                "count": len(fret_invoices),
-                "total": fret_total,
-                "paid": fret_paid,
-                "unpaid": fret_total - fret_paid
-            },
-            "fddq": {
-                "count": len(fddq_invoices),
-                "total": fddq_total,
-                "paid": fddq_paid,
-                "unpaid": fddq_total - fddq_paid
-            },
-            "combined_total": fret_total + fddq_total,
-            "combined_paid": fret_paid + fddq_paid
-        })
+            # FDDQ for this month
+            fddq_invoices = db.query(FddqInvoice).filter(
+                extract('year', FddqInvoice.invoice_date) == yr,
+                extract('month', FddqInvoice.invoice_date) == month
+            ).all()
 
-    return {
-        "year": year,
-        "months": months,
-        "yearly_total": sum(m["combined_total"] for m in months),
-        "yearly_paid": sum(m["combined_paid"] for m in months)
-    }
+            fddq_total = sum(float(f.amount or 0) for f in fddq_invoices)
+            fddq_paid = sum(float(f.amount or 0) for f in fddq_invoices if f.status == "paid")
+
+            months.append({
+                "month": month,
+                "year": yr,
+                "fret": {
+                    "count": len(fret_invoices),
+                    "total": fret_total,
+                    "paid": fret_paid,
+                    "unpaid": fret_total - fret_paid
+                },
+                "fddq": {
+                    "count": len(fddq_invoices),
+                    "total": fddq_total,
+                    "paid": fddq_paid,
+                    "unpaid": fddq_total - fddq_paid
+                },
+                "combined_total": fret_total + fddq_total,
+                "combined_paid": fret_paid + fddq_paid,
+                "fret_total": fret_total,
+                "fddq_total": fddq_total
+            })
+
+        return {
+            "season": season,
+            "season_label": f"Sept {season} - Aout {season + 1}",
+            "months": months,
+            "yearly_total": sum(m["combined_total"] for m in months),
+            "yearly_paid": sum(m["combined_paid"] for m in months)
+        }
+
+    else:
+        # Calendar year mode
+        for month in range(1, 13):
+            # FRET for this month
+            fret_invoices = db.query(FretInvoice).filter(
+                extract('year', FretInvoice.invoice_date) == year,
+                extract('month', FretInvoice.invoice_date) == month
+            ).all()
+
+            fret_total = sum(float(f.amount or 0) for f in fret_invoices)
+            fret_paid = sum(float(f.amount or 0) for f in fret_invoices if f.status == "paid")
+
+            # FDDQ for this month
+            fddq_invoices = db.query(FddqInvoice).filter(
+                extract('year', FddqInvoice.invoice_date) == year,
+                extract('month', FddqInvoice.invoice_date) == month
+            ).all()
+
+            fddq_total = sum(float(f.amount or 0) for f in fddq_invoices)
+            fddq_paid = sum(float(f.amount or 0) for f in fddq_invoices if f.status == "paid")
+
+            months.append({
+                "month": month,
+                "year": year,
+                "fret": {
+                    "count": len(fret_invoices),
+                    "total": fret_total,
+                    "paid": fret_paid,
+                    "unpaid": fret_total - fret_paid
+                },
+                "fddq": {
+                    "count": len(fddq_invoices),
+                    "total": fddq_total,
+                    "paid": fddq_paid,
+                    "unpaid": fddq_total - fddq_paid
+                },
+                "combined_total": fret_total + fddq_total,
+                "combined_paid": fret_paid + fddq_paid,
+                "fret_total": fret_total,
+                "fddq_total": fddq_total
+            })
+
+        return {
+            "year": year,
+            "months": months,
+            "yearly_total": sum(m["combined_total"] for m in months),
+            "yearly_paid": sum(m["combined_paid"] for m in months)
+        }
 
 
 @app.get("/api/accounting/overdue")

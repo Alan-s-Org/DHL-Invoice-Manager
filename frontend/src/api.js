@@ -150,12 +150,18 @@ export const fetchAccountingSummary = (params = {}) => {
   const searchParams = new URLSearchParams()
   if (params.year) searchParams.set('year', params.year)
   if (params.month) searchParams.set('month', params.month)
+  if (params.season) searchParams.set('season', params.season)
   const query = searchParams.toString()
   return fetchApi(`/accounting/summary${query ? `?${query}` : ''}`)
 }
 
-export const fetchMonthlyBreakdown = (year) =>
-  fetchApi(`/accounting/monthly?year=${year}`)
+export const fetchMonthlyBreakdown = (params = {}) => {
+  const searchParams = new URLSearchParams()
+  if (params.year) searchParams.set('year', params.year)
+  if (params.season) searchParams.set('season', params.season)
+  const query = searchParams.toString()
+  return fetchApi(`/accounting/monthly${query ? `?${query}` : ''}`)
+}
 
 export const fetchOverdueInvoices = () => fetchApi('/accounting/overdue')
 

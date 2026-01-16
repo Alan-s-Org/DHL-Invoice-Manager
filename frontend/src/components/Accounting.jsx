@@ -9,30 +9,56 @@ const MONTHS = [
   'Juillet', 'Aout', 'Septembre', 'Octobre', 'Novembre', 'Decembre'
 ]
 
+// Season months order (Sept-Aug)
+const SEASON_MONTHS = [
+  'Septembre', 'Octobre', 'Novembre', 'Decembre',
+  'Janvier', 'Fevrier', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Aout'
+]
+
+// Get current season (Sept 2025 - Aug 2026 = season 2025)
+const getCurrentSeason = () => {
+  const now = new Date()
+  const year = now.getFullYear()
+  const month = now.getMonth() + 1
+  // If we're in Sept-Dec, season is current year. If Jan-Aug, season is previous year
+  return month >= 9 ? year : year - 1
+}
+
 function Accounting() {
   const currentYear = new Date().getFullYear()
   const currentMonth = new Date().getMonth() + 1
+  const [periodType, setPeriodType] = useState('season') // 'year' or 'season'
   const [selectedYear, setSelectedYear] = useState(currentYear)
+  const [selectedSeason, setSelectedSeason] = useState(getCurrentSeason())
   const [selectedMonth, setSelectedMonth] = useState(null)
   const [activeTab, setActiveTab] = useState('overview') // overview, monthly, overdue
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
 
   const { data: summary, isLoading: summaryLoading } = useQuery({
-    queryKey: ['accounting-summary', selectedYear, selectedMonth],
-    queryFn: () => fetchAccountingSummary({
-      year: selectedYear,
-      month: selectedMonth
-    }),
+    queryKey: ['accounting-summary', periodType, selectedYear, selectedSeason, selectedMonth],
+    queryFn: () => fetchAccountingSummary(
+      periodType === 'season'
+        ? { season: selectedSeason }
+        : { year: selectedYear, month: selectedMonth }
+    ),
   })
 
   const { data: ytdSummary } = useQuery({
-    queryKey: ['accounting-summary-ytd', currentYear],
-    queryFn: () => fetchAccountingSummary({ year: currentYear }),
+    queryKey: ['accounting-summary-ytd', periodType, currentYear, getCurrentSeason()],
+    queryFn: () => fetchAccountingSummary(
+      periodType === 'season'
+        ? { season: getCurrentSeason() }
+        : { year: currentYear }
+    ),
   })
 
   const { data: monthly, isLoading: monthlyLoading } = useQuery({
-    queryKey: ['monthly-breakdown', selectedYear],
-    queryFn: () => fetchMonthlyBreakdown(selectedYear),
+    queryKey: ['monthly-breakdown', periodType, selectedYear, selectedSeason],
+    queryFn: () => fetchMonthlyBreakdown(
+      periodType === 'season'
+        ? { season: selectedSeason }
+        : { year: selectedYear }
+    ),
   })
 
   const { data: overdue } = useQuery({
@@ -53,6 +79,7 @@ function Accounting() {
   }
 
   const years = Array.from({ length: 5 }, (_, i) => currentYear - i)
+  const seasons = Array.from({ length: 5 }, (_, i) => getCurrentSeason() - i)
 
   const openPdf = (url, title) => {
     setPdfModal({ isOpen: true, url, title })
@@ -86,26 +113,70 @@ function Accounting() {
         <h2 className="text-lg md:text-xl font-semibold">Comptabilite Transport</h2>
 
         {/* Period Selector */}
-        <div className="flex flex-wrap gap-2">
-          <select
-            value={selectedYear}
-            onChange={(e) => setSelectedYear(parseInt(e.target.value))}
-            className="px-3 py-2 border rounded-lg text-sm flex-1 sm:flex-none"
-          >
-            {years.map(y => (
-              <option key={y} value={y}>{y}</option>
-            ))}
-          </select>
-          <select
-            value={selectedMonth || ''}
-            onChange={(e) => setSelectedMonth(e.target.value ? parseInt(e.target.value) : null)}
-            className="px-3 py-2 border rounded-lg text-sm flex-1 sm:flex-none"
-          >
-            <option value="">Toute l'annee</option>
-            {MONTHS.map((m, i) => (
-              <option key={i} value={i + 1}>{m}</option>
-            ))}
-          </select>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Period Type Toggle */}
+          <div className="flex rounded-lg border overflow-hidden">
+            <button
+              onClick={() => setPeriodType('season')}
+              className={`px-3 py-2 text-sm ${
+                periodType === 'season'
+                  ? 'bg-dhl-red text-white'
+                  : 'bg-white text-gray-700 hover:bg-gray-50'
+              }`}
+            >
+              Saison
+            </button>
+            <button
+              onClick={() => setPeriodType('year')}
+              className={`px-3 py-2 text-sm ${
+                periodType === 'year'
+                  ? 'bg-dhl-red text-white'
+                  : 'bg-white text-gray-700 hover:bg-gray-50'
+              }`}
+            >
+              Annee
+            </button>
+          </div>
+
+          {/* Season Selector */}
+          {periodType === 'season' && (
+            <select
+              value={selectedSeason}
+              onChange={(e) => setSelectedSeason(parseInt(e.target.value))}
+              className="px-3 py-2 border rounded-lg text-sm flex-1 sm:flex-none"
+            >
+              {seasons.map(s => (
+                <option key={s} value={s}>
+                  Sept {s} - Aout {s + 1}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {/* Year Selector */}
+          {periodType === 'year' && (
+            <>
+              <select
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(parseInt(e.target.value))}
+                className="px-3 py-2 border rounded-lg text-sm flex-1 sm:flex-none"
+              >
+                {years.map(y => (
+                  <option key={y} value={y}>{y}</option>
+                ))}
+              </select>
+              <select
+                value={selectedMonth || ''}
+                onChange={(e) => setSelectedMonth(e.target.value ? parseInt(e.target.value) : null)}
+                className="px-3 py-2 border rounded-lg text-sm flex-1 sm:flex-none"
+              >
+                <option value="">Toute l'annee</option>
+                {MONTHS.map((m, i) => (
+                  <option key={i} value={i + 1}>{m}</option>
+                ))}
+              </select>
+            </>
+          )}
         </div>
       </div>
 
@@ -151,16 +222,25 @@ function Accounting() {
       {/* Overview Tab */}
       {activeTab === 'overview' && (
         <>
-          {/* YTD Quick Stats */}
-          {ytdSummary && selectedYear === currentYear && !selectedMonth && (
+          {/* YTD / Season Quick Stats */}
+          {ytdSummary && (
+            (periodType === 'year' && selectedYear === currentYear && !selectedMonth) ||
+            (periodType === 'season' && selectedSeason === getCurrentSeason())
+          ) && (
             <div className="card bg-gradient-to-r from-gray-50 to-gray-100">
               <div className="card-body">
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-sm font-medium text-gray-700">
-                    Annee en cours ({currentYear})
+                    {periodType === 'season'
+                      ? `Saison en cours (Sept ${getCurrentSeason()} - Aout ${getCurrentSeason() + 1})`
+                      : `Annee en cours (${currentYear})`
+                    }
                   </span>
                   <span className="text-xs text-gray-500">
-                    Mois {currentMonth}/12
+                    {periodType === 'season'
+                      ? `Mois ${currentMonth >= 9 ? currentMonth - 8 : currentMonth + 4}/12`
+                      : `Mois ${currentMonth}/12`
+                    }
                   </span>
                 </div>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -179,7 +259,10 @@ function Accounting() {
                   <div>
                     <p className="text-xs text-gray-500">Moy. mensuelle</p>
                     <p className="text-lg font-bold text-blue-600">
-                      {formatCurrency(ytdSummary.combined.total_amount / currentMonth)}
+                      {formatCurrency(ytdSummary.combined.total_amount / (periodType === 'season'
+                        ? (currentMonth >= 9 ? currentMonth - 8 : currentMonth + 4)
+                        : currentMonth
+                      ))}
                     </p>
                   </div>
                 </div>
@@ -370,7 +453,12 @@ function Accounting() {
           {/* Monthly Chart */}
           {monthly && (
             <div className="card">
-              <div className="card-header">Evolution mensuelle {selectedYear}</div>
+              <div className="card-header">
+                Evolution mensuelle {periodType === 'season'
+                  ? `Sept ${selectedSeason} - Aout ${selectedSeason + 1}`
+                  : selectedYear
+                }
+              </div>
               <div className="card-body overflow-x-auto">
                 <div className="min-w-[600px]">
                   <div className="flex items-end justify-between gap-1 h-48">
@@ -378,12 +466,15 @@ function Accounting() {
                       const maxAmount = Math.max(...monthly.months.map(x => x.combined_total)) || 1
                       const height = (m.combined_total / maxAmount) * 100
                       const paidHeight = (m.combined_paid / maxAmount) * 100
+                      const monthLabel = periodType === 'season'
+                        ? SEASON_MONTHS[i].slice(0, 3)
+                        : MONTHS[i].slice(0, 3)
 
                       return (
                         <div
                           key={i}
                           className="flex-1 flex flex-col items-center cursor-pointer hover:opacity-80"
-                          onClick={() => setSelectedMonth(i + 1)}
+                          onClick={() => periodType === 'year' && setSelectedMonth(i + 1)}
                         >
                           <div className="w-full relative" style={{ height: '160px' }}>
                             <div
@@ -395,8 +486,8 @@ function Accounting() {
                               style={{ height: `${paidHeight}%` }}
                             />
                           </div>
-                          <span className={`text-xs mt-1 ${selectedMonth === i + 1 ? 'text-dhl-red font-bold' : 'text-gray-500'}`}>
-                            {MONTHS[i].slice(0, 3)}
+                          <span className={`text-xs mt-1 ${periodType === 'year' && selectedMonth === i + 1 ? 'text-dhl-red font-bold' : 'text-gray-500'}`}>
+                            {monthLabel}
                           </span>
                         </div>
                       )
@@ -418,7 +509,12 @@ function Accounting() {
           {/* Monthly Table */}
           {monthly && (
             <div className="card">
-              <div className="card-header">Detail mensuel {selectedYear}</div>
+              <div className="card-header">
+                Detail mensuel {periodType === 'season'
+                  ? `Sept ${selectedSeason} - Aout ${selectedSeason + 1}`
+                  : selectedYear
+                }
+              </div>
               <div className="overflow-x-auto">
                 <table className="table">
                   <thead>
@@ -436,16 +532,22 @@ function Accounting() {
                     {monthly.months.map((m, i) => {
                       const unpaid = m.combined_total - m.combined_paid
                       const progress = getPaymentProgress(m.combined_paid, m.combined_total)
-                      const isCurrentMonth = selectedYear === currentYear && i + 1 === currentMonth
+                      // For season mode, check if this is the current month based on m.month and m.year
+                      const isCurrentMonth = periodType === 'season'
+                        ? (m.year === currentYear && m.month === currentMonth)
+                        : (selectedYear === currentYear && i + 1 === currentMonth)
+                      const monthLabel = periodType === 'season'
+                        ? `${SEASON_MONTHS[i]} ${m.year}`
+                        : MONTHS[i]
 
                       return (
                         <tr
                           key={i}
                           className={`cursor-pointer hover:bg-gray-50 ${isCurrentMonth ? 'bg-yellow-50' : ''}`}
-                          onClick={() => setSelectedMonth(i + 1)}
+                          onClick={() => periodType === 'year' && setSelectedMonth(i + 1)}
                         >
                           <td className="font-medium">
-                            {MONTHS[i]}
+                            {monthLabel}
                             {isCurrentMonth && <span className="ml-2 text-xs text-dhl-red">(actuel)</span>}
                           </td>
                           <td className="text-right text-blue-600">{formatCurrency(m.fret_total)}</td>
@@ -470,7 +572,7 @@ function Accounting() {
                   </tbody>
                   <tfoot className="bg-gray-50 font-medium">
                     <tr>
-                      <td>Total {selectedYear}</td>
+                      <td>Total {periodType === 'season' ? `Saison ${selectedSeason}` : selectedYear}</td>
                       <td className="text-right text-blue-600">
                         {formatCurrency(monthly.months.reduce((sum, m) => sum + m.fret_total, 0))}
                       </td>
