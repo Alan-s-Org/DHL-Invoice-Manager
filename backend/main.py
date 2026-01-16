@@ -18,11 +18,12 @@ import shutil
 from .database import get_db, init_db, engine
 from .models import (
     FretInvoice, FretDocument, AwbEntry,
-    FddqInvoice, InvoiceMatch, SyncLog, PaymentProof, Base
+    FddqInvoice, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base
 )
 from .matcher import InvoiceMatcher
 from .odoo_client import OdooClient
 from .pdf_parser import PdfParser
+from pydantic import BaseModel
 
 load_dotenv()
 
@@ -661,7 +662,8 @@ def search_awb(awb_number: str, db: Session = Depends(get_db)):
                 "id": f.id,
                 "invoice_number": f.invoice_number,
                 "amount": float(f.amount) if f.amount else None,
-                "invoice_date": f.invoice_date.isoformat() if f.invoice_date else None
+                "invoice_date": f.invoice_date.isoformat() if f.invoice_date else None,
+                "status": f.status
             }
             for f in fret_invoices
         ],
@@ -670,20 +672,48 @@ def search_awb(awb_number: str, db: Session = Depends(get_db)):
                 "id": f.id,
                 "invoice_number": f.invoice_number,
                 "amount": float(f.amount) if f.amount else None,
-                "invoice_date": f.invoice_date.isoformat() if f.invoice_date else None
+                "invoice_date": f.invoice_date.isoformat() if f.invoice_date else None,
+                "status": f.status,
+                "customs_value": float(f.customs_value) if f.customs_value else None
             }
             for f in fddq_invoices
         ],
         "shipment_details": [
             {
+                "id": e.id,
                 "date": e.shipment_date.isoformat() if e.shipment_date else None,
                 "origin": e.origin,
                 "destination": e.destination,
                 "pieces": e.pieces,
                 "weight": float(e.weight) if e.weight else None,
-                "total": float(e.total_amount) if e.total_amount else None,
-                "shipper": e.shipper_name,
-                "consignee": e.consignee_name
+                "chargeable_weight": float(e.chargeable_weight) if e.chargeable_weight else None,
+                "dimensions": e.dimensions,
+                "product_code": e.product_code,
+                "service_type": e.service_type,
+                "freight_charges": float(e.freight_charges) if e.freight_charges else None,
+                "discount": float(e.discount) if e.discount else None,
+                "total_amount": float(e.total_amount) if e.total_amount else None,
+                "currency": e.currency,
+                "shipper": {
+                    "name": e.shipper_name,
+                    "address": e.shipper_address,
+                    "city": e.shipper_city,
+                    "country": e.shipper_country,
+                    "account": e.shipper_account
+                },
+                "consignee": {
+                    "name": e.consignee_name,
+                    "address": e.consignee_address,
+                    "city": e.consignee_city,
+                    "country": e.consignee_country
+                },
+                "description": e.description,
+                "reference": e.reference,
+                "document": {
+                    "id": e.fret_document.id if e.fret_document else None,
+                    "name": e.fret_document.document_name if e.fret_document else None,
+                    "type": e.fret_document.document_type if e.fret_document else None
+                }
             }
             for e in awb_entries
         ]
@@ -1380,6 +1410,118 @@ def delete_payment_proof(proof_id: int, db: Session = Depends(get_db)):
             db.commit()
 
     return {"status": "deleted", "id": proof_id}
+
+
+# ============== Notes Endpoints ==============
+
+class NoteCreate(BaseModel):
+    content: str
+
+
+class NoteUpdate(BaseModel):
+    content: str
+
+
+@app.get("/api/notes/{invoice_type}/{invoice_id}")
+def get_invoice_notes(
+    invoice_type: str,
+    invoice_id: int,
+    db: Session = Depends(get_db)
+):
+    """Get all notes for an invoice."""
+    if invoice_type not in ("fret", "fddq"):
+        raise HTTPException(status_code=400, detail="Invalid invoice type")
+
+    notes = db.query(InvoiceNote).filter(
+        InvoiceNote.invoice_type == invoice_type,
+        InvoiceNote.invoice_id == invoice_id
+    ).order_by(InvoiceNote.created_at.desc()).all()
+
+    return {
+        "notes": [
+            {
+                "id": note.id,
+                "content": note.content,
+                "created_at": note.created_at.isoformat() if note.created_at else None,
+                "updated_at": note.updated_at.isoformat() if note.updated_at else None
+            }
+            for note in notes
+        ]
+    }
+
+
+@app.post("/api/notes/{invoice_type}/{invoice_id}")
+def create_invoice_note(
+    invoice_type: str,
+    invoice_id: int,
+    note_data: NoteCreate,
+    db: Session = Depends(get_db)
+):
+    """Create a new note for an invoice."""
+    if invoice_type not in ("fret", "fddq"):
+        raise HTTPException(status_code=400, detail="Invalid invoice type")
+
+    # Validate invoice exists
+    if invoice_type == "fret":
+        invoice = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
+    else:
+        invoice = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    note = InvoiceNote(
+        invoice_type=invoice_type,
+        invoice_id=invoice_id,
+        content=note_data.content
+    )
+    db.add(note)
+    db.commit()
+    db.refresh(note)
+
+    return {
+        "id": note.id,
+        "content": note.content,
+        "created_at": note.created_at.isoformat() if note.created_at else None
+    }
+
+
+@app.put("/api/notes/{note_id}")
+def update_invoice_note(
+    note_id: int,
+    note_data: NoteUpdate,
+    db: Session = Depends(get_db)
+):
+    """Update an existing note."""
+    note = db.query(InvoiceNote).filter(InvoiceNote.id == note_id).first()
+
+    if not note:
+        raise HTTPException(status_code=404, detail="Note not found")
+
+    note.content = note_data.content
+    db.commit()
+    db.refresh(note)
+
+    return {
+        "id": note.id,
+        "content": note.content,
+        "created_at": note.created_at.isoformat() if note.created_at else None,
+        "updated_at": note.updated_at.isoformat() if note.updated_at else None
+    }
+
+
+@app.delete("/api/notes/{note_id}")
+def delete_invoice_note(note_id: int, db: Session = Depends(get_db)):
+    """Delete a note."""
+    note = db.query(InvoiceNote).filter(InvoiceNote.id == note_id).first()
+
+    if not note:
+        raise HTTPException(status_code=404, detail="Note not found")
+
+    db.delete(note)
+    db.commit()
+
+    return {"status": "deleted", "id": note_id}
 
 
 # ============== Static Files (Frontend) ==============

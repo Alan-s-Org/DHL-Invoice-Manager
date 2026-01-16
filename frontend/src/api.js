@@ -114,5 +114,24 @@ export const getExportUrl = (type, params = {}) => {
   return `${API_BASE}/accounting/export?${searchParams.toString()}`
 }
 
+// Notes
+export const fetchInvoiceNotes = (invoiceType, invoiceId) =>
+  fetchApi(`/notes/${invoiceType}/${invoiceId}`)
+
+export const createInvoiceNote = (invoiceType, invoiceId, content) =>
+  fetchApi(`/notes/${invoiceType}/${invoiceId}`, {
+    method: 'POST',
+    body: JSON.stringify({ content }),
+  })
+
+export const updateInvoiceNote = (noteId, content) =>
+  fetchApi(`/notes/${noteId}`, {
+    method: 'PUT',
+    body: JSON.stringify({ content }),
+  })
+
+export const deleteInvoiceNote = (noteId) =>
+  fetchApi(`/notes/${noteId}`, { method: 'DELETE' })
+
 // Health
 export const healthCheck = () => fetchApi('/health')

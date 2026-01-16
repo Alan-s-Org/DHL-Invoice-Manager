@@ -146,6 +146,7 @@ class PdfParser:
             List of AWB entry dictionaries
         """
         awb_entries = []
+        awb_data_map = {}  # Map AWB -> entry for easy updating
 
         try:
             with pdfplumber.open(pdf_path) as pdf:
@@ -157,96 +158,283 @@ class PdfParser:
                 # Pattern for main AWB line
                 # Format: DATE ORIG AWB DEST PIECES WEIGHT TYPE CHARGES ...
                 # Example: 19/12 SBH 2566927860 ZYP 1 11.00 B 208.95
+                # Extended to capture more fields
                 awb_line_pattern = re.compile(
-                    r"(\d{2}/\d{2})\s+"  # Date (DD/MM)
-                    r"([A-Z]{3})\s+"      # Origin (3 letters)
-                    r"(\d{10})\s+"        # AWB number (10 digits)
-                    r"([A-Z]{3})\s+"      # Destination (3 letters)
-                    r"(\d+)\s+"           # Pieces
-                    r"([\d.]+)"           # Weight
+                    r"(\d{2}/\d{2})\s+"    # Date (DD/MM)
+                    r"([A-Z]{3})\s+"        # Origin (3 letters)
+                    r"(\d{10})\s+"          # AWB number (10 digits)
+                    r"([A-Z]{3})\s+"        # Destination (3 letters)
+                    r"(\d+)\s+"             # Pieces
+                    r"([\d.]+)\s+"          # Weight
+                    r"([A-Z])\s+"           # Product code (P, D, X, B, etc.)
+                    r"([\d.]+)"             # Charges
                 )
 
                 # Find all AWB entries
                 awb_matches = list(awb_line_pattern.finditer(full_text))
 
                 for match in awb_matches:
+                    awb_num = match.group(3)
                     entry = {
                         "date": match.group(1),
                         "origin": match.group(2),
-                        "awb_number": match.group(3),
+                        "awb_number": awb_num,
                         "destination": match.group(4),
                         "pieces": int(match.group(5)),
                         "weight": float(match.group(6)),
+                        "product_code": match.group(7),
+                        "freight_charges": float(match.group(8)),
+                        "chargeable_weight": None,
+                        "volume_weight": None,
+                        "dimensions": None,
+                        "fuel_surcharge": None,
+                        "other_charges": None,
+                        "discount": None,
                         "total_amount": None,
+                        "service_type": None,
                         "shipper_name": None,
                         "shipper_address": None,
+                        "shipper_city": None,
+                        "shipper_country": None,
+                        "shipper_account": None,
                         "consignee_name": None,
                         "consignee_address": None,
+                        "consignee_city": None,
+                        "consignee_country": None,
+                        "description": None,
+                        "reference": None,
                     }
                     awb_entries.append(entry)
+                    awb_data_map[awb_num] = entry
+
+                # If no matches with extended pattern, try simpler pattern
+                if not awb_entries:
+                    simple_pattern = re.compile(
+                        r"(\d{2}/\d{2})\s+"  # Date (DD/MM)
+                        r"([A-Z]{3})\s+"      # Origin (3 letters)
+                        r"(\d{10})\s+"        # AWB number (10 digits)
+                        r"([A-Z]{3})\s+"      # Destination (3 letters)
+                        r"(\d+)\s+"           # Pieces
+                        r"([\d.]+)"           # Weight
+                    )
+                    for match in simple_pattern.finditer(full_text):
+                        awb_num = match.group(3)
+                        entry = {
+                            "date": match.group(1),
+                            "origin": match.group(2),
+                            "awb_number": awb_num,
+                            "destination": match.group(4),
+                            "pieces": int(match.group(5)),
+                            "weight": float(match.group(6)),
+                            "product_code": None,
+                            "freight_charges": None,
+                            "chargeable_weight": None,
+                            "volume_weight": None,
+                            "dimensions": None,
+                            "fuel_surcharge": None,
+                            "other_charges": None,
+                            "discount": None,
+                            "total_amount": None,
+                            "service_type": None,
+                            "shipper_name": None,
+                            "shipper_address": None,
+                            "shipper_city": None,
+                            "shipper_country": None,
+                            "shipper_account": None,
+                            "consignee_name": None,
+                            "consignee_address": None,
+                            "consignee_city": None,
+                            "consignee_country": None,
+                            "description": None,
+                            "reference": None,
+                        }
+                        awb_entries.append(entry)
+                        awb_data_map[awb_num] = entry
 
                 # Extract Sub Total lines for amounts
                 # Format: Sub Total * AWBNUMBER PIECES WEIGHT CHARGES DISCOUNT TOTAL
                 subtotal_pattern = re.compile(
                     r"Sub\s+Total\s+\*\s+(\d{10})\s+"  # AWB
-                    r"\d+\s+"                          # Pieces
-                    r"[\d.]+\s+"                       # Weight
-                    r"[\d.]+\s+"                       # Charges
-                    r"-?[\d.]+\s+"                     # Discount
-                    r"([\d.]+)"                        # Total
+                    r"(\d+)\s+"                         # Pieces
+                    r"([\d.]+)\s+"                      # Weight (chargeable)
+                    r"([\d.]+)\s+"                      # Charges
+                    r"(-?[\d.]+)\s+"                    # Discount
+                    r"([\d.]+)"                         # Total
                 )
 
                 for match in subtotal_pattern.finditer(full_text):
                     awb = match.group(1)
-                    total = float(match.group(2))
-                    # Find and update the matching entry
-                    for entry in awb_entries:
-                        if entry["awb_number"] == awb:
-                            entry["total_amount"] = total
-                            break
+                    if awb in awb_data_map:
+                        awb_data_map[awb]["chargeable_weight"] = float(match.group(3))
+                        awb_data_map[awb]["discount"] = float(match.group(5))
+                        awb_data_map[awb]["total_amount"] = float(match.group(6))
 
-                # Try to extract shipper/consignee info
-                # Pattern: SHPR: Name / Company followed by address on next line
-                shipper_pattern = re.compile(
-                    r"SHPR[:\s]+([^\n]+?)\s*/\s*([^\n]+)",
-                    re.IGNORECASE
-                )
-                consignee_pattern = re.compile(
-                    r"CNEE[:\s]+([^\n]+)",
-                    re.IGNORECASE
-                )
-
-                # This is a simplified extraction - real documents may need more complex parsing
-                # Associate with nearest AWB
+                # Extract shipper/consignee info
+                # Multiple patterns to catch different formats
                 lines = full_text.split("\n")
-                current_awb_idx = -1
+                current_awb = None
+                in_shipper_block = False
+                in_consignee_block = False
+                shipper_lines = []
+                consignee_lines = []
 
                 for i, line in enumerate(lines):
-                    # Check if this line contains an AWB
-                    awb_in_line = re.search(r"\b(\d{10})\b", line)
-                    if awb_in_line:
-                        awb = awb_in_line.group(1)
-                        for idx, entry in enumerate(awb_entries):
-                            if entry["awb_number"] == awb:
-                                current_awb_idx = idx
-                                break
+                    line = line.strip()
 
-                    # Look for shipper info
-                    if current_awb_idx >= 0:
-                        shipper_match = shipper_pattern.search(line)
-                        if shipper_match:
-                            awb_entries[current_awb_idx]["shipper_name"] = \
-                                shipper_match.group(1).strip()
+                    # Check if this line contains an AWB number
+                    awb_match = re.search(r"\b(\d{10})\b", line)
+                    if awb_match:
+                        awb = awb_match.group(1)
+                        if awb in awb_data_map:
+                            # Save previous shipper/consignee data
+                            if current_awb and current_awb in awb_data_map:
+                                if shipper_lines:
+                                    PdfParser._parse_shipper_block(
+                                        awb_data_map[current_awb], shipper_lines
+                                    )
+                                if consignee_lines:
+                                    PdfParser._parse_consignee_block(
+                                        awb_data_map[current_awb], consignee_lines
+                                    )
+                            current_awb = awb
+                            shipper_lines = []
+                            consignee_lines = []
+                            in_shipper_block = False
+                            in_consignee_block = False
 
-                        consignee_match = consignee_pattern.search(line)
-                        if consignee_match:
-                            awb_entries[current_awb_idx]["consignee_name"] = \
-                                consignee_match.group(1).strip()
+                    # Detect shipper block
+                    if re.search(r"\bSHPR\b", line, re.IGNORECASE):
+                        in_shipper_block = True
+                        in_consignee_block = False
+                        # Extract from same line if present
+                        shpr_match = re.search(r"SHPR[:\s]+(.+)", line, re.IGNORECASE)
+                        if shpr_match:
+                            shipper_lines.append(shpr_match.group(1).strip())
+                        continue
+
+                    # Detect consignee block
+                    if re.search(r"\bCNEE\b", line, re.IGNORECASE):
+                        in_consignee_block = True
+                        in_shipper_block = False
+                        cnee_match = re.search(r"CNEE[:\s]+(.+)", line, re.IGNORECASE)
+                        if cnee_match:
+                            consignee_lines.append(cnee_match.group(1).strip())
+                        continue
+
+                    # Detect description
+                    desc_match = re.search(r"DESC[:\s]+(.+)", line, re.IGNORECASE)
+                    if desc_match and current_awb and current_awb in awb_data_map:
+                        awb_data_map[current_awb]["description"] = desc_match.group(1).strip()
+                        in_shipper_block = False
+                        in_consignee_block = False
+                        continue
+
+                    # Detect reference
+                    ref_match = re.search(r"REF[:\s]+(.+)", line, re.IGNORECASE)
+                    if ref_match and current_awb and current_awb in awb_data_map:
+                        awb_data_map[current_awb]["reference"] = ref_match.group(1).strip()
+                        continue
+
+                    # Detect dimensions
+                    dim_match = re.search(r"(\d+)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)", line)
+                    if dim_match and current_awb and current_awb in awb_data_map:
+                        awb_data_map[current_awb]["dimensions"] = f"{dim_match.group(1)}x{dim_match.group(2)}x{dim_match.group(3)}"
+
+                    # Collect lines for shipper/consignee
+                    if in_shipper_block and line and not line.startswith("Sub Total"):
+                        shipper_lines.append(line)
+                    elif in_consignee_block and line and not line.startswith("Sub Total"):
+                        consignee_lines.append(line)
+
+                # Process last AWB's shipper/consignee
+                if current_awb and current_awb in awb_data_map:
+                    if shipper_lines:
+                        PdfParser._parse_shipper_block(
+                            awb_data_map[current_awb], shipper_lines
+                        )
+                    if consignee_lines:
+                        PdfParser._parse_consignee_block(
+                            awb_data_map[current_awb], consignee_lines
+                        )
+
+                # Try to determine service type from product code
+                product_to_service = {
+                    'P': 'EXPRESS WORLDWIDE',
+                    'D': 'EXPRESS WORLDWIDE DOC',
+                    'X': 'EXPRESS ENVELOPE',
+                    'B': 'BREAKBULK EXPRESS',
+                    'K': 'EXPRESS 9:00',
+                    'E': 'EXPRESS 12:00',
+                    'Y': 'EXPRESS 12:00 DOC',
+                    'T': 'EXPRESS 10:30',
+                    'N': 'DOMESTIC EXPRESS',
+                    'G': 'ECONOMY SELECT',
+                    'W': 'ECONOMY SELECT DOC',
+                }
+                for entry in awb_entries:
+                    if entry.get("product_code") and entry["product_code"] in product_to_service:
+                        entry["service_type"] = product_to_service[entry["product_code"]]
 
         except Exception as e:
             print(f"Error parsing OB/IB PDF {pdf_path}: {e}")
+            import traceback
+            traceback.print_exc()
 
         return awb_entries
+
+    @staticmethod
+    def _parse_shipper_block(entry: dict, lines: list):
+        """Parse shipper information from collected lines."""
+        if not lines:
+            return
+
+        # First line usually contains name / company
+        first_line = lines[0]
+        name_parts = first_line.split('/')
+        if name_parts:
+            entry["shipper_name"] = name_parts[0].strip()
+
+        # Look for city/country in remaining lines
+        all_text = ' '.join(lines)
+
+        # Common patterns for address parsing
+        # Look for country codes or common country names
+        country_pattern = re.search(
+            r"\b(FRANCE|GUADELOUPE|MARTINIQUE|GUYANE|REUNION|USA|US|FR|GP|MQ|GF|RE|SXM|BL|MF)\b",
+            all_text, re.IGNORECASE
+        )
+        if country_pattern:
+            entry["shipper_country"] = country_pattern.group(1).upper()
+
+        # Build address from remaining lines
+        if len(lines) > 1:
+            entry["shipper_address"] = ' '.join(lines[1:]).strip()
+
+    @staticmethod
+    def _parse_consignee_block(entry: dict, lines: list):
+        """Parse consignee information from collected lines."""
+        if not lines:
+            return
+
+        # First line usually contains name
+        first_line = lines[0]
+        name_parts = first_line.split('/')
+        if name_parts:
+            entry["consignee_name"] = name_parts[0].strip()
+
+        # Look for city/country
+        all_text = ' '.join(lines)
+
+        country_pattern = re.search(
+            r"\b(FRANCE|GUADELOUPE|MARTINIQUE|GUYANE|REUNION|USA|US|FR|GP|MQ|GF|RE|SXM|BL|MF)\b",
+            all_text, re.IGNORECASE
+        )
+        if country_pattern:
+            entry["consignee_country"] = country_pattern.group(1).upper()
+
+        # Build address from remaining lines
+        if len(lines) > 1:
+            entry["consignee_address"] = ' '.join(lines[1:]).strip()
 
     @staticmethod
     def extract_awbs_from_text(text: str) -> list[str]:

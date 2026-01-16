@@ -127,39 +127,106 @@ function AwbSearch() {
           {data.shipment_details.length > 0 && (
             <div className="card">
               <div className="card-header">Details expedition</div>
-              <div className="card-body">
+              <div className="divide-y">
                 {data.shipment_details.map((detail, idx) => (
-                  <div key={idx} className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <div>
-                      <p className="text-sm text-gray-500">Date</p>
-                      <p className="font-medium">{formatDate(detail.date)}</p>
-                    </div>
-                    <div>
-                      <p className="text-sm text-gray-500">Trajet</p>
-                      <p className="font-medium font-mono">
-                        {detail.origin} → {detail.destination}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-sm text-gray-500">Poids</p>
-                      <p className="font-medium">
-                        {detail.weight ? `${detail.weight} kg` : '-'}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-sm text-gray-500">Total</p>
-                      <p className="font-medium">{formatCurrency(detail.total, 'USD')}</p>
-                    </div>
-                    {detail.shipper && (
-                      <div className="col-span-2">
-                        <p className="text-sm text-gray-500">Expediteur</p>
-                        <p>{detail.shipper}</p>
+                  <div key={idx} className="p-4">
+                    {/* Header with route */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono text-lg">
+                          <span className="font-bold">{detail.origin}</span>
+                          <span className="mx-2 text-gray-400">→</span>
+                          <span className="font-bold">{detail.destination}</span>
+                        </span>
+                        {detail.service_type && (
+                          <span className="badge bg-blue-100 text-blue-700 text-xs">
+                            {detail.service_type}
+                          </span>
+                        )}
+                        {detail.document?.type && (
+                          <span className={`badge text-xs ${detail.document.type === 'OB' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
+                            {detail.document.type}
+                          </span>
+                        )}
                       </div>
-                    )}
-                    {detail.consignee && (
-                      <div className="col-span-2">
-                        <p className="text-sm text-gray-500">Destinataire</p>
-                        <p>{detail.consignee}</p>
+                      <div className="text-sm text-gray-500">
+                        {formatDate(detail.date)}
+                      </div>
+                    </div>
+
+                    {/* Details grid */}
+                    <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3 text-sm mb-3">
+                      <div>
+                        <span className="text-gray-500 text-xs block">Pieces</span>
+                        <span className="font-medium">{detail.pieces || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-500 text-xs block">Poids</span>
+                        <span className="font-medium">{detail.weight ? `${detail.weight} kg` : '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-500 text-xs block">Poids taxable</span>
+                        <span className="font-medium">{detail.chargeable_weight ? `${detail.chargeable_weight} kg` : '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-500 text-xs block">Service</span>
+                        <span className="font-medium">{detail.product_code || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-500 text-xs block">Frais</span>
+                        <span className="font-medium">{detail.freight_charges ? formatCurrency(detail.freight_charges, detail.currency || 'USD') : '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-500 text-xs block">Total</span>
+                        <span className="font-bold text-green-700">{detail.total_amount ? formatCurrency(detail.total_amount, detail.currency || 'USD') : '-'}</span>
+                      </div>
+                    </div>
+
+                    {/* Shipper / Consignee */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="bg-gray-50 rounded-lg p-3">
+                        <span className="text-xs text-gray-500 font-medium block mb-1">EXPEDITEUR</span>
+                        {detail.shipper?.name ? (
+                          <>
+                            <p className="font-medium text-sm">{detail.shipper.name}</p>
+                            {detail.shipper.address && (
+                              <p className="text-xs text-gray-600 mt-0.5">{detail.shipper.address}</p>
+                            )}
+                            {detail.shipper.country && (
+                              <p className="text-xs text-gray-500 mt-0.5">{detail.shipper.city} {detail.shipper.country}</p>
+                            )}
+                          </>
+                        ) : (
+                          <p className="text-gray-400 text-sm">Non disponible</p>
+                        )}
+                      </div>
+                      <div className="bg-gray-50 rounded-lg p-3">
+                        <span className="text-xs text-gray-500 font-medium block mb-1">DESTINATAIRE</span>
+                        {detail.consignee?.name ? (
+                          <>
+                            <p className="font-medium text-sm">{detail.consignee.name}</p>
+                            {detail.consignee.address && (
+                              <p className="text-xs text-gray-600 mt-0.5">{detail.consignee.address}</p>
+                            )}
+                            {detail.consignee.country && (
+                              <p className="text-xs text-gray-500 mt-0.5">{detail.consignee.city} {detail.consignee.country}</p>
+                            )}
+                          </>
+                        ) : (
+                          <p className="text-gray-400 text-sm">Non disponible</p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Description / Reference */}
+                    {(detail.description || detail.reference) && (
+                      <div className="mt-2 text-xs">
+                        {detail.description && (
+                          <p className="text-gray-600"><span className="text-gray-500">Description:</span> {detail.description}</p>
+                        )}
+                        {detail.reference && (
+                          <p className="text-gray-600"><span className="text-gray-500">Reference:</span> {detail.reference}</p>
+                        )}
                       </div>
                     )}
                   </div>

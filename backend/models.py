@@ -70,12 +70,28 @@ class AwbEntry(Base):
     destination = Column(String(10))  # ZYP
     pieces = Column(Integer)
     weight = Column(Numeric(10, 2))
+    chargeable_weight = Column(Numeric(10, 2))  # Poids taxable
+    volume_weight = Column(Numeric(10, 2))  # Poids volumetrique
+    dimensions = Column(String(100))  # LxWxH
     total_amount = Column(Numeric(10, 2))
+    freight_charges = Column(Numeric(10, 2))  # Frais de transport
+    fuel_surcharge = Column(Numeric(10, 2))  # Surcharge carburant
+    other_charges = Column(Numeric(10, 2))  # Autres frais
+    discount = Column(Numeric(10, 2))  # Remise
     currency = Column(String(3), default="USD")
+    service_type = Column(String(20))  # Express, Economy, etc.
+    product_code = Column(String(10))  # P, D, X, etc.
     shipper_name = Column(String(200))
     shipper_address = Column(Text)
+    shipper_city = Column(String(100))
+    shipper_country = Column(String(50))
+    shipper_account = Column(String(50))
     consignee_name = Column(String(200))
     consignee_address = Column(Text)
+    consignee_city = Column(String(100))
+    consignee_country = Column(String(50))
+    description = Column(Text)  # Description marchandises
+    reference = Column(String(100))  # Reference client
     created_at = Column(DateTime, default=datetime.utcnow)
 
     # Relationships
@@ -175,3 +191,22 @@ class PaymentProof(Base):
 
     def __repr__(self):
         return f"<PaymentProof {self.id} - {self.filename}>"
+
+
+class InvoiceNote(Base):
+    """Notes attachées aux factures."""
+    __tablename__ = "invoice_notes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    invoice_type = Column(String(10), nullable=False)  # 'fret' ou 'fddq'
+    invoice_id = Column(Integer, nullable=False)
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        Index('ix_invoice_notes_invoice', 'invoice_type', 'invoice_id'),
+    )
+
+    def __repr__(self):
+        return f"<InvoiceNote {self.id} - {self.invoice_type}:{self.invoice_id}>"

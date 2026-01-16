@@ -114,6 +114,31 @@ class InvoiceMatcher:
             ).first()
 
             if existing:
+                # Update existing entry with new data
+                if data.get("shipper_name"):
+                    existing.shipper_name = data["shipper_name"]
+                if data.get("shipper_address"):
+                    existing.shipper_address = data["shipper_address"]
+                if data.get("shipper_city"):
+                    existing.shipper_city = data["shipper_city"]
+                if data.get("shipper_country"):
+                    existing.shipper_country = data["shipper_country"]
+                if data.get("consignee_name"):
+                    existing.consignee_name = data["consignee_name"]
+                if data.get("consignee_address"):
+                    existing.consignee_address = data["consignee_address"]
+                if data.get("consignee_city"):
+                    existing.consignee_city = data["consignee_city"]
+                if data.get("consignee_country"):
+                    existing.consignee_country = data["consignee_country"]
+                if data.get("description"):
+                    existing.description = data["description"]
+                if data.get("reference"):
+                    existing.reference = data["reference"]
+                if data.get("service_type"):
+                    existing.service_type = data["service_type"]
+                if data.get("product_code"):
+                    existing.product_code = data["product_code"]
                 continue
 
             # Parse date (DD/MM format, assume current year)
@@ -134,10 +159,28 @@ class InvoiceMatcher:
                 destination=data.get("destination"),
                 pieces=data.get("pieces"),
                 weight=data.get("weight"),
+                chargeable_weight=data.get("chargeable_weight"),
+                volume_weight=data.get("volume_weight"),
+                dimensions=data.get("dimensions"),
                 total_amount=data.get("total_amount"),
+                freight_charges=data.get("freight_charges"),
+                fuel_surcharge=data.get("fuel_surcharge"),
+                other_charges=data.get("other_charges"),
+                discount=data.get("discount"),
                 currency="USD",
+                service_type=data.get("service_type"),
+                product_code=data.get("product_code"),
                 shipper_name=data.get("shipper_name"),
+                shipper_address=data.get("shipper_address"),
+                shipper_city=data.get("shipper_city"),
+                shipper_country=data.get("shipper_country"),
+                shipper_account=data.get("shipper_account"),
                 consignee_name=data.get("consignee_name"),
+                consignee_address=data.get("consignee_address"),
+                consignee_city=data.get("consignee_city"),
+                consignee_country=data.get("consignee_country"),
+                description=data.get("description"),
+                reference=data.get("reference"),
             )
             self.db.add(entry)
             count += 1
@@ -241,15 +284,36 @@ class InvoiceMatcher:
         for doc in fret.documents:
             for entry in doc.awb_entries:
                 awb_entries.append({
+                    "id": entry.id,
                     "awb_number": entry.awb_number,
                     "date": entry.shipment_date.isoformat() if entry.shipment_date else None,
                     "origin": entry.origin,
                     "destination": entry.destination,
                     "pieces": entry.pieces,
                     "weight": float(entry.weight) if entry.weight else None,
+                    "chargeable_weight": float(entry.chargeable_weight) if entry.chargeable_weight else None,
+                    "dimensions": entry.dimensions,
+                    "product_code": entry.product_code,
+                    "service_type": entry.service_type,
+                    "freight_charges": float(entry.freight_charges) if entry.freight_charges else None,
+                    "discount": float(entry.discount) if entry.discount else None,
                     "total": float(entry.total_amount) if entry.total_amount else None,
-                    "shipper": entry.shipper_name,
-                    "consignee": entry.consignee_name
+                    "currency": entry.currency,
+                    "shipper": {
+                        "name": entry.shipper_name,
+                        "address": entry.shipper_address,
+                        "city": entry.shipper_city,
+                        "country": entry.shipper_country,
+                    },
+                    "consignee": {
+                        "name": entry.consignee_name,
+                        "address": entry.consignee_address,
+                        "city": entry.consignee_city,
+                        "country": entry.consignee_country,
+                    },
+                    "description": entry.description,
+                    "reference": entry.reference,
+                    "document_type": doc.document_type
                 })
 
         # Get matched FDDQ invoices
