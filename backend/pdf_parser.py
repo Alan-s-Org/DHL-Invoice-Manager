@@ -351,46 +351,61 @@ class PdfParser:
 
                 # ============ AWB ENTRIES ============
                 # Step 1: Find all Sub Total lines to get AWB numbers and their subtotals
-                # Format: "Sub Total * 2566927860 1 11.00 295.48 -147.69 147.79"
-                #         The LAST number is the subtotal for that AWB
-                subtotal_pattern = re.compile(
-                    r"Sub\s*Total\s*\*?\s*(\d{10})\s+"  # AWB number
-                    r"(\d+)\s+"                          # Pieces
-                    r"([\d.]+)\s+"                       # Weight
-                    r"([\d.]+)\s+"                       # Charges
-                    r"(-?[\d.]+)\s+"                     # Discount (can be negative)
-                    r"([\d.]+)",                         # SUBTOTAL (last number)
-                    re.MULTILINE
-                )
+                # Format varies:
+                #   With discount: "Sub Total * 2566927860 1 11.00 295.48 -147.69 147.79"
+                #   No discount:   "Sub Total * 6181927054 20 697.00 2718.05 2718.05"
+                # Strategy: Find AWB number, then take the LAST number on the line as subtotal
 
                 awb_data_map = {}  # AWB -> entry dict
 
-                for match in subtotal_pattern.finditer(full_text):
-                    awb = match.group(1)
-                    pieces = int(match.group(2))
-                    weight = float(match.group(3))
-                    charges = float(match.group(4))
-                    discount = float(match.group(5))
-                    subtotal = float(match.group(6))
+                # Find all Sub Total lines
+                for line in full_text.split('\n'):
+                    if 'Sub Total' in line or 'Sub  Total' in line:
+                        # Extract AWB number (10 digits after *)
+                        awb_match = re.search(r'\*?\s*(\d{10})', line)
+                        if not awb_match:
+                            continue
+                        awb = awb_match.group(1)
 
-                    logger.info(f"[OB] Found Sub Total for AWB {awb}: pieces={pieces}, weight={weight}, charges={charges}, discount={discount}, subtotal={subtotal} USD")
+                        # Extract all numbers from the line
+                        numbers = re.findall(r'(-?[\d,]+\.[\d]+|\d+\.[\d]+|\d+)', line)
+                        # Filter to get numeric values (exclude AWB which is 10 digits)
+                        numeric_values = []
+                        for n in numbers:
+                            n_clean = n.replace(',', '')
+                            if len(n_clean.replace('.', '').replace('-', '')) < 10:  # Not an AWB
+                                try:
+                                    numeric_values.append(float(n_clean))
+                                except ValueError:
+                                    pass
 
-                    awb_data_map[awb] = {
-                        "awb_number": awb,
-                        "pieces": pieces,
-                        "weight": weight,
-                        "charges_usd": charges,
-                        "discount_usd": discount,
-                        "subtotal_usd": subtotal,
-                        "origin": None,
-                        "destination": None,
-                        "product_code": None,
-                        "service_type": None,
-                        "shipper_name": None,
-                        "shipper_address": None,
-                        "consignee_name": None,
-                        "consignee_address": None,
-                    }
+                        # Last number is the subtotal
+                        if numeric_values:
+                            subtotal = numeric_values[-1]
+                            pieces = int(numeric_values[0]) if len(numeric_values) > 1 else None
+                            weight = numeric_values[1] if len(numeric_values) > 2 else None
+                            charges = numeric_values[2] if len(numeric_values) > 3 else None
+                            # Discount is optional - present if we have 5+ numbers
+                            discount = numeric_values[3] if len(numeric_values) > 4 else 0.0
+
+                            logger.info(f"[OB] Sub Total AWB {awb}: pieces={pieces}, weight={weight}, charges={charges}, discount={discount}, subtotal={subtotal} USD")
+
+                            awb_data_map[awb] = {
+                                "awb_number": awb,
+                                "pieces": pieces,
+                                "weight": weight,
+                                "charges_usd": charges,
+                                "discount_usd": discount,
+                                "subtotal_usd": subtotal,
+                                "origin": None,
+                                "destination": None,
+                                "product_code": None,
+                                "service_type": None,
+                                "shipper_name": None,
+                                "shipper_address": None,
+                                "consignee_name": None,
+                                "consignee_address": None,
+                            }
 
                 # Step 2: Find AWB data lines (DATE ORIG AWB DEST ...)
                 # Format: "19/12 SBH 2566927860 ZYP 1 11.00 B 208.95"
