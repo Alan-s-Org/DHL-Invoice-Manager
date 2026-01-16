@@ -26,6 +26,8 @@ export const fetchStats = () => fetchApi('/stats')
 
 // Sync
 export const startSync = () => fetchApi('/sync', { method: 'POST' })
+export const startFetchOnly = () => fetchApi('/sync/fetch-only', { method: 'POST' })
+export const startMatchParse = () => fetchApi('/sync/match-parse', { method: 'POST' })
 export const getSyncStatus = (syncId) => fetchApi(`/sync/status/${syncId}`)
 
 // SSE for real-time sync progress

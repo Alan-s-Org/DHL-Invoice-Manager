@@ -1,12 +1,13 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { startSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig } from '../api'
+import { startSync, startFetchOnly, startMatchParse, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync } from '../api'
 
 function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const [syncId, setSyncId] = useState(null)
   const [progress, setProgress] = useState(null)
   const [error, setError] = useState(null)
   const [showConfig, setShowConfig] = useState(false)
+  const [showMenu, setShowMenu] = useState(false)
   const eventSourceRef = useRef(null)
   const queryClient = useQueryClient()
 
@@ -16,9 +17,38 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     queryFn: getAutoSyncConfig,
   })
 
-  // Start sync mutation
-  const syncMutation = useMutation({
-    mutationFn: startSync,
+  // Check for running sync on mount (persistence)
+  const { data: currentSync } = useQuery({
+    queryKey: ['current-sync'],
+    queryFn: getCurrentSync,
+    refetchInterval: (data) => {
+      // Refetch every 2s if a sync is running
+      if (data?.status === 'running') return 2000
+      return false
+    },
+  })
+
+  // Restore running sync on page load
+  useEffect(() => {
+    if (currentSync?.status === 'running' && currentSync?.task && !syncId) {
+      const task = currentSync.task
+      setSyncId(task.id)
+      setProgress({
+        sync_id: task.id,
+        phase: task.phase,
+        message: task.message,
+        progress_percent: task.progress_percent,
+        fret: task.fret,
+        fddq: task.fddq,
+        documents: task.documents,
+      })
+      subscribeToProgress(task.id)
+    }
+  }, [currentSync, syncId])
+
+  // Generic sync mutation
+  const createSyncMutation = (syncFn) => useMutation({
+    mutationFn: syncFn,
     onSuccess: (data) => {
       if (data.status === 'already_running') {
         setSyncId(data.sync_id)
@@ -28,6 +58,7 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
         subscribeToProgress(data.sync_id)
       }
       setError(null)
+      setShowMenu(false)
     },
     onError: (err) => {
       console.error('Sync error:', err)
@@ -35,9 +66,12 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     },
   })
 
+  const fullSyncMutation = createSyncMutation(startSync)
+  const fetchOnlyMutation = createSyncMutation(startFetchOnly)
+  const matchParseMutation = createSyncMutation(startMatchParse)
+
   // Subscribe to sync progress via SSE
   const subscribeToProgress = useCallback((id) => {
-    // Close existing connection
     if (eventSourceRef.current) {
       eventSourceRef.current.close()
     }
@@ -47,7 +81,6 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
       (data) => {
         setProgress(data)
 
-        // Check if completed or error
         if (data.phase === 'completed') {
           queryClient.invalidateQueries()
           if (onSyncComplete) onSyncComplete()
@@ -96,12 +129,8 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     }
   }
 
-  const handleClick = () => {
-    setError(null)
-    syncMutation.mutate()
-  }
-
-  const isLoading = syncMutation.isPending || (syncId && progress?.phase !== 'completed' && progress?.phase !== 'error')
+  const isLoading = fullSyncMutation.isPending || fetchOnlyMutation.isPending || matchParseMutation.isPending ||
+    (syncId && progress?.phase !== 'completed' && progress?.phase !== 'error')
   const progressPercent = progress?.progress_percent || 0
 
   // Phase labels in French
@@ -120,70 +149,86 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        <button
-          onClick={handleClick}
-          disabled={isLoading}
-          className={`px-4 py-2 rounded-lg font-medium text-sm transition-colors relative overflow-hidden ${
-            isLoading
-              ? 'bg-gray-200 text-gray-600 cursor-not-allowed'
-              : 'bg-dhl-red text-white hover:bg-red-700'
-          }`}
-          style={{ minWidth: '160px' }}
-        >
-          {/* Progress bar background */}
-          {isLoading && (
-            <div
-              className="absolute inset-0 bg-dhl-red opacity-30 transition-all duration-300"
-              style={{ width: `${progressPercent}%` }}
-            />
-          )}
+        {/* Main sync button */}
+        <div className="relative">
+          <div className="flex">
+            <button
+              onClick={() => fullSyncMutation.mutate()}
+              disabled={isLoading}
+              className={`px-4 py-2 rounded-l-lg font-medium text-sm transition-colors relative overflow-hidden ${
+                isLoading
+                  ? 'bg-gray-200 text-gray-600 cursor-not-allowed'
+                  : 'bg-dhl-red text-white hover:bg-red-700'
+              }`}
+              style={{ minWidth: '140px' }}
+            >
+              {isLoading && (
+                <div
+                  className="absolute inset-0 bg-dhl-red opacity-30 transition-all duration-300"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              )}
 
-          <span className="relative flex items-center justify-center gap-2">
-            {isLoading ? (
-              <>
-                <svg
-                  className="animate-spin h-4 w-4"
-                  xmlns="http://www.w3.org/2000/svg"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                >
-                  <circle
-                    className="opacity-25"
-                    cx="12"
-                    cy="12"
-                    r="10"
-                    stroke="currentColor"
-                    strokeWidth="4"
-                  />
-                  <path
-                    className="opacity-75"
-                    fill="currentColor"
-                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                  />
+              <span className="relative flex items-center justify-center gap-2">
+                {isLoading ? (
+                  <>
+                    <svg className="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                    </svg>
+                    <span>{progressPercent}%</span>
+                  </>
+                ) : (
+                  <>
+                    <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                    </svg>
+                    Sync complet
+                  </>
+                )}
+              </span>
+            </button>
+
+            {/* Dropdown toggle */}
+            <button
+              onClick={() => setShowMenu(!showMenu)}
+              disabled={isLoading}
+              className={`px-2 py-2 rounded-r-lg border-l font-medium text-sm transition-colors ${
+                isLoading
+                  ? 'bg-gray-200 text-gray-600 cursor-not-allowed border-gray-300'
+                  : 'bg-dhl-red text-white hover:bg-red-700 border-red-600'
+              }`}
+            >
+              <svg className={`w-4 h-4 transition-transform ${showMenu ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </button>
+          </div>
+
+          {/* Dropdown menu */}
+          {showMenu && !isLoading && (
+            <div className="absolute right-0 mt-1 w-48 bg-white border rounded-lg shadow-lg z-10">
+              <button
+                onClick={() => fetchOnlyMutation.mutate()}
+                className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2"
+              >
+                <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M9 19l3 3m0 0l3-3m-3 3V10" />
                 </svg>
-                <span>{progressPercent}%</span>
-              </>
-            ) : (
-              <>
-                <svg
-                  className="h-4 w-4"
-                  xmlns="http://www.w3.org/2000/svg"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-                  />
+                Recup. factures
+              </button>
+              <button
+                onClick={() => matchParseMutation.mutate()}
+                className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2 border-t"
+              >
+                <svg className="w-4 h-4 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
                 </svg>
-                Synchroniser
-              </>
-            )}
-          </span>
-        </button>
+                Match & Parse
+              </button>
+            </div>
+          )}
+        </div>
 
         {/* Auto-sync indicator */}
         <button
@@ -211,7 +256,6 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
             <span className="text-gray-500 text-xs">{progressPercent}%</span>
           </div>
 
-          {/* Progress bar */}
           <div className="w-full bg-gray-200 rounded-full h-2 mb-2">
             <div
               className="bg-dhl-red h-2 rounded-full transition-all duration-300"
@@ -221,7 +265,6 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
 
           <p className="text-xs text-gray-600 truncate">{progress.message}</p>
 
-          {/* Stats */}
           <div className="flex gap-4 mt-2 text-xs text-gray-500">
             {progress.fret?.total > 0 && (
               <span>FRET: {progress.fret.processed}/{progress.fret.total}</span>

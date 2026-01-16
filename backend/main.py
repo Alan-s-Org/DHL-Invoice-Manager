@@ -125,6 +125,68 @@ async def sync_invoices(
     }
 
 
+@app.post("/api/sync/fetch-only")
+async def sync_fetch_only(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
+    """
+    Fetch invoices from Odoo without parsing/matching.
+    Just downloads invoices and PDFs.
+    """
+    if sync_manager.is_syncing():
+        current = sync_manager.get_current_sync()
+        return {
+            "status": "already_running",
+            "sync_id": current.sync_id if current else None,
+            "message": "Sync already in progress"
+        }
+
+    sync_log = SyncLog(status="in_progress")
+    db.add(sync_log)
+    db.commit()
+    db.refresh(sync_log)
+
+    asyncio.create_task(run_fetch_only_task(sync_log.id))
+
+    return {
+        "status": "started",
+        "sync_id": sync_log.id,
+        "message": "Fetch started"
+    }
+
+
+@app.post("/api/sync/match-parse")
+async def sync_match_parse(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
+    """
+    Run matching and parsing on existing data.
+    Does not fetch new invoices from Odoo.
+    """
+    if sync_manager.is_syncing():
+        current = sync_manager.get_current_sync()
+        return {
+            "status": "already_running",
+            "sync_id": current.sync_id if current else None,
+            "message": "Sync already in progress"
+        }
+
+    sync_log = SyncLog(status="in_progress")
+    db.add(sync_log)
+    db.commit()
+    db.refresh(sync_log)
+
+    asyncio.create_task(run_match_parse_task(sync_log.id))
+
+    return {
+        "status": "started",
+        "sync_id": sync_log.id,
+        "message": "Match/Parse started"
+    }
+
+
 @app.get("/api/sync/stream/{sync_id}")
 async def sync_stream(sync_id: int, request: Request):
     """SSE endpoint for real-time sync progress updates."""
@@ -684,6 +746,267 @@ async def run_sync_task_with_progress(sync_log_id: int):
 
         print(f"Sync complete: {fret_count} new FRET, {fret_updated} updated FRET, "
               f"{fddq_count} new FDDQ, {fddq_updated} updated FDDQ")
+
+    except Exception as e:
+        sync_log.status = "error"
+        sync_log.error_message = str(e)
+        sync_log.completed_at = datetime.utcnow()
+        db.commit()
+
+        progress.error = str(e)
+        progress.completed_at = datetime.utcnow().isoformat()
+        await update_progress(SyncPhase.ERROR, f"Erreur: {str(e)}", progress.progress_percent)
+        raise
+
+    finally:
+        sync_manager._current_sync = None
+        db.close()
+
+
+async def run_fetch_only_task(sync_log_id: int):
+    """Background task to fetch invoices from Odoo without parsing/matching."""
+    db = SessionLocal()
+    sync_log = db.query(SyncLog).filter(SyncLog.id == sync_log_id).first()
+
+    progress = SyncProgress(
+        sync_id=sync_log_id,
+        started_at=datetime.utcnow().isoformat()
+    )
+    sync_manager._current_sync = progress
+    sync_manager._last_sync_time = datetime.utcnow()
+
+    async def update_progress(phase: SyncPhase, message: str, percent: int):
+        progress.phase = phase
+        progress.message = message
+        progress.progress_percent = percent
+        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+    try:
+        await update_progress(SyncPhase.CONNECTING, "Connexion a Odoo...", 5)
+
+        async with OdooClient() as client:
+            # Fetch FRET
+            await update_progress(SyncPhase.FETCHING_FRET, "Recuperation des factures FRET...", 10)
+            fret_invoices = await client.get_invoices_list("fret")
+            progress.fret_total = len(fret_invoices)
+
+            fret_count = 0
+            for idx, inv_data in enumerate(fret_invoices):
+                progress.fret_processed = idx + 1
+                progress.progress_percent = 10 + int((idx / max(len(fret_invoices), 1)) * 35)
+                progress.message = f"FRET {idx + 1}/{len(fret_invoices)}: {inv_data['invoice_number']}"
+                progress.phase = SyncPhase.PROCESSING_FRET
+                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                existing = db.query(FretInvoice).filter(
+                    FretInvoice.invoice_number == inv_data["invoice_number"]
+                ).first()
+
+                if existing:
+                    existing.odoo_status = inv_data.get("status")
+                    existing.status = compute_invoice_status(db, "fret", existing.id, inv_data.get("status"))
+                    if inv_data.get("amount"):
+                        existing.amount = inv_data.get("amount")
+                    db.commit()
+                else:
+                    fret = FretInvoice(
+                        invoice_number=inv_data["invoice_number"],
+                        odoo_id=inv_data.get("odoo_id"),
+                        invoice_date=inv_data.get("invoice_date"),
+                        due_date=inv_data.get("due_date"),
+                        amount=inv_data.get("amount"),
+                        odoo_status=inv_data.get("status"),
+                        status=inv_data.get("status") or "unpaid",
+                    )
+                    db.add(fret)
+                    db.commit()
+                    db.refresh(fret)
+                    fret_count += 1
+                    progress.fret_new = fret_count
+
+                    if inv_data.get("odoo_id"):
+                        details = await client.get_invoice_details(inv_data["odoo_id"])
+                        if details.get("sequence_number"):
+                            fret.sequence_number = details["sequence_number"]
+                        if details.get("amount_total"):
+                            fret.amount = details["amount_total"]
+
+                        try:
+                            pdf_path = await client.download_invoice_pdf(inv_data["odoo_id"], inv_data["invoice_number"])
+                            fret.pdf_path = pdf_path
+                        except Exception as e:
+                            print(f"Error downloading PDF: {e}")
+
+                        for doc_data in details.get("documents", []):
+                            doc = FretDocument(
+                                fret_invoice_id=fret.id,
+                                document_name=doc_data["name"],
+                                document_type=doc_data["type"],
+                            )
+                            db.add(doc)
+                            db.commit()
+                            db.refresh(doc)
+
+                            try:
+                                doc_path = await client.download_pdf(doc_data["url"], doc_data["name"], f"fret/{fret.invoice_number}")
+                                doc.pdf_path = doc_path
+                            except Exception as e:
+                                print(f"Error downloading document: {e}")
+
+                        db.commit()
+
+            # Fetch FDDQ
+            await update_progress(SyncPhase.FETCHING_FDDQ, "Recuperation des factures FDDQ...", 50)
+            fddq_invoices = await client.get_invoices_list("fddq")
+            progress.fddq_total = len(fddq_invoices)
+
+            fddq_count = 0
+            for idx, inv_data in enumerate(fddq_invoices):
+                progress.fddq_processed = idx + 1
+                progress.progress_percent = 50 + int((idx / max(len(fddq_invoices), 1)) * 45)
+                progress.message = f"FDDQ {idx + 1}/{len(fddq_invoices)}: {inv_data['invoice_number']}"
+                progress.phase = SyncPhase.PROCESSING_FDDQ
+                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                existing = db.query(FddqInvoice).filter(
+                    FddqInvoice.invoice_number == inv_data["invoice_number"]
+                ).first()
+
+                if existing:
+                    existing.odoo_status = inv_data.get("status")
+                    existing.status = compute_invoice_status(db, "fddq", existing.id, inv_data.get("status"))
+                    if inv_data.get("amount"):
+                        existing.amount = inv_data.get("amount")
+                    db.commit()
+                else:
+                    fddq = FddqInvoice(
+                        invoice_number=inv_data["invoice_number"],
+                        odoo_id=inv_data.get("odoo_id"),
+                        invoice_date=inv_data.get("invoice_date"),
+                        due_date=inv_data.get("due_date"),
+                        amount=inv_data.get("amount"),
+                        odoo_status=inv_data.get("status"),
+                        status=inv_data.get("status") or "unpaid",
+                    )
+                    db.add(fddq)
+                    db.commit()
+                    db.refresh(fddq)
+                    fddq_count += 1
+                    progress.fddq_new = fddq_count
+
+                    if inv_data.get("odoo_id"):
+                        details = await client.get_invoice_details(inv_data["odoo_id"])
+                        if details.get("awb_number"):
+                            fddq.awb_number = details["awb_number"]
+                        if details.get("ddq_reference"):
+                            fddq.ddq_reference = details["ddq_reference"]
+                        if details.get("amount_total"):
+                            fddq.amount = details["amount_total"]
+                        if details.get("payment_link"):
+                            fddq.payment_link = details["payment_link"]
+
+                        try:
+                            pdf_path = await client.download_invoice_pdf(inv_data["odoo_id"], inv_data["invoice_number"])
+                            fddq.pdf_path = pdf_path
+                        except Exception as e:
+                            print(f"Error downloading FDDQ PDF: {e}")
+
+                        db.commit()
+
+        sync_log.status = "success"
+        sync_log.completed_at = datetime.utcnow()
+        sync_log.fret_synced = fret_count
+        sync_log.fddq_synced = fddq_count
+        db.commit()
+
+        progress.completed_at = datetime.utcnow().isoformat()
+        await update_progress(SyncPhase.COMPLETED, f"Fetch termine: {fret_count} FRET, {fddq_count} FDDQ", 100)
+
+    except Exception as e:
+        sync_log.status = "error"
+        sync_log.error_message = str(e)
+        sync_log.completed_at = datetime.utcnow()
+        db.commit()
+
+        progress.error = str(e)
+        progress.completed_at = datetime.utcnow().isoformat()
+        await update_progress(SyncPhase.ERROR, f"Erreur: {str(e)}", progress.progress_percent)
+        raise
+
+    finally:
+        sync_manager._current_sync = None
+        db.close()
+
+
+async def run_match_parse_task(sync_log_id: int):
+    """Background task to parse documents and run matching (no Odoo fetch)."""
+    db = SessionLocal()
+    sync_log = db.query(SyncLog).filter(SyncLog.id == sync_log_id).first()
+
+    progress = SyncProgress(
+        sync_id=sync_log_id,
+        started_at=datetime.utcnow().isoformat()
+    )
+    sync_manager._current_sync = progress
+    sync_manager._last_sync_time = datetime.utcnow()
+
+    async def update_progress(phase: SyncPhase, message: str, percent: int):
+        progress.phase = phase
+        progress.message = message
+        progress.progress_percent = percent
+        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+    try:
+        # Phase 1: Parsing documents
+        await update_progress(SyncPhase.PARSING_DOCUMENTS, "Analyse des documents OB/IB...", 10)
+        unparsed_docs = db.query(FretDocument).filter(
+            FretDocument.parsed == False,
+            FretDocument.pdf_path.isnot(None)
+        ).all()
+
+        progress.documents_total = len(unparsed_docs)
+        matcher = InvoiceMatcher(db)
+
+        for idx, doc in enumerate(unparsed_docs):
+            progress.documents_parsed = idx + 1
+            progress.message = f"Analyse document {idx + 1}/{len(unparsed_docs)}: {doc.document_name}"
+            progress.progress_percent = 10 + int((idx / max(len(unparsed_docs), 1)) * 40)
+            await sync_manager.broadcast(sync_log_id, progress.to_dict())
+            matcher.parse_and_store_document(doc)
+
+        # Phase 2: Update FDDQ AWB numbers
+        await update_progress(SyncPhase.PARSING_DOCUMENTS, "Extraction AWB des FDDQ...", 55)
+        fddqs_without_awb = db.query(FddqInvoice).filter(
+            FddqInvoice.awb_number.is_(None),
+            FddqInvoice.pdf_path.isnot(None)
+        ).all()
+
+        for idx, fddq in enumerate(fddqs_without_awb):
+            progress.message = f"FDDQ {idx + 1}/{len(fddqs_without_awb)}"
+            progress.progress_percent = 55 + int((idx / max(len(fddqs_without_awb), 1)) * 15)
+            await sync_manager.broadcast(sync_log_id, progress.to_dict())
+            matcher.update_fddq_awb(fddq)
+
+        # Phase 3: Matching
+        await update_progress(SyncPhase.MATCHING, "Matching FRET/FDDQ via AWB...", 75)
+        match_stats = matcher.run_matching()
+        progress.matches_new = match_stats["new_matches_created"]
+
+        # Phase 4: Create/Update Shipments
+        await update_progress(SyncPhase.MATCHING, "Creation des expeditions...", 90)
+        shipments_created = await create_shipments_from_data(db)
+
+        sync_log.status = "success"
+        sync_log.completed_at = datetime.utcnow()
+        sync_log.new_matches = match_stats["new_matches_created"]
+        db.commit()
+
+        progress.completed_at = datetime.utcnow().isoformat()
+        await update_progress(
+            SyncPhase.COMPLETED,
+            f"Match/Parse termine: {len(unparsed_docs)} docs, {match_stats['new_matches_created']} matches, {shipments_created} expeditions",
+            100
+        )
 
     except Exception as e:
         sync_log.status = "error"
