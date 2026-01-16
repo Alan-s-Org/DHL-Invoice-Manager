@@ -1,0 +1,416 @@
+import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Link, useSearchParams } from 'react-router-dom'
+import { getFretPdfUrl, getFddqPdfUrl } from '../api'
+import PdfViewerModal from './PdfViewerModal'
+
+const API_BASE = '/api'
+
+// Fetch all invoices combined
+async function fetchAllInvoices(params = {}) {
+  const searchParams = new URLSearchParams()
+  if (params.type) searchParams.set('type', params.type)
+  if (params.status) searchParams.set('status', params.status)
+  if (params.search) searchParams.set('search', params.search)
+  if (params.from_date) searchParams.set('from_date', params.from_date)
+  if (params.to_date) searchParams.set('to_date', params.to_date)
+  if (params.skip) searchParams.set('skip', params.skip)
+  if (params.limit) searchParams.set('limit', params.limit)
+  const query = searchParams.toString()
+
+  const response = await fetch(`${API_BASE}/v2/invoices/all${query ? `?${query}` : ''}`)
+  if (!response.ok) throw new Error('Failed to fetch invoices')
+  return response.json()
+}
+
+function AllInvoices() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [search, setSearch] = useState(searchParams.get('search') || '')
+  const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
+  const [showFilters, setShowFilters] = useState(false)
+
+  const type = searchParams.get('type') || ''
+  const status = searchParams.get('status') || ''
+  const fromDate = searchParams.get('from_date') || ''
+  const toDate = searchParams.get('to_date') || ''
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['all-invoices', type, status, searchParams.get('search'), fromDate, toDate],
+    queryFn: () =>
+      fetchAllInvoices({
+        type: type || undefined,
+        status: status || undefined,
+        search: searchParams.get('search') || undefined,
+        from_date: fromDate || undefined,
+        to_date: toDate || undefined,
+        limit: 100,
+      }),
+  })
+
+  const formatCurrency = (amount, currency = 'EUR') => {
+    if (amount === null || amount === undefined) return '-'
+    return new Intl.NumberFormat('fr-FR', {
+      style: 'currency',
+      currency,
+    }).format(amount)
+  }
+
+  const formatDate = (dateStr) => {
+    if (!dateStr) return '-'
+    return new Date(dateStr).toLocaleDateString('fr-FR')
+  }
+
+  const handleFilterChange = (key, value) => {
+    const newParams = new URLSearchParams(searchParams)
+    if (value) {
+      newParams.set(key, value)
+    } else {
+      newParams.delete(key)
+    }
+    setSearchParams(newParams)
+  }
+
+  const handleSearch = (e) => {
+    e.preventDefault()
+    handleFilterChange('search', search)
+  }
+
+  const openPdf = (url, title) => {
+    setPdfModal({ isOpen: true, url, title })
+  }
+
+  const activeFiltersCount = [type, status, fromDate, toDate].filter(Boolean).length
+
+  // Calculate totals
+  const totals = data?.invoices?.reduce(
+    (acc, inv) => {
+      acc.total += parseFloat(inv.amount_eur || inv.amount || 0)
+      if (inv.status === 'paid') {
+        acc.paid += parseFloat(inv.amount_eur || inv.amount || 0)
+      } else {
+        acc.unpaid += parseFloat(inv.amount_eur || inv.amount || 0)
+      }
+      return acc
+    },
+    { total: 0, paid: 0, unpaid: 0 }
+  ) || { total: 0, paid: 0, unpaid: 0 }
+
+  return (
+    <div className="space-y-3 md:space-y-4">
+      {/* PDF Viewer Modal */}
+      <PdfViewerModal
+        isOpen={pdfModal.isOpen}
+        onClose={() => setPdfModal({ isOpen: false, url: '', title: '' })}
+        pdfUrl={pdfModal.url}
+        title={pdfModal.title}
+      />
+
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg md:text-xl font-semibold">Toutes les Factures</h2>
+        <button
+          onClick={() => setShowFilters(!showFilters)}
+          className="md:hidden btn-secondary text-sm flex items-center gap-1"
+        >
+          Filtres
+          {activeFiltersCount > 0 && (
+            <span className="bg-dhl-red text-white text-xs w-5 h-5 rounded-full flex items-center justify-center">
+              {activeFiltersCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* Summary Cards */}
+      {data && (
+        <div className="grid grid-cols-3 gap-2 md:gap-4">
+          <div className="card p-3 text-center">
+            <p className="text-xs text-gray-500">Total</p>
+            <p className="text-sm md:text-lg font-bold">{formatCurrency(totals.total)}</p>
+          </div>
+          <div className="card p-3 text-center">
+            <p className="text-xs text-gray-500">Paye</p>
+            <p className="text-sm md:text-lg font-bold text-green-600">{formatCurrency(totals.paid)}</p>
+          </div>
+          <div className="card p-3 text-center">
+            <p className="text-xs text-gray-500">A payer</p>
+            <p className="text-sm md:text-lg font-bold text-orange-600">{formatCurrency(totals.unpaid)}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Filters */}
+      <div className={`card ${showFilters ? 'block' : 'hidden md:block'}`}>
+        <div className="card-body">
+          <div className="flex flex-col gap-3">
+            {/* Search row */}
+            <form onSubmit={handleSearch} className="flex gap-2">
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Numero, AWB, client..."
+                className="input flex-1"
+              />
+              <button type="submit" className="btn-secondary">
+                OK
+              </button>
+            </form>
+
+            {/* Filter row */}
+            <div className="flex flex-wrap gap-2 md:gap-4">
+              {/* Type filter */}
+              <select
+                value={type}
+                onChange={(e) => handleFilterChange('type', e.target.value)}
+                className="input flex-1 md:flex-none md:w-32"
+              >
+                <option value="">Tous types</option>
+                <option value="fret">FRET</option>
+                <option value="fddq">FDDQ</option>
+              </select>
+
+              {/* Status filter */}
+              <select
+                value={status}
+                onChange={(e) => handleFilterChange('status', e.target.value)}
+                className="input flex-1 md:flex-none md:w-32"
+              >
+                <option value="">Tous statuts</option>
+                <option value="paid">Paye</option>
+                <option value="unpaid">Non paye</option>
+              </select>
+
+              {/* Date range */}
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(e) => handleFilterChange('from_date', e.target.value)}
+                className="input flex-1 md:flex-none"
+                placeholder="Du"
+              />
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => handleFilterChange('to_date', e.target.value)}
+                className="input flex-1 md:flex-none"
+                placeholder="Au"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Loading */}
+      {isLoading && (
+        <div className="card p-8 text-center">
+          <div className="spinner mx-auto"></div>
+          <p className="mt-2 text-gray-500 text-sm">Chargement...</p>
+        </div>
+      )}
+
+      {/* Mobile Card View */}
+      {!isLoading && (
+        <div className="md:hidden space-y-2">
+          {data?.invoices?.length === 0 && (
+            <div className="empty-state">
+              <div className="empty-state-icon">📄</div>
+              <p>Aucune facture trouvee</p>
+            </div>
+          )}
+          {data?.invoices?.map((invoice) => (
+            <div key={`${invoice.type}-${invoice.id}`} className="card p-3">
+              <div className="flex justify-between items-start mb-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className={`text-xs px-2 py-0.5 rounded ${
+                      invoice.type === 'fret' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'
+                    }`}>
+                      {invoice.type.toUpperCase()}
+                    </span>
+                    <span className="font-medium text-dhl-red">{invoice.invoice_number}</span>
+                  </div>
+                  {invoice.awb_number && (
+                    <Link
+                      to={`/shipments?search=${invoice.awb_number}`}
+                      className="text-xs font-mono text-gray-600 hover:underline"
+                    >
+                      AWB: {invoice.awb_number}
+                    </Link>
+                  )}
+                  {invoice.partner_name && (
+                    <p className="text-xs text-gray-500 truncate max-w-[200px]">{invoice.partner_name}</p>
+                  )}
+                </div>
+                <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
+                  {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
+                </span>
+              </div>
+              <div className="flex justify-between items-end">
+                <span className="text-xs text-gray-500">{formatDate(invoice.invoice_date)}</span>
+                <div className="flex items-center gap-3">
+                  <span className="font-bold">
+                    {formatCurrency(invoice.amount_eur || invoice.amount, invoice.currency || 'EUR')}
+                  </span>
+                  {invoice.payment_link && invoice.status !== 'paid' && (
+                    <a
+                      href={invoice.payment_link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-pay text-xs"
+                    >
+                      Payer
+                    </a>
+                  )}
+                  <button
+                    onClick={() => openPdf(
+                      invoice.type === 'fret' ? getFretPdfUrl(invoice.id) : getFddqPdfUrl(invoice.id),
+                      invoice.invoice_number + '.pdf'
+                    )}
+                    className="text-dhl-red text-sm"
+                  >
+                    PDF
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Desktop Table View */}
+      {!isLoading && (
+        <div className="card hidden md:block">
+          <div className="table-container">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Type</th>
+                  <th>Numero</th>
+                  <th>AWB</th>
+                  <th>Client</th>
+                  <th>Montant</th>
+                  <th>Statut</th>
+                  <th>Echeance</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200">
+                {data?.invoices?.length === 0 && (
+                  <tr>
+                    <td colSpan="9" className="text-center text-gray-500 py-8">
+                      Aucune facture trouvee
+                    </td>
+                  </tr>
+                )}
+                {data?.invoices?.map((invoice) => (
+                  <tr key={`${invoice.type}-${invoice.id}`}>
+                    <td className="text-gray-600 whitespace-nowrap">
+                      {formatDate(invoice.invoice_date)}
+                    </td>
+                    <td>
+                      <span className={`text-xs px-2 py-1 rounded font-medium ${
+                        invoice.type === 'fret' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'
+                      }`}>
+                        {invoice.type.toUpperCase()}
+                      </span>
+                    </td>
+                    <td className="font-medium">
+                      <Link
+                        to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq?search=${invoice.invoice_number}`}
+                        className="text-dhl-red hover:underline"
+                      >
+                        {invoice.invoice_number}
+                      </Link>
+                    </td>
+                    <td>
+                      {invoice.awb_number ? (
+                        <Link
+                          to={`/shipments?search=${invoice.awb_number}`}
+                          className="font-mono text-sm text-gray-600 hover:underline"
+                        >
+                          {invoice.awb_number}
+                        </Link>
+                      ) : (
+                        <span className="text-gray-400">-</span>
+                      )}
+                    </td>
+                    <td className="text-gray-600 max-w-[200px] truncate" title={invoice.partner_name}>
+                      {invoice.partner_name || '-'}
+                    </td>
+                    <td className="font-medium whitespace-nowrap">
+                      {formatCurrency(invoice.amount_eur || invoice.amount, 'EUR')}
+                      {invoice.currency === 'USD' && invoice.amount && (
+                        <span className="text-xs text-gray-400 ml-1">
+                          ({formatCurrency(invoice.amount, 'USD')})
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
+                        {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
+                      </span>
+                    </td>
+                    <td className="text-gray-600 whitespace-nowrap">
+                      {invoice.due_date ? (
+                        <span className={
+                          new Date(invoice.due_date) < new Date() && invoice.status !== 'paid'
+                            ? 'text-red-600 font-medium'
+                            : ''
+                        }>
+                          {formatDate(invoice.due_date)}
+                        </span>
+                      ) : '-'}
+                    </td>
+                    <td>
+                      <div className="flex items-center gap-2">
+                        {invoice.payment_link && invoice.status !== 'paid' && (
+                          <a
+                            href={invoice.payment_link}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn-pay text-xs"
+                          >
+                            Payer
+                          </a>
+                        )}
+                        <button
+                          onClick={() => openPdf(
+                            invoice.type === 'fret' ? getFretPdfUrl(invoice.id) : getFddqPdfUrl(invoice.id),
+                            invoice.invoice_number + '.pdf'
+                          )}
+                          className="text-dhl-red hover:underline text-sm"
+                        >
+                          PDF
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Pagination info */}
+          {data && (
+            <div className="px-4 py-3 border-t text-sm text-gray-500 flex justify-between items-center">
+              <span>{data.invoices?.length || 0} / {data.total} factures</span>
+              <span className="text-xs">
+                FRET: {data.fret_count || 0} | FDDQ: {data.fddq_count || 0}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Mobile pagination info */}
+      {!isLoading && data && (
+        <div className="md:hidden text-center text-sm text-gray-500">
+          {data.invoices?.length || 0} / {data.total} factures
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default AllInvoices

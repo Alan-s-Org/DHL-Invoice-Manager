@@ -9,6 +9,7 @@ import AwbSearch from './components/AwbSearch'
 import Accounting from './components/Accounting'
 import NotificationToast from './components/NotificationToast'
 import ShipmentList from './components/ShipmentList'
+import AllInvoices from './components/AllInvoices'
 
 function App() {
   const location = useLocation()
@@ -16,9 +17,8 @@ function App() {
 
   const navLinks = [
     { path: '/', label: 'Dashboard', icon: '📊' },
+    { path: '/invoices', label: 'Factures', icon: '📄' },
     { path: '/shipments', label: 'Expeditions', icon: '✈️' },
-    { path: '/fret', label: 'FRET', icon: '📦' },
-    { path: '/fddq', label: 'FDDQ', icon: '📋' },
     { path: '/search', label: 'AWB', icon: '🔍' },
     { path: '/accounting', label: 'Compta', icon: '💰' },
   ]
@@ -106,6 +106,7 @@ function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 md:px-4 py-4 md:py-6">
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/invoices" element={<AllInvoices />} />
           <Route path="/shipments" element={<ShipmentList />} />
           <Route path="/fret" element={<InvoiceList />} />
           <Route path="/fret/:id" element={<InvoiceDetail />} />
@@ -117,7 +118,7 @@ function App() {
 
       {/* Mobile Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg z-40">
-        <div className="grid grid-cols-6 gap-0">
+        <div className="grid grid-cols-5 gap-0">
           {navLinks.map((link) => (
             <Link
               key={link.path}

@@ -1561,6 +1561,135 @@ async def get_shipment_detail(shipment_id: int, db: Session = Depends(get_db)):
     }
 
 
+@app.get("/api/v2/invoices/all")
+async def list_all_invoices(
+    type: Optional[str] = Query(None, description="Filter by type: fret, fddq"),
+    status: Optional[str] = Query(None, description="Filter by status: paid, unpaid"),
+    search: Optional[str] = Query(None, description="Search invoice number, AWB, client"),
+    from_date: Optional[str] = Query(None, description="From date (YYYY-MM-DD)"),
+    to_date: Optional[str] = Query(None, description="To date (YYYY-MM-DD)"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db)
+):
+    """List all invoices (FRET and FDDQ) combined in chronological order."""
+    # Get exchange rate for USD to EUR conversion
+    exchange_rate = get_cached_rate() or 0.92
+
+    invoices = []
+
+    # Query FRET invoices
+    if not type or type == "fret":
+        fret_query = db.query(FretInvoice)
+
+        if search:
+            fret_query = fret_query.filter(
+                or_(
+                    FretInvoice.invoice_number.contains(search),
+                    FretInvoice.partner_name.contains(search)
+                )
+            )
+        if status:
+            fret_query = fret_query.filter(FretInvoice.status == status)
+        if from_date:
+            fret_query = fret_query.filter(FretInvoice.invoice_date >= from_date)
+        if to_date:
+            fret_query = fret_query.filter(FretInvoice.invoice_date <= to_date)
+
+        fret_invoices = fret_query.all()
+
+        for inv in fret_invoices:
+            # Get AWB numbers from documents
+            awb_numbers = []
+            for doc in inv.documents:
+                for awb in doc.awb_entries:
+                    if awb.awb_number and awb.awb_number not in awb_numbers:
+                        awb_numbers.append(awb.awb_number)
+
+            # Calculate EUR amount (FRET is in USD)
+            amount_usd = float(inv.amount or 0)
+            amount_eur = usd_to_eur(amount_usd, exchange_rate)
+
+            invoices.append({
+                "id": inv.id,
+                "type": "fret",
+                "invoice_number": inv.invoice_number,
+                "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
+                "due_date": inv.due_date.isoformat() if inv.due_date else None,
+                "amount": amount_usd,
+                "amount_eur": amount_eur,
+                "currency": "USD",
+                "status": inv.status or "unpaid",
+                "partner_name": inv.partner_name,
+                "awb_number": awb_numbers[0] if awb_numbers else None,
+                "awb_numbers": awb_numbers,
+                "payment_link": None,
+                "sort_date": inv.invoice_date
+            })
+
+    # Query FDDQ invoices
+    if not type or type == "fddq":
+        fddq_query = db.query(FddqInvoice)
+
+        if search:
+            fddq_query = fddq_query.filter(
+                or_(
+                    FddqInvoice.invoice_number.contains(search),
+                    FddqInvoice.awb_number.contains(search),
+                    FddqInvoice.partner_name.contains(search)
+                )
+            )
+        if status:
+            fddq_query = fddq_query.filter(FddqInvoice.status == status)
+        if from_date:
+            fddq_query = fddq_query.filter(FddqInvoice.invoice_date >= from_date)
+        if to_date:
+            fddq_query = fddq_query.filter(FddqInvoice.invoice_date <= to_date)
+
+        fddq_invoices = fddq_query.all()
+
+        for inv in fddq_invoices:
+            invoices.append({
+                "id": inv.id,
+                "type": "fddq",
+                "invoice_number": inv.invoice_number,
+                "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
+                "due_date": inv.due_date.isoformat() if inv.due_date else None,
+                "amount": float(inv.amount or 0),
+                "amount_eur": float(inv.amount or 0),
+                "currency": "EUR",
+                "status": inv.status or "unpaid",
+                "partner_name": inv.partner_name,
+                "awb_number": inv.awb_number,
+                "awb_numbers": [inv.awb_number] if inv.awb_number else [],
+                "payment_link": inv.payment_link,
+                "sort_date": inv.invoice_date
+            })
+
+    # Sort by date descending (most recent first)
+    invoices.sort(key=lambda x: x["sort_date"] or "", reverse=True)
+
+    # Count by type
+    fret_count = sum(1 for i in invoices if i["type"] == "fret")
+    fddq_count = sum(1 for i in invoices if i["type"] == "fddq")
+
+    # Remove sort_date from output
+    for inv in invoices:
+        del inv["sort_date"]
+
+    total = len(invoices)
+    paginated = invoices[skip:skip + limit]
+
+    return {
+        "invoices": paginated,
+        "total": total,
+        "fret_count": fret_count,
+        "fddq_count": fddq_count,
+        "skip": skip,
+        "limit": limit
+    }
+
+
 @app.get("/api/v2/accounting/summary")
 async def get_accounting_summary_v2(
     year: Optional[int] = None,
