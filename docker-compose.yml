@@ -1,0 +1,21 @@
+version: '3.8'
+
+services:
+  app:
+    image: ghcr.io/alanstrok/dhl-invoice-manager:claude-dhl-invoice-matcher-goK7y
+    # Or build locally:
+    # build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - ODOO_URL=https://dhl.antelopesbh.fr
+      - ODOO_USER=${ODOO_USER}
+      - ODOO_PASSWORD=${ODOO_PASSWORD}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
