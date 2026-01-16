@@ -747,16 +747,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
                         except Exception as e:
                             print(f"Error downloading/parsing PDF: {e}")
 
-                    # Track new unpaid FRET (after parsing for correct amount)
-                    if fret.status in ["unpaid", "overdue"]:
-                        new_unpaid_invoices.append({
-                            "type": "fret",
-                            "id": fret.id,
-                            "invoice_number": fret.invoice_number,
-                            "amount": float(fret.amount) if fret.amount else 0,
-                            "status": fret.status
-                        })
-
+                        # Download OB/IB documents for ALL invoices (not just unpaid)
                         for doc_data in details.get("documents", []):
                             doc = FretDocument(
                                 fret_invoice_id=fret.id,
@@ -778,6 +769,16 @@ async def run_sync_task_with_progress(sync_log_id: int):
                                 print(f"Error downloading document: {e}")
 
                         db.commit()
+
+                    # Track new unpaid FRET (after parsing for correct amount)
+                    if fret.status in ["unpaid", "overdue"]:
+                        new_unpaid_invoices.append({
+                            "type": "fret",
+                            "id": fret.id,
+                            "invoice_number": fret.invoice_number,
+                            "amount": float(fret.amount) if fret.amount else 0,
+                            "status": fret.status
+                        })
 
             # Phase 4: Fetching FDDQ list
             await update_progress(SyncPhase.FETCHING_FDDQ, "Recuperation des factures FDDQ...", 40)
