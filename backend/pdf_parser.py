@@ -51,10 +51,26 @@ class PdfParser:
                 if invoice_match:
                     result["invoice_number"] = invoice_match.group(1)
 
-                # Extract AWB number (10 digits after AWB: or AWB )
-                awb_match = re.search(r"AWB[:\s]*(\d{10})", text, re.IGNORECASE)
+                # Extract AWB number - try multiple patterns
+                # Pattern 1: AWB: followed by 10 digits (with possible newline/spaces)
+                awb_match = re.search(r"AWB[:\s]*[\n\s]*(\d{10})", text, re.IGNORECASE)
                 if awb_match:
                     result["awb_number"] = awb_match.group(1)
+                else:
+                    # Pattern 2: Look for 10-digit number near DDQ reference
+                    # In FDDQ invoices, AWB is usually near DDQ reference
+                    ddq_area = re.search(r"DDQ\d{6}-\d+[\s\n]*(\d{10})", text)
+                    if ddq_area:
+                        result["awb_number"] = ddq_area.group(1)
+                    else:
+                        # Pattern 3: Find all 10-digit numbers and take the first one
+                        # that's not a phone number or other obvious non-AWB
+                        all_10digit = re.findall(r"\b(\d{10})\b", text)
+                        for num in all_10digit:
+                            # AWB numbers typically don't start with 0 or 1
+                            if num[0] not in ('0', '1'):
+                                result["awb_number"] = num
+                                break
 
                 # Extract DDQ reference (DDQ202601-01594)
                 ddq_match = re.search(r"(DDQ\d{6}-\d+)", text)
