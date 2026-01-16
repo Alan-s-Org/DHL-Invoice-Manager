@@ -83,9 +83,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="DHL Invoice Matcher",
-    description="API for matching DHL FRET and FDDQ invoices via AWB numbers",
-    version="1.0.0",
+    title="Gestion Factures DHL",
+    description="API pour la gestion des factures DHL FRET et FDDQ - Antelope SBH",
+    version="2.0.0",
     lifespan=lifespan
 )
 

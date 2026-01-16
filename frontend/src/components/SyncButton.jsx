@@ -9,6 +9,7 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const [showConfig, setShowConfig] = useState(false)
   const [showMenu, setShowMenu] = useState(false)
   const eventSourceRef = useRef(null)
+  const hasRestoredRef = useRef(false)
   const queryClient = useQueryClient()
 
   // Get auto-sync config
@@ -21,17 +22,61 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const { data: currentSync } = useQuery({
     queryKey: ['current-sync'],
     queryFn: getCurrentSync,
-    refetchInterval: (data) => {
+    refetchInterval: (query) => {
       // Refetch every 2s if a sync is running
+      const data = query.state.data
       if (data?.status === 'running') return 2000
       return false
     },
   })
 
+  // Subscribe to sync progress via SSE
+  const subscribeToProgress = useCallback((id) => {
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close()
+    }
+
+    const es = subscribeSyncProgress(
+      id,
+      (data) => {
+        setProgress(data)
+
+        if (data.phase === 'completed') {
+          queryClient.invalidateQueries()
+          if (onSyncComplete) onSyncComplete()
+          if (data.new_unpaid_invoices?.length > 0 && onNewUnpaidInvoices) {
+            onNewUnpaidInvoices(data.new_unpaid_invoices)
+          }
+          setTimeout(() => {
+            setSyncId(null)
+            setProgress(null)
+            hasRestoredRef.current = false
+          }, 3000)
+          es.close()
+        } else if (data.phase === 'error') {
+          setError(data.error || 'Sync failed')
+          setTimeout(() => {
+            setSyncId(null)
+            setProgress(null)
+            hasRestoredRef.current = false
+          }, 5000)
+          es.close()
+        }
+      },
+      (error) => {
+        console.error('SSE error:', error)
+        setError('Connection lost')
+      }
+    )
+
+    eventSourceRef.current = es
+  }, [queryClient, onSyncComplete, onNewUnpaidInvoices])
+
   // Restore running sync on page load
   useEffect(() => {
-    if (currentSync?.status === 'running' && currentSync?.task && !syncId) {
+    if (currentSync?.status === 'running' && currentSync?.task && !hasRestoredRef.current) {
       const task = currentSync.task
+      hasRestoredRef.current = true
       setSyncId(task.id)
       setProgress({
         sync_id: task.id,
@@ -44,7 +89,25 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
       })
       subscribeToProgress(task.id)
     }
-  }, [currentSync, syncId])
+  }, [currentSync, subscribeToProgress])
+
+  // Update progress from polling when SSE fails
+  useEffect(() => {
+    if (syncId && currentSync?.status === 'running' && currentSync?.task) {
+      const task = currentSync.task
+      // Update progress from polling data if we have a sync running
+      setProgress(prev => ({
+        ...prev,
+        sync_id: task.id,
+        phase: task.phase,
+        message: task.message,
+        progress_percent: task.progress_percent,
+        fret: task.fret,
+        fddq: task.fddq,
+        documents: task.documents,
+      }))
+    }
+  }, [syncId, currentSync])
 
   // Generic sync mutation
   const createSyncMutation = (syncFn) => useMutation({
@@ -69,46 +132,6 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const fullSyncMutation = createSyncMutation(startSync)
   const fetchOnlyMutation = createSyncMutation(startFetchOnly)
   const matchParseMutation = createSyncMutation(startMatchParse)
-
-  // Subscribe to sync progress via SSE
-  const subscribeToProgress = useCallback((id) => {
-    if (eventSourceRef.current) {
-      eventSourceRef.current.close()
-    }
-
-    const es = subscribeSyncProgress(
-      id,
-      (data) => {
-        setProgress(data)
-
-        if (data.phase === 'completed') {
-          queryClient.invalidateQueries()
-          if (onSyncComplete) onSyncComplete()
-          if (data.new_unpaid_invoices?.length > 0 && onNewUnpaidInvoices) {
-            onNewUnpaidInvoices(data.new_unpaid_invoices)
-          }
-          setTimeout(() => {
-            setSyncId(null)
-            setProgress(null)
-          }, 3000)
-          es.close()
-        } else if (data.phase === 'error') {
-          setError(data.error || 'Sync failed')
-          setTimeout(() => {
-            setSyncId(null)
-            setProgress(null)
-          }, 5000)
-          es.close()
-        }
-      },
-      (error) => {
-        console.error('SSE error:', error)
-        setError('Connection lost')
-      }
-    )
-
-    eventSourceRef.current = es
-  }, [queryClient, onSyncComplete, onNewUnpaidInvoices])
 
   // Cleanup on unmount
   useEffect(() => {

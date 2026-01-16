@@ -4,8 +4,6 @@ import Dashboard from './components/Dashboard'
 import InvoiceList from './components/InvoiceList'
 import InvoiceDetail from './components/InvoiceDetail'
 import FddqList from './components/FddqList'
-import MatchList from './components/MatchList'
-import AwbSearch from './components/AwbSearch'
 import Accounting from './components/Accounting'
 import NotificationToast from './components/NotificationToast'
 import ShipmentList from './components/ShipmentList'
@@ -16,11 +14,10 @@ function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
   const navLinks = [
-    { path: '/', label: 'Dashboard', icon: '📊' },
+    { path: '/', label: 'Accueil', icon: '📊' },
     { path: '/invoices', label: 'Factures', icon: '📄' },
-    { path: '/shipments', label: 'Expeditions', icon: '✈️' },
-    { path: '/search', label: 'AWB', icon: '🔍' },
-    { path: '/accounting', label: 'Compta', icon: '💰' },
+    { path: '/shipments', label: 'Expeditions', icon: '📦' },
+    { path: '/accounting', label: 'Comptabilite', icon: '💰' },
   ]
 
   const isActive = (path) => {
@@ -36,7 +33,7 @@ function App() {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 md:gap-4">
               <h1 className="text-lg md:text-2xl font-bold text-gray-900">
-                DHL Invoice
+                Gestion Factures DHL
               </h1>
               <span className="text-xs md:text-sm text-gray-700 hidden sm:inline">Antelope SBH</span>
             </div>
@@ -111,14 +108,13 @@ function App() {
           <Route path="/fret" element={<InvoiceList />} />
           <Route path="/fret/:id" element={<InvoiceDetail />} />
           <Route path="/fddq" element={<FddqList />} />
-          <Route path="/search" element={<AwbSearch />} />
           <Route path="/accounting" element={<Accounting />} />
         </Routes>
       </main>
 
       {/* Mobile Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg z-40">
-        <div className="grid grid-cols-5 gap-0">
+        <div className="grid grid-cols-4 gap-0">
           {navLinks.map((link) => (
             <Link
               key={link.path}
@@ -142,7 +138,7 @@ function App() {
       {/* Footer - hidden on mobile */}
       <footer className="hidden md:block bg-gray-100 border-t">
         <div className="max-w-7xl mx-auto px-4 py-4 text-center text-sm text-gray-600">
-          DHL Invoice Matcher - Antelope Saint-Barthelemy
+          Gestion Factures DHL - Antelope Saint-Barthelemy
         </div>
       </footer>
 
