@@ -43,6 +43,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger("dhl-invoice")
 
+# Configure parser loggers
+logging.getLogger("pdf-parser").setLevel(logging.INFO)
+logging.getLogger("parallel-parser").setLevel(logging.INFO)
+
 # Create tables
 Base.metadata.create_all(bind=engine)
 
@@ -2080,12 +2084,12 @@ async def list_shipments(
                     "fret_invoice_id": db.query(FretInvoice.id).filter(
                         FretInvoice.invoice_number == c.invoice_number
                     ).scalar(),
-                    # OB document info for the OB PDF
+                    # OB document info for the OB PDF (use limit(1) to avoid MultipleResultsFound)
                     "ob_document_id": db.query(FretDocument.id).join(
                         AwbEntry, AwbEntry.fret_document_id == FretDocument.id
                     ).filter(
                         AwbEntry.awb_number == ship.awb_number
-                    ).scalar()
+                    ).limit(1).scalar()
                 } for c in fret_costs
             ],
             "fddq_costs": [
@@ -2732,7 +2736,8 @@ def reparse_fddq_amounts(db: Session = Depends(get_db)):
             fddq.customs_value = data["customs_value"]
         if data.get("shipper_name"):
             fddq.shipper_name = data["shipper_name"]
-        if data.get("total_amount"):
+        # Accept 0.00 as valid amount (non-taxable items)
+        if data.get("total_amount") is not None:
             fddq.amount = data["total_amount"]
 
         new_amount = float(fddq.amount) if fddq.amount else None
@@ -2830,6 +2835,138 @@ def reparse_fret_amounts(db: Session = Depends(get_db)):
         "workers_used": CPU_COUNT,
         "message": f"Re-parsed {len(frets)} FRET invoices in {elapsed:.1f}s, updated {updated_count} amounts"
     }
+
+
+@app.get("/api/reparse-stream/{parse_type}")
+async def reparse_stream(parse_type: str, db: Session = Depends(get_db)):
+    """
+    Stream reparse progress via SSE.
+    parse_type can be: 'fddq', 'fret', 'all'
+    """
+    import time
+    import queue
+    import threading
+    from .parallel_parser import parse_fddq_batch, parse_antelope_batch, CPU_COUNT
+
+    progress_queue = queue.Queue()
+
+    def progress_callback(completed, total, current_file):
+        progress_queue.put({
+            "completed": completed,
+            "total": total,
+            "percent": round((completed / total) * 100, 1) if total > 0 else 0,
+            "current_file": os.path.basename(current_file) if current_file else None
+        })
+
+    def run_reparse():
+        """Run reparse in a thread."""
+        start_time = time.time()
+        results = {"fddq": None, "fret": None, "errors": []}
+
+        try:
+            if parse_type in ('fddq', 'all'):
+                progress_queue.put({"phase": "fddq", "message": "Parsing FDDQ invoices..."})
+                fddqs = db.query(FddqInvoice).filter(FddqInvoice.pdf_path.isnot(None)).all()
+                path_to_fddq = {fddq.pdf_path: fddq for fddq in fddqs}
+                pdf_paths = list(path_to_fddq.keys())
+
+                if pdf_paths:
+                    parse_results = parse_fddq_batch(pdf_paths, progress_callback=progress_callback)
+
+                    updated = 0
+                    for path, result in parse_results.items():
+                        fddq = path_to_fddq.get(path)
+                        if not fddq or result["error"]:
+                            if result["error"]:
+                                results["errors"].append(f"FDDQ {fddq.invoice_number if fddq else path}: {result['error']}")
+                            continue
+
+                        data = result["data"]
+                        if data:
+                            old_amount = float(fddq.amount) if fddq.amount else None
+                            if data.get("awb_number"):
+                                fddq.awb_number = data["awb_number"]
+                            if data.get("ddq_reference"):
+                                fddq.ddq_reference = data["ddq_reference"]
+                            if data.get("total_amount") is not None:
+                                fddq.amount = data["total_amount"]
+                            if old_amount != (float(fddq.amount) if fddq.amount else None):
+                                updated += 1
+
+                    db.commit()
+                    results["fddq"] = {"total": len(fddqs), "updated": updated}
+
+            if parse_type in ('fret', 'all'):
+                progress_queue.put({"phase": "fret", "message": "Parsing FRET invoices..."})
+                frets = db.query(FretInvoice).filter(FretInvoice.pdf_path.isnot(None)).all()
+                path_to_fret = {fret.pdf_path: fret for fret in frets}
+                pdf_paths = list(path_to_fret.keys())
+
+                if pdf_paths:
+                    parse_results = parse_antelope_batch(pdf_paths, progress_callback=progress_callback)
+
+                    updated = 0
+                    for path, result in parse_results.items():
+                        fret = path_to_fret.get(path)
+                        if not fret or result["error"]:
+                            if result["error"]:
+                                results["errors"].append(f"FRET {fret.invoice_number if fret else path}: {result['error']}")
+                            continue
+
+                        data = result["data"]
+                        if data:
+                            old_amount = float(fret.amount) if fret.amount else None
+                            if data.get("total_eur") is not None:
+                                fret.amount = data["total_eur"]
+                            if data.get("exchange_rate"):
+                                fret.exchange_rate = data["exchange_rate"]
+                            if data.get("sequence_number"):
+                                fret.sequence_number = data["sequence_number"]
+                            if old_amount != (float(fret.amount) if fret.amount else None):
+                                updated += 1
+
+                    db.commit()
+                    results["fret"] = {"total": len(frets), "updated": updated}
+
+            elapsed = time.time() - start_time
+            progress_queue.put({
+                "phase": "completed",
+                "results": results,
+                "elapsed_seconds": round(elapsed, 2),
+                "workers_used": CPU_COUNT
+            })
+
+        except Exception as e:
+            logger.error(f"Reparse error: {e}")
+            progress_queue.put({"phase": "error", "error": str(e)})
+
+        finally:
+            progress_queue.put(None)  # Signal end
+
+    # Start reparse in thread
+    thread = threading.Thread(target=run_reparse)
+    thread.start()
+
+    async def generate():
+        while True:
+            try:
+                item = progress_queue.get(timeout=30)
+                if item is None:
+                    break
+                yield f"data: {json.dumps(item)}\n\n"
+            except queue.Empty:
+                yield f"data: {json.dumps({'heartbeat': True})}\n\n"
+            await asyncio.sleep(0.1)
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"
+        }
+    )
 
 
 @app.post("/api/fix-amounts")

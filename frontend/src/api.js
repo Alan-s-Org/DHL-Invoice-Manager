@@ -241,3 +241,28 @@ export const deleteInvoiceNote = (noteId) =>
 
 // Health
 export const healthCheck = () => fetchApi('/health')
+
+// Reparse with streaming progress
+export const subscribeReparseProgress = (parseType, onMessage, onError) => {
+  const eventSource = new EventSource(`${API_BASE}/reparse-stream/${parseType}`)
+
+  eventSource.onmessage = (event) => {
+    try {
+      const data = JSON.parse(event.data)
+      onMessage(data)
+      if (data.phase === 'completed' || data.phase === 'error') {
+        eventSource.close()
+      }
+    } catch (e) {
+      console.error('Failed to parse SSE message:', e)
+    }
+  }
+
+  eventSource.onerror = (error) => {
+    console.error('Reparse SSE error:', error)
+    if (onError) onError(error)
+    eventSource.close()
+  }
+
+  return eventSource
+}

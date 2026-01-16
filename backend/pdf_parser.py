@@ -1,9 +1,13 @@
 """PDF parsing utilities for extracting AWB data from DHL documents."""
 import re
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 import pdfplumber
+
+# Setup logger
+logger = logging.getLogger("pdf-parser")
 
 
 # Pre-compiled regex patterns for better performance (compiled once at module load)
@@ -70,111 +74,117 @@ class PdfParser:
         }
 
         try:
+            logger.info(f"[FDDQ] Parsing: {pdf_path}")
             with pdfplumber.open(pdf_path) as pdf:
                 if not pdf.pages:
+                    logger.warning(f"[FDDQ] No pages in PDF: {pdf_path}")
                     return result
 
                 text = pdf.pages[0].extract_text() or ""
+                logger.debug(f"[FDDQ] Extracted text ({len(text)} chars): {text[:500]}...")
 
                 # Extract invoice number (FDDQ26-00753)
                 invoice_match = re.search(r"(FDDQ\d{2}-\d+)", text)
                 if invoice_match:
                     result["invoice_number"] = invoice_match.group(1)
+                    logger.info(f"[FDDQ] Found invoice: {result['invoice_number']}")
 
                 # Extract AWB number - try multiple patterns
                 # Pattern 1: AWB: followed by 10 digits (with possible newline/spaces)
                 awb_match = re.search(r"AWB[:\s]*[\n\s]*(\d{10})", text, re.IGNORECASE)
                 if awb_match:
                     result["awb_number"] = awb_match.group(1)
+                    logger.info(f"[FDDQ] Found AWB (pattern 1): {result['awb_number']}")
                 else:
                     # Pattern 2: Look for 10-digit number near DDQ reference
-                    # In FDDQ invoices, AWB is usually near DDQ reference
                     ddq_area = re.search(r"DDQ\d{6}-\d+[\s\n]*(\d{10})", text)
                     if ddq_area:
                         result["awb_number"] = ddq_area.group(1)
+                        logger.info(f"[FDDQ] Found AWB (pattern 2): {result['awb_number']}")
                     else:
-                        # Pattern 3: Find all 10-digit numbers and take the first one
-                        # that's not a phone number or other obvious non-AWB
+                        # Pattern 3: Find all 10-digit numbers
                         all_10digit = re.findall(r"\b(\d{10})\b", text)
+                        logger.debug(f"[FDDQ] All 10-digit numbers: {all_10digit}")
                         for num in all_10digit:
-                            # AWB numbers typically don't start with 0 or 1
                             if num[0] not in ('0', '1'):
                                 result["awb_number"] = num
+                                logger.info(f"[FDDQ] Found AWB (pattern 3): {result['awb_number']}")
                                 break
 
                 # Extract DDQ reference (DDQ202601-01594)
                 ddq_match = re.search(r"(DDQ\d{6}-\d+)", text)
                 if ddq_match:
                     result["ddq_reference"] = ddq_match.group(1)
+                    logger.debug(f"[FDDQ] Found DDQ ref: {result['ddq_reference']}")
 
-                # Extract the invoice total (amount to pay) from the yellow box
-                # NOT the customs value total - that's a different amount
-                # The invoice total is typically labeled "Total", "Total TTC", or "A payer"
-                # and appears at the bottom of the invoice with € symbol
+                # Extract the invoice total from the yellow box
                 amount_found = False
 
-                # Strategy 1: Look for explicit "Total TTC", "NET A PAYER", "A PAYER"
-                # These are unambiguous invoice total labels
+                # Strategy 1: Look for explicit total labels
                 explicit_total_patterns = [
-                    r"(?:NET\s+)?[AÀ]\s*PAYER\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?",
-                    r"Total\s+TTC\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?",
-                    r"Montant\s+total\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?",
-                    r"TOTAL\s+FACTURE\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?",
+                    (r"(?:NET\s+)?[AÀ]\s*PAYER\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?", "A PAYER"),
+                    (r"Total\s+TTC\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?", "Total TTC"),
+                    (r"Montant\s+total\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?", "Montant total"),
+                    (r"TOTAL\s+FACTURE\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?", "TOTAL FACTURE"),
                 ]
 
-                for pattern in explicit_total_patterns:
+                for pattern, label in explicit_total_patterns:
                     match = re.search(pattern, text, re.IGNORECASE)
                     if match:
                         amount_str = match.group(1).replace(" ", "").replace(",", ".")
+                        logger.debug(f"[FDDQ] Found '{label}' match: {amount_str}")
                         try:
                             amount = float(amount_str)
-                            # FDDQ amounts are typically between 1€ and 500€
-                            if 0.01 < amount < 10000:
+                            # Accept 0.00 for non-taxable invoices, max 10000
+                            if 0 <= amount < 10000:
                                 result["total_amount"] = amount
                                 amount_found = True
+                                logger.info(f"[FDDQ] Strategy 1 ({label}): {amount}€")
                                 break
-                        except ValueError:
+                        except ValueError as e:
+                            logger.warning(f"[FDDQ] Failed to parse '{label}': {e}")
                             continue
 
                 # Strategy 2: Look for the LAST "Total" line with € symbol
-                # The invoice total appears at the bottom, customs total appears earlier
                 if not amount_found:
-                    # Find all Total lines with amounts
                     total_lines = re.findall(
                         r"Total[^\n€]*([\d\s]+[,.][\d]{2})\s*€",
                         text,
                         re.IGNORECASE
                     )
+                    logger.debug(f"[FDDQ] Strategy 2 - All 'Total...€' matches: {total_lines}")
                     if total_lines:
-                        # Take the LAST total (invoice total is at bottom)
                         amount_str = total_lines[-1].replace(" ", "").replace(",", ".")
                         try:
                             amount = float(amount_str)
-                            if 0.01 < amount < 10000:
+                            if 0 <= amount < 10000:
                                 result["total_amount"] = amount
                                 amount_found = True
+                                logger.info(f"[FDDQ] Strategy 2 (last Total): {amount}€")
                         except ValueError:
                             pass
 
-                # Strategy 3: Table extraction - look for invoice total row
-                # Skip rows containing "douane" as those are customs values
+                # Strategy 3: Table extraction
                 if not amount_found:
                     try:
                         tables = pdf.pages[0].extract_tables()
+                        logger.debug(f"[FDDQ] Strategy 3 - Found {len(tables)} tables")
                         candidate_amounts = []
 
-                        for table in tables:
-                            for row in table:
+                        for ti, table in enumerate(tables):
+                            for ri, row in enumerate(table):
                                 if not row:
                                     continue
                                 row_text = ' '.join([str(cell) if cell else '' for cell in row]).lower()
 
                                 # Skip customs value rows
                                 if 'douane' in row_text or 'déclaré' in row_text or 'declare' in row_text:
+                                    logger.debug(f"[FDDQ] Skipping customs row: {row_text[:50]}")
                                     continue
 
                                 # Look for "Total" row
                                 if 'total' in row_text:
+                                    logger.debug(f"[FDDQ] Found Total row (table {ti}, row {ri}): {row}")
                                     for cell in reversed(row):
                                         if cell:
                                             cell_str = str(cell).strip()
@@ -183,41 +193,43 @@ class PdfParser:
                                                 amt_str = amount_match.group(1).replace(" ", "").replace(",", ".")
                                                 try:
                                                     amt = float(amt_str)
-                                                    if 0.01 < amt < 10000:
+                                                    if 0 <= amt < 10000:
                                                         candidate_amounts.append(amt)
+                                                        logger.debug(f"[FDDQ] Table candidate: {amt}€")
                                                         break
                                                 except ValueError:
                                                     continue
 
-                        # Take the last (bottom) total from tables
                         if candidate_amounts:
                             result["total_amount"] = candidate_amounts[-1]
                             amount_found = True
+                            logger.info(f"[FDDQ] Strategy 3 (table): {result['total_amount']}€")
 
                     except Exception as e:
-                        print(f"Table extraction failed: {e}")
+                        logger.error(f"[FDDQ] Table extraction failed: {e}")
 
-                # Fallback: Look for the last € amount on the page
-                # This should be the invoice total in the yellow box
+                # Strategy 4: Look for the last € amount on the page
                 if not amount_found:
-                    # Find all amounts with € symbol
                     all_eur_amounts = re.findall(
                         r"([\d\s]+[,.][\d]{2})\s*€",
                         text
                     )
+                    logger.debug(f"[FDDQ] Strategy 4 - All €-amounts: {all_eur_amounts}")
                     if all_eur_amounts:
-                        # Take the last one (invoice total is at the bottom)
                         for amt_str in reversed(all_eur_amounts):
                             amount_str = amt_str.replace(" ", "").replace(",", ".")
                             try:
                                 amount = float(amount_str)
-                                # FDDQ amounts are typically between 1€ and 500€
-                                # Filter out customs values which tend to be larger
-                                if 0.01 < amount < 1000:
+                                # Accept 0.00 for non-taxable, max 1000 for fallback
+                                if 0 <= amount < 1000:
                                     result["total_amount"] = amount
+                                    logger.info(f"[FDDQ] Strategy 4 (last €): {amount}€")
                                     break
                             except ValueError:
                                 continue
+
+                if result["total_amount"] is None:
+                    logger.warning(f"[FDDQ] Could not extract amount from {pdf_path}")
 
                 # Extract customs value (Valeur en douane)
                 customs_match = re.search(
@@ -292,17 +304,21 @@ class PdfParser:
         awb_data_map = {}  # Map AWB -> entry for easy updating
 
         try:
+            logger.info(f"[OB] Parsing: {pdf_path}")
             with pdfplumber.open(pdf_path) as pdf:
                 full_text = ""
                 for page in pdf.pages:
                     page_text = page.extract_text() or ""
                     full_text += page_text + "\n"
 
+                logger.debug(f"[OB] Extracted text ({len(full_text)} chars)")
+
                 # Extract header information
                 # Sequence number: SEQUENCE NO: SBHR000009080
                 seq_match = re.search(r"SEQUENCE\s*NO[.:]?\s*([A-Z]{4}\d+)", full_text, re.IGNORECASE)
                 if seq_match:
                     result["sequence_number"] = seq_match.group(1)
+                    logger.info(f"[OB] Found sequence: {result['sequence_number']}")
 
                 # Account number: ACCOUNT NO.: 733827170
                 acc_match = re.search(r"ACCOUNT\s*NO[.:]?\s*(\d+)", full_text, re.IGNORECASE)
@@ -314,6 +330,7 @@ class PdfParser:
                 if inv_date_match:
                     try:
                         result["invoice_date"] = datetime.strptime(inv_date_match.group(1), "%d/%m/%Y")
+                        logger.debug(f"[OB] Invoice date: {result['invoice_date']}")
                     except ValueError:
                         pass
 
@@ -330,6 +347,7 @@ class PdfParser:
                 if total_match:
                     try:
                         result["total_usd"] = float(total_match.group(1).replace(",", ""))
+                        logger.info(f"[OB] Total USD: {result['total_usd']}")
                     except ValueError:
                         pass
 
@@ -603,9 +621,15 @@ class PdfParser:
 
                 # Store AWB entries in result
                 result["awb_entries"] = awb_entries
+                logger.info(f"[OB] Found {len(awb_entries)} AWB entries: {[e['awb_number'] for e in awb_entries]}")
+
+                # Log subtotals
+                for entry in awb_entries:
+                    if entry.get("total_amount"):
+                        logger.debug(f"[OB] AWB {entry['awb_number']}: {entry['total_amount']} USD")
 
         except Exception as e:
-            print(f"Error parsing OB/IB PDF {pdf_path}: {e}")
+            logger.error(f"[OB] Error parsing {pdf_path}: {e}")
             import traceback
             traceback.print_exc()
 
@@ -639,29 +663,36 @@ class PdfParser:
         }
 
         try:
+            logger.info(f"[ANTELOPE] Parsing: {pdf_path}")
             with pdfplumber.open(pdf_path) as pdf:
                 if not pdf.pages:
+                    logger.warning(f"[ANTELOPE] No pages in PDF: {pdf_path}")
                     return result
 
                 text = ""
                 for page in pdf.pages:
                     text += (page.extract_text() or "") + "\n"
 
+                logger.debug(f"[ANTELOPE] Extracted text ({len(text)} chars)")
+
                 # Invoice number: DHL25-12-202
                 inv_match = re.search(r"(DHL\d{2}-\d{2}-\d+)", text)
                 if inv_match:
                     result["invoice_number"] = inv_match.group(1)
+                    logger.info(f"[ANTELOPE] Found invoice: {result['invoice_number']}")
 
                 # Sequence number: Numéro de séquence DHL : SBHR000009080
                 seq_match = re.search(r"[Nn]um[eé]ro\s+de\s+s[eé]quence\s+DHL\s*[:\s]+([A-Z]{4}\d+)", text)
                 if seq_match:
                     result["sequence_number"] = seq_match.group(1)
+                    logger.info(f"[ANTELOPE] Found sequence: {result['sequence_number']}")
 
                 # Invoice date: Date de la facture : 29/12/2025
                 date_match = re.search(r"[Dd]ate\s+de\s+la\s+facture\s*[:\s]+(\d{2}/\d{2}/\d{4})", text)
                 if date_match:
                     try:
                         result["invoice_date"] = datetime.strptime(date_match.group(1), "%d/%m/%Y")
+                        logger.debug(f"[ANTELOPE] Invoice date: {result['invoice_date']}")
                     except ValueError:
                         pass
 
@@ -677,6 +708,7 @@ class PdfParser:
                 ship_match = re.search(r"-?\s*Shipments?\s*[:\s]+(\d+)", text, re.IGNORECASE)
                 if ship_match:
                     result["shipment_count"] = int(ship_match.group(1))
+                    logger.debug(f"[ANTELOPE] Shipments: {result['shipment_count']}")
 
                 # Weight in kg: - Kilos : 17,27
                 kg_match = re.search(r"-?\s*Kilos?\s*[:\s]+([\d,\.]+)", text, re.IGNORECASE)
@@ -699,23 +731,26 @@ class PdfParser:
                 if rate_match:
                     try:
                         result["exchange_rate"] = float(rate_match.group(1).replace(",", "."))
+                        logger.info(f"[ANTELOPE] Exchange rate: {result['exchange_rate']}")
                     except ValueError:
                         pass
 
                 # Total EUR: Total 367,17 € (in yellow box at bottom)
-                # Use findall and take the LAST match to get the invoice total, not a subtotal
                 total_matches = re.findall(r"[Tt]otal\s+([\d\s,\.]+)\s*€", text)
+                logger.debug(f"[ANTELOPE] All 'Total...€' matches: {total_matches}")
                 if total_matches:
                     # Take the LAST total (the invoice total in the yellow box)
                     for amount_str in reversed(total_matches):
                         try:
                             amount = float(amount_str.replace(" ", "").replace(",", "."))
-                            # Sanity check: invoice total should be reasonable (not a tiny subtotal)
-                            if amount > 0:
+                            if amount >= 0:
                                 result["total_eur"] = amount
+                                logger.info(f"[ANTELOPE] Total EUR (last match): {amount}€")
                                 break
                         except ValueError:
                             continue
+                else:
+                    logger.warning(f"[ANTELOPE] No Total € found in {pdf_path}")
 
                 # Extract charge breakdowns
                 charge_patterns = [
@@ -738,8 +773,13 @@ class PdfParser:
                         except ValueError:
                             pass
 
+                if result["charges_breakdown"]:
+                    logger.debug(f"[ANTELOPE] Charges: {result['charges_breakdown']}")
+
         except Exception as e:
-            print(f"Error parsing Antelope invoice {pdf_path}: {e}")
+            logger.error(f"[ANTELOPE] Error parsing {pdf_path}: {e}")
+            import traceback
+            traceback.print_exc()
 
         return result
 

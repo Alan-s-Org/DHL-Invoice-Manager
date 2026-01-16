@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { startSync, startFetchOnly, startMatchParse, startFastSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync } from '../api'
+import { startSync, startFetchOnly, startMatchParse, startFastSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync, subscribeReparseProgress } from '../api'
 
 function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const [syncId, setSyncId] = useState(null)
@@ -8,7 +8,9 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const [error, setError] = useState(null)
   const [showConfig, setShowConfig] = useState(false)
   const [showMenu, setShowMenu] = useState(false)
+  const [reparseProgress, setReparseProgress] = useState(null)
   const eventSourceRef = useRef(null)
+  const reparseEventSourceRef = useRef(null)
   const queryClient = useQueryClient()
 
   // Get auto-sync config
@@ -145,8 +147,46 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
       if (eventSourceRef.current) {
         eventSourceRef.current.close()
       }
+      if (reparseEventSourceRef.current) {
+        reparseEventSourceRef.current.close()
+      }
     }
   }, [])
+
+  // Start reparse with streaming progress
+  const startReparse = (parseType) => {
+    setShowMenu(false)
+    setReparseProgress({ phase: 'starting', percent: 0 })
+
+    const es = subscribeReparseProgress(
+      parseType,
+      (data) => {
+        if (data.phase === 'completed') {
+          setReparseProgress({ phase: 'completed', results: data.results, elapsed: data.elapsed_seconds })
+          queryClient.invalidateQueries()
+          setTimeout(() => setReparseProgress(null), 5000)
+        } else if (data.phase === 'error') {
+          setError(data.error)
+          setReparseProgress(null)
+        } else if (data.completed !== undefined) {
+          setReparseProgress(prev => ({
+            ...prev,
+            percent: data.percent,
+            completed: data.completed,
+            total: data.total,
+            currentFile: data.current_file
+          }))
+        } else if (data.phase) {
+          setReparseProgress(prev => ({ ...prev, phase: data.phase, message: data.message }))
+        }
+      },
+      (error) => {
+        console.error('Reparse SSE error:', error)
+        setReparseProgress(null)
+      }
+    )
+    reparseEventSourceRef.current = es
+  }
 
   // Update auto-sync config
   const updateConfig = async (enabled, interval) => {
@@ -264,6 +304,17 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
                 </svg>
                 Sync Rapide
               </button>
+              <div className="border-t my-1" />
+              <button
+                onClick={() => startReparse('all')}
+                disabled={reparseProgress !== null}
+                className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2 disabled:opacity-50"
+              >
+                <svg className="w-4 h-4 text-purple-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+                Re-parser tout
+              </button>
             </div>
           )}
         </div>
@@ -342,6 +393,54 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
             <span>{error}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Reparse progress */}
+      {reparseProgress && reparseProgress.phase !== 'completed' && (
+        <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 shadow-sm text-sm">
+          <div className="flex justify-between items-center mb-2">
+            <span className="font-medium text-purple-700">
+              {reparseProgress.phase === 'fddq' ? 'Re-parsing FDDQ...' :
+               reparseProgress.phase === 'fret' ? 'Re-parsing FRET...' :
+               'Préparation...'}
+            </span>
+            <span className="text-purple-500 text-xs">{reparseProgress.percent || 0}%</span>
+          </div>
+
+          <div className="w-full bg-purple-200 rounded-full h-2 mb-2">
+            <div
+              className="bg-purple-600 h-2 rounded-full transition-all duration-300"
+              style={{ width: `${reparseProgress.percent || 0}%` }}
+            />
+          </div>
+
+          {reparseProgress.completed !== undefined && (
+            <p className="text-xs text-purple-600">
+              {reparseProgress.completed}/{reparseProgress.total} fichiers
+              {reparseProgress.currentFile && <span className="ml-2 text-purple-400 truncate">({reparseProgress.currentFile})</span>}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Reparse completed */}
+      {reparseProgress?.phase === 'completed' && (
+        <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 text-sm text-purple-700">
+          <div className="flex items-center gap-2">
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+            </svg>
+            <span>Re-parsing termine! ({reparseProgress.elapsed}s)</span>
+          </div>
+          <div className="mt-1 text-xs">
+            {reparseProgress.results?.fddq && (
+              <span className="mr-2">FDDQ: {reparseProgress.results.fddq.updated}/{reparseProgress.results.fddq.total} MAJ</span>
+            )}
+            {reparseProgress.results?.fret && (
+              <span>FRET: {reparseProgress.results.fret.updated}/{reparseProgress.results.fret.total} MAJ</span>
+            )}
           </div>
         </div>
       )}

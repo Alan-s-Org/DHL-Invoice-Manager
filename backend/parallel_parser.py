@@ -42,13 +42,18 @@ def _parse_ob_worker(pdf_path: str) -> Dict[str, Any]:
         return {"path": pdf_path, "data": None, "error": str(e)}
 
 
-def parse_fddq_batch(pdf_paths: List[str], max_workers: Optional[int] = None) -> Dict[str, Dict]:
+def parse_fddq_batch(
+    pdf_paths: List[str],
+    max_workers: Optional[int] = None,
+    progress_callback: Optional[callable] = None
+) -> Dict[str, Dict]:
     """
     Parse multiple FDDQ PDFs in parallel.
 
     Args:
         pdf_paths: List of PDF file paths to parse
         max_workers: Maximum number of parallel workers (default: CPU_COUNT)
+        progress_callback: Optional callback(completed, total, current_file) for progress updates
 
     Returns:
         Dictionary mapping pdf_path -> parsed data
@@ -57,9 +62,11 @@ def parse_fddq_batch(pdf_paths: List[str], max_workers: Optional[int] = None) ->
         return {}
 
     workers = max_workers or CPU_COUNT
-    logger.info(f"Parsing {len(pdf_paths)} FDDQ PDFs with {workers} workers")
+    total = len(pdf_paths)
+    logger.info(f"Parsing {total} FDDQ PDFs with {workers} workers")
 
     results = {}
+    completed = 0
 
     # Use ProcessPoolExecutor for CPU-bound PDF parsing
     with ProcessPoolExecutor(max_workers=workers) as executor:
@@ -69,9 +76,16 @@ def parse_fddq_batch(pdf_paths: List[str], max_workers: Optional[int] = None) ->
             try:
                 result = future.result()
                 results[result["path"]] = result
+                completed += 1
+                if progress_callback:
+                    progress_callback(completed, total, result["path"])
+                logger.debug(f"[FDDQ] Parsed {completed}/{total}: {result['path']}")
             except Exception as e:
                 path = futures[future]
                 results[path] = {"path": path, "data": None, "error": str(e)}
+                completed += 1
+                if progress_callback:
+                    progress_callback(completed, total, path)
 
     errors = sum(1 for r in results.values() if r["error"])
     logger.info(f"FDDQ parsing complete: {len(results) - errors} success, {errors} errors")
@@ -79,13 +93,18 @@ def parse_fddq_batch(pdf_paths: List[str], max_workers: Optional[int] = None) ->
     return results
 
 
-def parse_antelope_batch(pdf_paths: List[str], max_workers: Optional[int] = None) -> Dict[str, Dict]:
+def parse_antelope_batch(
+    pdf_paths: List[str],
+    max_workers: Optional[int] = None,
+    progress_callback: Optional[callable] = None
+) -> Dict[str, Dict]:
     """
     Parse multiple Antelope invoice PDFs in parallel.
 
     Args:
         pdf_paths: List of PDF file paths to parse
         max_workers: Maximum number of parallel workers (default: CPU_COUNT)
+        progress_callback: Optional callback(completed, total, current_file) for progress updates
 
     Returns:
         Dictionary mapping pdf_path -> parsed data
@@ -94,9 +113,11 @@ def parse_antelope_batch(pdf_paths: List[str], max_workers: Optional[int] = None
         return {}
 
     workers = max_workers or CPU_COUNT
-    logger.info(f"Parsing {len(pdf_paths)} Antelope PDFs with {workers} workers")
+    total = len(pdf_paths)
+    logger.info(f"Parsing {total} Antelope PDFs with {workers} workers")
 
     results = {}
+    completed = 0
 
     with ProcessPoolExecutor(max_workers=workers) as executor:
         futures = {executor.submit(_parse_antelope_worker, path): path for path in pdf_paths}
@@ -105,9 +126,16 @@ def parse_antelope_batch(pdf_paths: List[str], max_workers: Optional[int] = None
             try:
                 result = future.result()
                 results[result["path"]] = result
+                completed += 1
+                if progress_callback:
+                    progress_callback(completed, total, result["path"])
+                logger.debug(f"[ANTELOPE] Parsed {completed}/{total}: {result['path']}")
             except Exception as e:
                 path = futures[future]
                 results[path] = {"path": path, "data": None, "error": str(e)}
+                completed += 1
+                if progress_callback:
+                    progress_callback(completed, total, path)
 
     errors = sum(1 for r in results.values() if r["error"])
     logger.info(f"Antelope parsing complete: {len(results) - errors} success, {errors} errors")
@@ -115,13 +143,18 @@ def parse_antelope_batch(pdf_paths: List[str], max_workers: Optional[int] = None
     return results
 
 
-def parse_ob_batch(pdf_paths: List[str], max_workers: Optional[int] = None) -> Dict[str, Dict]:
+def parse_ob_batch(
+    pdf_paths: List[str],
+    max_workers: Optional[int] = None,
+    progress_callback: Optional[callable] = None
+) -> Dict[str, Dict]:
     """
     Parse multiple OB document PDFs in parallel.
 
     Args:
         pdf_paths: List of PDF file paths to parse
         max_workers: Maximum number of parallel workers (default: CPU_COUNT)
+        progress_callback: Optional callback(completed, total, current_file) for progress updates
 
     Returns:
         Dictionary mapping pdf_path -> parsed data
@@ -130,9 +163,11 @@ def parse_ob_batch(pdf_paths: List[str], max_workers: Optional[int] = None) -> D
         return {}
 
     workers = max_workers or CPU_COUNT
-    logger.info(f"Parsing {len(pdf_paths)} OB PDFs with {workers} workers")
+    total = len(pdf_paths)
+    logger.info(f"Parsing {total} OB PDFs with {workers} workers")
 
     results = {}
+    completed = 0
 
     with ProcessPoolExecutor(max_workers=workers) as executor:
         futures = {executor.submit(_parse_ob_worker, path): path for path in pdf_paths}
@@ -141,9 +176,16 @@ def parse_ob_batch(pdf_paths: List[str], max_workers: Optional[int] = None) -> D
             try:
                 result = future.result()
                 results[result["path"]] = result
+                completed += 1
+                if progress_callback:
+                    progress_callback(completed, total, result["path"])
+                logger.debug(f"[OB] Parsed {completed}/{total}: {result['path']}")
             except Exception as e:
                 path = futures[future]
                 results[path] = {"path": path, "data": None, "error": str(e)}
+                completed += 1
+                if progress_callback:
+                    progress_callback(completed, total, path)
 
     errors = sum(1 for r in results.values() if r["error"])
     logger.info(f"OB parsing complete: {len(results) - errors} success, {errors} errors")
