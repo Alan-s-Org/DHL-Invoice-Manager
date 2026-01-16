@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link } from 'react-router-dom'
-import { fetchFretInvoice, getFretPdfUrl, getDocumentPdfUrl, getFddqPdfUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof } from '../api'
+import { fetchFretInvoice, fetchFretShipments, getFretPdfUrl, getDocumentPdfUrl, getFddqPdfUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
 
@@ -18,6 +18,13 @@ function InvoiceDetail() {
   const { data, isLoading, error } = useQuery({
     queryKey: ['fret-invoice', id],
     queryFn: () => fetchFretInvoice(id),
+  })
+
+  // Fetch shipments with EUR conversion
+  const { data: shipmentsData } = useQuery({
+    queryKey: ['fret-shipments', id],
+    queryFn: () => fetchFretShipments(id),
+    enabled: !!id,
   })
 
   const uploadMutation = useMutation({
@@ -272,115 +279,143 @@ function InvoiceDetail() {
         </div>
       )}
 
-      {/* AWB entries - Shipment Details */}
-      {awb_entries.length > 0 && (
+      {/* Shipments with EUR conversion */}
+      {shipmentsData?.shipments?.length > 0 && (
         <div className="card">
-          <div className="card-header">
-            Expeditions ({awb_entries.length})
+          <div className="card-header flex items-center justify-between">
+            <span>Expeditions ({shipmentsData.shipments.length})</span>
+            <span className="text-xs text-gray-500">
+              Taux: 1 USD = {shipmentsData.exchange_rate?.usd_to_eur?.toFixed(4)} EUR
+            </span>
           </div>
+
+          {/* Totals summary */}
+          <div className="bg-gray-50 border-b px-4 py-3">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+              <div>
+                <span className="text-gray-500 text-xs block">FRET (USD)</span>
+                <span className="font-bold">${shipmentsData.totals?.fret_usd?.toFixed(2)}</span>
+              </div>
+              <div>
+                <span className="text-gray-500 text-xs block">FRET (EUR)</span>
+                <span className="font-bold">{formatCurrency(shipmentsData.totals?.fret_eur)}</span>
+              </div>
+              <div>
+                <span className="text-gray-500 text-xs block">FDDQ Total</span>
+                <span className="font-bold">{formatCurrency(shipmentsData.totals?.fddq_eur)}</span>
+              </div>
+              <div>
+                <span className="text-gray-500 text-xs block">TOTAL</span>
+                <span className="font-bold text-lg text-green-700">{formatCurrency(shipmentsData.totals?.grand_total_eur)}</span>
+              </div>
+            </div>
+          </div>
+
           <div className="divide-y">
-            {awb_entries.map((entry, idx) => (
+            {shipmentsData.shipments.map((shipment, idx) => (
               <div key={idx} className="p-4">
                 {/* Header with AWB and route */}
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <div className="flex items-center gap-3">
                     <Link
-                      to={`/search?awb=${entry.awb_number}`}
+                      to={`/search?awb=${shipment.awb_number}`}
                       className="font-mono text-lg text-dhl-red hover:underline font-bold"
                     >
-                      {entry.awb_number}
+                      {shipment.awb_number}
                     </Link>
                     <span className="text-gray-400">|</span>
                     <span className="font-mono text-sm">
-                      <span className="font-bold">{entry.origin}</span>
+                      <span className="font-bold">{shipment.origin}</span>
                       <span className="mx-1 text-gray-400">→</span>
-                      <span className="font-bold">{entry.destination}</span>
+                      <span className="font-bold">{shipment.destination}</span>
                     </span>
-                    {entry.document_type && (
-                      <span className={`badge text-xs ${entry.document_type === 'OB' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
-                        {entry.document_type}
+                    {shipment.document_type && (
+                      <span className={`badge text-xs ${shipment.document_type === 'OB' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
+                        {shipment.document_type}
                       </span>
                     )}
                   </div>
                   <div className="text-sm text-gray-500">
-                    {formatDate(entry.date)}
+                    {formatDate(shipment.date)}
                   </div>
                 </div>
 
-                {/* Details grid */}
-                <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3 text-sm">
+                {/* Shipment details */}
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-sm mb-3">
                   <div>
                     <span className="text-gray-500 text-xs block">Pieces</span>
-                    <span className="font-medium">{entry.pieces || '-'}</span>
+                    <span className="font-medium">{shipment.pieces || '-'}</span>
                   </div>
                   <div>
                     <span className="text-gray-500 text-xs block">Poids</span>
-                    <span className="font-medium">{entry.weight ? `${entry.weight} kg` : '-'}</span>
-                  </div>
-                  <div>
-                    <span className="text-gray-500 text-xs block">Poids taxable</span>
-                    <span className="font-medium">{entry.chargeable_weight ? `${entry.chargeable_weight} kg` : '-'}</span>
+                    <span className="font-medium">{shipment.weight_kg ? `${shipment.weight_kg} kg` : '-'}</span>
                   </div>
                   <div>
                     <span className="text-gray-500 text-xs block">Service</span>
-                    <span className="font-medium">{entry.service_type || entry.product_code || '-'}</span>
+                    <span className="font-medium">{shipment.service_type || '-'}</span>
                   </div>
                   <div>
-                    <span className="text-gray-500 text-xs block">Frais transport</span>
-                    <span className="font-medium">{entry.freight_charges ? formatCurrency(entry.freight_charges, entry.currency || 'USD') : '-'}</span>
+                    <span className="text-gray-500 text-xs block">Expediteur</span>
+                    <span className="font-medium text-xs">{shipment.shipper || '-'}</span>
                   </div>
                   <div>
-                    <span className="text-gray-500 text-xs block">Total</span>
-                    <span className="font-bold text-green-700">{entry.total ? formatCurrency(entry.total, entry.currency || 'USD') : '-'}</span>
+                    <span className="text-gray-500 text-xs block">Destinataire</span>
+                    <span className="font-medium text-xs">{shipment.consignee || '-'}</span>
                   </div>
                 </div>
 
-                {/* Shipper / Consignee */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-3 pt-3 border-t border-gray-100">
-                  <div className="bg-gray-50 rounded-lg p-3">
-                    <span className="text-xs text-gray-500 font-medium block mb-1">EXPEDITEUR</span>
-                    {entry.shipper?.name ? (
-                      <>
-                        <p className="font-medium text-sm">{entry.shipper.name}</p>
-                        {entry.shipper.address && (
-                          <p className="text-xs text-gray-600 mt-0.5">{entry.shipper.address}</p>
-                        )}
-                        {entry.shipper.country && (
-                          <p className="text-xs text-gray-500 mt-0.5">{entry.shipper.city} {entry.shipper.country}</p>
-                        )}
-                      </>
-                    ) : (
-                      <p className="text-gray-400 text-sm">Non disponible</p>
-                    )}
+                {/* Costs breakdown */}
+                <div className="bg-gray-50 rounded-lg p-3 mt-2">
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                    <div>
+                      <span className="text-gray-500 text-xs block">FRET (Transport)</span>
+                      <div>
+                        <span className="font-medium">${shipment.fret_cost?.usd?.toFixed(2)}</span>
+                        <span className="text-gray-400 mx-1">=</span>
+                        <span className="font-bold text-blue-700">{formatCurrency(shipment.fret_cost?.eur)}</span>
+                      </div>
+                    </div>
+                    <div>
+                      <span className="text-gray-500 text-xs block">FDDQ (Droit de quai)</span>
+                      <span className="font-bold text-yellow-700">{formatCurrency(shipment.fddq_total_eur)}</span>
+                      {shipment.fddq_invoices?.length > 0 && (
+                        <span className="text-xs text-gray-500 ml-1">
+                          ({shipment.fddq_invoices.length} facture{shipment.fddq_invoices.length > 1 ? 's' : ''})
+                        </span>
+                      )}
+                    </div>
+                    <div className="col-span-2 md:col-span-2">
+                      <span className="text-gray-500 text-xs block">TOTAL ENVOI</span>
+                      <span className="font-bold text-lg text-green-700">{formatCurrency(shipment.total_cost_eur)}</span>
+                    </div>
                   </div>
-                  <div className="bg-gray-50 rounded-lg p-3">
-                    <span className="text-xs text-gray-500 font-medium block mb-1">DESTINATAIRE</span>
-                    {entry.consignee?.name ? (
-                      <>
-                        <p className="font-medium text-sm">{entry.consignee.name}</p>
-                        {entry.consignee.address && (
-                          <p className="text-xs text-gray-600 mt-0.5">{entry.consignee.address}</p>
-                        )}
-                        {entry.consignee.country && (
-                          <p className="text-xs text-gray-500 mt-0.5">{entry.consignee.city} {entry.consignee.country}</p>
-                        )}
-                      </>
-                    ) : (
-                      <p className="text-gray-400 text-sm">Non disponible</p>
-                    )}
-                  </div>
+
+                  {/* FDDQ details */}
+                  {shipment.fddq_invoices?.length > 0 && (
+                    <div className="mt-2 pt-2 border-t border-gray-200">
+                      <span className="text-xs text-gray-500 block mb-1">Factures FDDQ associees:</span>
+                      <div className="flex flex-wrap gap-2">
+                        {shipment.fddq_invoices.map((fddq) => (
+                          <button
+                            key={fddq.id}
+                            onClick={() => openPdf(getFddqPdfUrl(fddq.id), fddq.invoice_number + '.pdf')}
+                            className="inline-flex items-center gap-1 text-xs bg-yellow-100 text-yellow-800 px-2 py-1 rounded hover:bg-yellow-200"
+                          >
+                            <span>{fddq.invoice_number}</span>
+                            <span className="font-medium">{formatCurrency(fddq.amount_eur)}</span>
+                            <span className={`w-2 h-2 rounded-full ${fddq.status === 'paid' ? 'bg-green-500' : 'bg-red-500'}`}></span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                {/* Description / Reference */}
-                {(entry.description || entry.reference) && (
-                  <div className="mt-2 text-xs">
-                    {entry.description && (
-                      <p className="text-gray-600"><span className="text-gray-500">Description:</span> {entry.description}</p>
-                    )}
-                    {entry.reference && (
-                      <p className="text-gray-600"><span className="text-gray-500">Reference:</span> {entry.reference}</p>
-                    )}
-                  </div>
+                {/* Description */}
+                {shipment.description && (
+                  <p className="mt-2 text-xs text-gray-600">
+                    <span className="text-gray-500">Description:</span> {shipment.description}
+                  </p>
                 )}
               </div>
             ))}

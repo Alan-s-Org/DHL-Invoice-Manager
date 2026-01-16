@@ -23,6 +23,7 @@ from .models import (
 from .matcher import InvoiceMatcher
 from .odoo_client import OdooClient
 from .pdf_parser import PdfParser
+from .exchange_rate import get_usd_eur_rate, usd_to_eur, get_cached_rate
 from pydantic import BaseModel
 
 load_dotenv()
@@ -783,6 +784,229 @@ def get_all_matches(db: Session = Depends(get_db)):
 def health_check():
     """Health check endpoint."""
     return {"status": "healthy", "timestamp": datetime.utcnow().isoformat()}
+
+
+# ============== Exchange Rate ==============
+
+@app.get("/api/exchange-rate")
+async def get_exchange_rate():
+    """Get current USD/EUR exchange rate."""
+    rate = await get_usd_eur_rate()
+    return {
+        "usd_to_eur": rate,
+        "eur_to_usd": round(1 / rate, 4) if rate else None,
+        "timestamp": datetime.utcnow().isoformat()
+    }
+
+
+# ============== Shipments Grouped View ==============
+
+@app.get("/api/shipments")
+async def get_shipments_grouped(
+    fret_id: Optional[int] = Query(None, description="Filter by FRET invoice ID"),
+    db: Session = Depends(get_db)
+):
+    """
+    Get shipments grouped by AWB with their associated FRET and FDDQ invoices.
+    Includes USD to EUR conversion.
+    """
+    rate = await get_usd_eur_rate()
+
+    # Build query based on filters
+    if fret_id:
+        # Get AWB entries for a specific FRET invoice
+        fret = db.query(FretInvoice).filter(FretInvoice.id == fret_id).first()
+        if not fret:
+            raise HTTPException(status_code=404, detail="FRET invoice not found")
+
+        awb_entries = []
+        for doc in fret.documents:
+            awb_entries.extend(doc.awb_entries)
+    else:
+        # Get all AWB entries
+        awb_entries = db.query(AwbEntry).order_by(AwbEntry.shipment_date.desc()).limit(100).all()
+
+    shipments = []
+    for entry in awb_entries:
+        # Get the FRET invoice for this AWB
+        fret_invoice = None
+        if entry.fret_document and entry.fret_document.fret_invoice:
+            fret = entry.fret_document.fret_invoice
+            fret_invoice = {
+                "id": fret.id,
+                "invoice_number": fret.invoice_number,
+                "invoice_date": fret.invoice_date.isoformat() if fret.invoice_date else None,
+                "amount": float(fret.amount) if fret.amount else None,
+                "status": fret.status
+            }
+
+        # Get matching FDDQ invoices via AWB number
+        fddq_invoices = db.query(FddqInvoice).filter(
+            FddqInvoice.awb_number == entry.awb_number
+        ).all()
+
+        fddq_list = []
+        for fddq in fddq_invoices:
+            fddq_list.append({
+                "id": fddq.id,
+                "invoice_number": fddq.invoice_number,
+                "invoice_date": fddq.invoice_date.isoformat() if fddq.invoice_date else None,
+                "amount_eur": float(fddq.amount) if fddq.amount else None,
+                "customs_value": float(fddq.customs_value) if fddq.customs_value else None,
+                "status": fddq.status
+            })
+
+        # Calculate totals
+        total_usd = float(entry.total_amount) if entry.total_amount else 0
+        total_eur = usd_to_eur(total_usd, rate) if total_usd else 0
+        fddq_total = sum(f["amount_eur"] or 0 for f in fddq_list)
+
+        shipments.append({
+            "id": entry.id,
+            "awb_number": entry.awb_number,
+            "date": entry.shipment_date.isoformat() if entry.shipment_date else None,
+            "route": {
+                "origin": entry.origin,
+                "destination": entry.destination
+            },
+            "details": {
+                "pieces": entry.pieces,
+                "weight_kg": float(entry.weight) if entry.weight else None,
+                "chargeable_weight_kg": float(entry.chargeable_weight) if entry.chargeable_weight else None,
+                "dimensions": entry.dimensions,
+                "service_type": entry.service_type,
+                "product_code": entry.product_code,
+                "description": entry.description,
+                "reference": entry.reference
+            },
+            "shipper": {
+                "name": entry.shipper_name,
+                "address": entry.shipper_address,
+                "city": entry.shipper_city,
+                "country": entry.shipper_country
+            },
+            "consignee": {
+                "name": entry.consignee_name,
+                "address": entry.consignee_address,
+                "city": entry.consignee_city,
+                "country": entry.consignee_country
+            },
+            "costs": {
+                "freight_usd": float(entry.freight_charges) if entry.freight_charges else None,
+                "freight_eur": usd_to_eur(float(entry.freight_charges), rate) if entry.freight_charges else None,
+                "discount_usd": float(entry.discount) if entry.discount else None,
+                "discount_eur": usd_to_eur(float(entry.discount), rate) if entry.discount else None,
+                "total_usd": total_usd,
+                "total_eur": total_eur,
+                "fddq_total_eur": fddq_total,
+                "grand_total_eur": total_eur + fddq_total
+            },
+            "fret_invoice": fret_invoice,
+            "fddq_invoices": fddq_list,
+            "document": {
+                "id": entry.fret_document.id if entry.fret_document else None,
+                "name": entry.fret_document.document_name if entry.fret_document else None,
+                "type": entry.fret_document.document_type if entry.fret_document else None
+            }
+        })
+
+    return {
+        "exchange_rate": {
+            "usd_to_eur": rate,
+            "timestamp": datetime.utcnow().isoformat()
+        },
+        "shipments": shipments,
+        "total_count": len(shipments)
+    }
+
+
+@app.get("/api/fret/{fret_id}/shipments")
+async def get_fret_shipments(fret_id: int, db: Session = Depends(get_db)):
+    """
+    Get all shipments (AWB entries) for a specific FRET invoice with EUR conversion.
+    Shows a clear breakdown of each shipment with its associated FDDQ.
+    """
+    fret = db.query(FretInvoice).filter(FretInvoice.id == fret_id).first()
+    if not fret:
+        raise HTTPException(status_code=404, detail="FRET invoice not found")
+
+    rate = await get_usd_eur_rate()
+
+    # Collect all AWB entries from all documents
+    shipments = []
+    total_fret_usd = 0
+    total_fret_eur = 0
+    total_fddq_eur = 0
+
+    for doc in fret.documents:
+        for entry in doc.awb_entries:
+            # Get matching FDDQ
+            fddq_invoices = db.query(FddqInvoice).filter(
+                FddqInvoice.awb_number == entry.awb_number
+            ).all()
+
+            fddq_list = []
+            shipment_fddq_total = 0
+            for fddq in fddq_invoices:
+                amount = float(fddq.amount) if fddq.amount else 0
+                shipment_fddq_total += amount
+                fddq_list.append({
+                    "id": fddq.id,
+                    "invoice_number": fddq.invoice_number,
+                    "ddq_reference": fddq.ddq_reference,
+                    "amount_eur": amount,
+                    "customs_value": float(fddq.customs_value) if fddq.customs_value else None,
+                    "status": fddq.status
+                })
+
+            fret_usd = float(entry.total_amount) if entry.total_amount else 0
+            fret_eur = usd_to_eur(fret_usd, rate)
+
+            total_fret_usd += fret_usd
+            total_fret_eur += fret_eur
+            total_fddq_eur += shipment_fddq_total
+
+            shipments.append({
+                "awb_number": entry.awb_number,
+                "date": entry.shipment_date.isoformat() if entry.shipment_date else None,
+                "origin": entry.origin,
+                "destination": entry.destination,
+                "pieces": entry.pieces,
+                "weight_kg": float(entry.weight) if entry.weight else None,
+                "service_type": entry.service_type or entry.product_code,
+                "shipper": entry.shipper_name,
+                "consignee": entry.consignee_name,
+                "description": entry.description,
+                "fret_cost": {
+                    "usd": fret_usd,
+                    "eur": fret_eur
+                },
+                "fddq_invoices": fddq_list,
+                "fddq_total_eur": shipment_fddq_total,
+                "total_cost_eur": fret_eur + shipment_fddq_total,
+                "document_type": doc.document_type
+            })
+
+    return {
+        "fret_invoice": {
+            "id": fret.id,
+            "invoice_number": fret.invoice_number,
+            "invoice_date": fret.invoice_date.isoformat() if fret.invoice_date else None,
+            "status": fret.status
+        },
+        "exchange_rate": {
+            "usd_to_eur": rate,
+            "timestamp": datetime.utcnow().isoformat()
+        },
+        "shipments": shipments,
+        "totals": {
+            "shipment_count": len(shipments),
+            "fret_usd": total_fret_usd,
+            "fret_eur": total_fret_eur,
+            "fddq_eur": total_fddq_eur,
+            "grand_total_eur": total_fret_eur + total_fddq_eur
+        }
+    }
 
 
 # ============== Debug Endpoint ==============

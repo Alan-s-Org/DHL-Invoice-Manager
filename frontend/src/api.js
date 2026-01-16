@@ -114,6 +114,18 @@ export const getExportUrl = (type, params = {}) => {
   return `${API_BASE}/accounting/export?${searchParams.toString()}`
 }
 
+// Exchange Rate
+export const fetchExchangeRate = () => fetchApi('/exchange-rate')
+
+// Shipments with EUR conversion
+export const fetchFretShipments = (fretId) => fetchApi(`/fret/${fretId}/shipments`)
+export const fetchShipments = (params = {}) => {
+  const searchParams = new URLSearchParams()
+  if (params.fret_id) searchParams.set('fret_id', params.fret_id)
+  const query = searchParams.toString()
+  return fetchApi(`/shipments${query ? `?${query}` : ''}`)
+}
+
 // Notes
 export const fetchInvoiceNotes = (invoiceType, invoiceId) =>
   fetchApi(`/notes/${invoiceType}/${invoiceId}`)
