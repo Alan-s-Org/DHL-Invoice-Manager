@@ -73,61 +73,123 @@ class OdooClient:
 
         invoices = []
 
-        # Navigate to portal invoices page
-        await self.page.goto(f"{ODOO_URL}/my/invoices")
-        await self.page.wait_for_load_state("networkidle")
+        # Navigate to portal invoices page - get all pages
+        page_num = 1
+        while True:
+            url = f"{ODOO_URL}/my/invoices?page={page_num}"
+            await self.page.goto(url)
+            await self.page.wait_for_load_state("networkidle")
 
-        # Get all invoice rows
-        invoice_elements = await self.page.query_selector_all("table tbody tr")
+            # Get all invoice rows
+            invoice_elements = await self.page.query_selector_all("table tbody tr")
 
-        for row in invoice_elements:
-            try:
-                # Extract invoice data from row
-                cells = await row.query_selector_all("td")
-                if len(cells) < 4:
+            if not invoice_elements:
+                break
+
+            page_invoices = []
+            for row in invoice_elements:
+                try:
+                    invoice_data = await self._parse_invoice_row(row, invoice_type)
+                    if invoice_data:
+                        page_invoices.append(invoice_data)
+                except Exception as e:
+                    print(f"Error parsing invoice row: {e}")
                     continue
 
-                invoice_link = await row.query_selector("a")
-                if not invoice_link:
-                    continue
+            if not page_invoices:
+                break
 
-                invoice_number = await invoice_link.inner_text()
-                invoice_number = invoice_number.strip()
+            invoices.extend(page_invoices)
+            page_num += 1
 
-                # Filter by type if specified
-                if invoice_type == "fret" and not invoice_number.startswith("DHL"):
-                    continue
-                if invoice_type == "fddq" and not invoice_number.startswith("FDDQ"):
-                    continue
-
-                # Get invoice URL
-                href = await invoice_link.get_attribute("href")
-                odoo_id = None
-                if href:
-                    match = re.search(r"/my/invoices/(\d+)", href)
-                    if match:
-                        odoo_id = int(match.group(1))
-
-                # Extract other cells
-                date_text = await cells[1].inner_text() if len(cells) > 1 else ""
-                due_date_text = await cells[2].inner_text() if len(cells) > 2 else ""
-                amount_text = await cells[3].inner_text() if len(cells) > 3 else ""
-                status_text = await cells[4].inner_text() if len(cells) > 4 else ""
-
-                invoices.append({
-                    "invoice_number": invoice_number,
-                    "odoo_id": odoo_id,
-                    "invoice_date": self._parse_date(date_text),
-                    "due_date": self._parse_date(due_date_text),
-                    "amount": self._parse_amount(amount_text),
-                    "status": self._parse_status(status_text),
-                    "url": href
-                })
-            except Exception as e:
-                print(f"Error parsing invoice row: {e}")
-                continue
+            # Safety limit
+            if page_num > 50:
+                break
 
         return invoices
+
+    async def _parse_invoice_row(self, row, invoice_type: str) -> Optional[dict]:
+        """Parse a single invoice row from the table."""
+        cells = await row.query_selector_all("td")
+        if len(cells) < 3:
+            return None
+
+        invoice_link = await row.query_selector("a")
+        if not invoice_link:
+            return None
+
+        invoice_number = await invoice_link.inner_text()
+        invoice_number = invoice_number.strip()
+
+        # Filter by type if specified
+        if invoice_type == "fret" and not invoice_number.startswith("DHL"):
+            return None
+        if invoice_type == "fddq" and not invoice_number.startswith("FDDQ"):
+            return None
+
+        # Get invoice URL and ID
+        href = await invoice_link.get_attribute("href")
+        odoo_id = None
+        if href:
+            match = re.search(r"/my/invoices/(\d+)", href)
+            if match:
+                odoo_id = int(match.group(1))
+
+        # Extract cells - Odoo portal typically has:
+        # Invoice Number | Invoice Date | Due Date | Amount | Status
+        # Or sometimes: Invoice Number | Date | Amount | Status
+        cell_texts = []
+        for cell in cells:
+            text = await cell.inner_text()
+            cell_texts.append(text.strip())
+
+        # Try to determine column layout
+        invoice_date = None
+        due_date = None
+        amount = None
+        status = "unpaid"
+
+        # Look for status badge in row
+        status_badge = await row.query_selector(".badge, .label, .o_payment_state, span.text-muted, span.text-success, span.text-danger, span.text-warning")
+        if status_badge:
+            status_text = await status_badge.inner_text()
+            status = self._parse_status(status_text)
+
+        # Parse cells based on content
+        for i, text in enumerate(cell_texts):
+            # Skip first cell (invoice number)
+            if i == 0:
+                continue
+
+            # Try to parse as date
+            parsed_date = self._parse_date(text)
+            if parsed_date:
+                if not invoice_date:
+                    invoice_date = parsed_date
+                elif not due_date:
+                    due_date = parsed_date
+                continue
+
+            # Try to parse as amount
+            if "€" in text or "EUR" in text or re.match(r"[\d\s,\.]+", text):
+                parsed_amount = self._parse_amount(text)
+                if parsed_amount is not None and parsed_amount > 0:
+                    amount = parsed_amount
+                    continue
+
+            # Check for status keywords
+            if any(kw in text.lower() for kw in ["payé", "paid", "impayé", "unpaid", "retard", "overdue", "attente", "pending", "en cours"]):
+                status = self._parse_status(text)
+
+        return {
+            "invoice_number": invoice_number,
+            "odoo_id": odoo_id,
+            "invoice_date": invoice_date,
+            "due_date": due_date,
+            "amount": amount,
+            "status": status,
+            "url": href
+        }
 
     async def get_invoice_details(self, odoo_id: int) -> dict:
         """
@@ -148,28 +210,114 @@ class OdooClient:
         details = {
             "odoo_id": odoo_id,
             "documents": [],
-            "line_items": []
+            "line_items": [],
+            "status": None,
+            "amount_total": None,
+            "amount_untaxed": None,
+            "amount_tax": None,
+            "currency": "EUR",
+            "partner_name": None,
+            "payment_state": None,
         }
 
+        # Get full page text for pattern matching
+        page_text = await self.page.inner_text("body")
+
         # Extract invoice header info
-        header = await self.page.query_selector(".card-header, .o_portal_sidebar")
+        header = await self.page.query_selector(".card-header, .o_portal_sidebar, #portal_sidebar")
         if header:
             header_text = await header.inner_text()
+            page_text = header_text + "\n" + page_text
 
-            # Try to extract sequence number (for FRET invoices)
-            seq_match = re.search(r"(SBHIR\d+)", header_text)
-            if seq_match:
-                details["sequence_number"] = seq_match.group(1)
+        # Try to extract sequence number (for FRET invoices)
+        seq_match = re.search(r"(SBHIR\d+)", page_text)
+        if seq_match:
+            details["sequence_number"] = seq_match.group(1)
 
-            # Try to extract AWB (for FDDQ invoices)
-            awb_match = re.search(r"AWB[:\s]*(\d{10})", header_text)
-            if awb_match:
-                details["awb_number"] = awb_match.group(1)
+        # Try to extract AWB (for FDDQ invoices)
+        awb_match = re.search(r"AWB[:\s]*(\d{10})", page_text, re.IGNORECASE)
+        if awb_match:
+            details["awb_number"] = awb_match.group(1)
 
-            # Try to extract DDQ reference
-            ddq_match = re.search(r"(DDQ\d+-\d+)", header_text)
-            if ddq_match:
-                details["ddq_reference"] = ddq_match.group(1)
+        # Try to extract DDQ reference
+        ddq_match = re.search(r"(DDQ\d+-\d+)", page_text)
+        if ddq_match:
+            details["ddq_reference"] = ddq_match.group(1)
+
+        # Extract payment status from various possible elements
+        status_selectors = [
+            ".o_portal_sidebar .badge",
+            "#portal_sidebar .badge",
+            ".card-header .badge",
+            "span.badge",
+            ".o_payment_state",
+        ]
+        for selector in status_selectors:
+            status_elem = await self.page.query_selector(selector)
+            if status_elem:
+                status_text = await status_elem.inner_text()
+                details["payment_state"] = status_text.strip()
+                details["status"] = self._parse_status(status_text)
+                break
+
+        # Extract amounts from the page
+        # Look for Total, Subtotal, Tax patterns
+        total_patterns = [
+            (r"Total\s*[:\s]*([€\d\s,\.]+)", "amount_total"),
+            (r"Montant\s+Total\s*[:\s]*([€\d\s,\.]+)", "amount_total"),
+            (r"Total\s+TTC\s*[:\s]*([€\d\s,\.]+)", "amount_total"),
+            (r"Total\s+HT\s*[:\s]*([€\d\s,\.]+)", "amount_untaxed"),
+            (r"Sous-?total\s*[:\s]*([€\d\s,\.]+)", "amount_untaxed"),
+            (r"TVA\s*[:\s]*([€\d\s,\.]+)", "amount_tax"),
+            (r"Taxes?\s*[:\s]*([€\d\s,\.]+)", "amount_tax"),
+        ]
+
+        for pattern, field in total_patterns:
+            match = re.search(pattern, page_text, re.IGNORECASE)
+            if match and details[field] is None:
+                amount = self._parse_amount(match.group(1))
+                if amount is not None:
+                    details[field] = amount
+
+        # Extract partner/customer name
+        partner_patterns = [
+            r"Client\s*[:\s]*([^\n]+)",
+            r"Facturé\s+à\s*[:\s]*([^\n]+)",
+            r"Destinataire\s*[:\s]*([^\n]+)",
+        ]
+        for pattern in partner_patterns:
+            match = re.search(pattern, page_text, re.IGNORECASE)
+            if match:
+                details["partner_name"] = match.group(1).strip()
+                break
+
+        # Extract line items from table
+        line_items_table = await self.page.query_selector("table.table tbody, #portal_sale_content table tbody")
+        if line_items_table:
+            rows = await line_items_table.query_selector_all("tr")
+            for row in rows:
+                cells = await row.query_selector_all("td")
+                if len(cells) >= 2:
+                    item = {}
+                    texts = []
+                    for cell in cells:
+                        text = await cell.inner_text()
+                        texts.append(text.strip())
+
+                    if texts:
+                        item["description"] = texts[0]
+                        for t in texts[1:]:
+                            amt = self._parse_amount(t)
+                            if amt is not None:
+                                if "quantity" not in item and amt == int(amt):
+                                    item["quantity"] = int(amt)
+                                elif "unit_price" not in item:
+                                    item["unit_price"] = amt
+                                else:
+                                    item["subtotal"] = amt
+
+                        if item.get("description"):
+                            details["line_items"].append(item)
 
         # Extract attached documents
         doc_links = await self.page.query_selector_all('a[href*="/web/content/"]')
@@ -238,7 +386,7 @@ class OdooClient:
     def _parse_date(self, date_str: str) -> Optional[datetime]:
         """Parse date string to datetime."""
         date_str = date_str.strip()
-        for fmt in ["%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"]:
+        for fmt in ["%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d %b %Y", "%d %B %Y"]:
             try:
                 return datetime.strptime(date_str, fmt)
             except ValueError:
@@ -249,10 +397,27 @@ class OdooClient:
         """Parse amount string to float."""
         try:
             # Remove currency symbols and spaces
-            cleaned = re.sub(r"[€$\s]", "", amount_str)
-            # Handle European format (comma as decimal separator)
-            cleaned = cleaned.replace(",", ".")
-            # Take the last number if there are multiple
+            cleaned = re.sub(r"[€$EUR\s]", "", amount_str, flags=re.IGNORECASE)
+            # Handle European format (space as thousands, comma as decimal)
+            # First, remove spaces used as thousands separator
+            cleaned = cleaned.replace(" ", "")
+            # If there's both comma and dot, determine which is decimal
+            if "," in cleaned and "." in cleaned:
+                # European: 1.234,56 -> 1234.56
+                if cleaned.rfind(",") > cleaned.rfind("."):
+                    cleaned = cleaned.replace(".", "").replace(",", ".")
+                # US: 1,234.56 -> 1234.56
+                else:
+                    cleaned = cleaned.replace(",", "")
+            elif "," in cleaned:
+                # Could be European decimal or thousands
+                # If after comma there are exactly 2 digits at end, it's decimal
+                if re.search(r",\d{2}$", cleaned):
+                    cleaned = cleaned.replace(",", ".")
+                else:
+                    cleaned = cleaned.replace(",", "")
+
+            # Extract the number
             numbers = re.findall(r"-?[\d.]+", cleaned)
             if numbers:
                 return float(numbers[-1])
@@ -261,14 +426,29 @@ class OdooClient:
         return None
 
     def _parse_status(self, status_str: str) -> str:
-        """Parse status string."""
+        """Parse status string to normalized status."""
         status_str = status_str.strip().lower()
-        if "payé" in status_str or "paid" in status_str:
+
+        # Paid statuses
+        if any(kw in status_str for kw in ["payé", "paid", "réglé", "settled", "acquitté"]):
             return "paid"
-        elif "en attente" in status_str or "pending" in status_str:
-            return "pending"
-        elif "retard" in status_str or "overdue" in status_str:
+
+        # Partial payment
+        if any(kw in status_str for kw in ["partiel", "partial"]):
+            return "partial"
+
+        # Overdue
+        if any(kw in status_str for kw in ["retard", "overdue", "échu", "en retard"]):
             return "overdue"
+
+        # Pending/waiting
+        if any(kw in status_str for kw in ["attente", "pending", "en cours", "waiting"]):
+            return "pending"
+
+        # Reversed/refunded
+        if any(kw in status_str for kw in ["annul", "reversed", "refund", "avoir", "remboursé"]):
+            return "reversed"
+
         return "unpaid"
 
 
@@ -279,7 +459,7 @@ async def test_connection():
         invoices = await client.get_invoices_list()
         print(f"Found {len(invoices)} invoices")
         for inv in invoices[:5]:
-            print(f"  - {inv['invoice_number']}: {inv['amount']}€")
+            print(f"  - {inv['invoice_number']}: {inv['amount']}€ - {inv['status']}")
 
 
 if __name__ == "__main__":

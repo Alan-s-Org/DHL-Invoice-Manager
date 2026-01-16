@@ -18,11 +18,15 @@ class FretInvoice(Base):
     sequence_number = Column(String(50))  # ex: SBHIR00010165
     invoice_date = Column(Date)
     due_date = Column(Date)
-    amount = Column(Numeric(10, 2))
+    amount = Column(Numeric(10, 2))  # Total TTC
+    amount_untaxed = Column(Numeric(10, 2))  # Total HT
+    amount_tax = Column(Numeric(10, 2))  # TVA
     currency = Column(String(3), default="EUR")
-    status = Column(String(20))  # paid/unpaid
+    odoo_status = Column(String(20))  # Status from Odoo (paid/unpaid/overdue)
+    status = Column(String(20))  # Computed status (can be overridden by payment proof)
     odoo_id = Column(Integer)
     pdf_path = Column(String(500))
+    partner_name = Column(String(200))  # Client name
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, onupdate=datetime.utcnow)
 
@@ -92,11 +96,15 @@ class FddqInvoice(Base):
     customs_value = Column(Numeric(10, 2))
     invoice_date = Column(Date)
     due_date = Column(Date)
-    amount = Column(Numeric(10, 2))
+    amount = Column(Numeric(10, 2))  # Total TTC
+    amount_untaxed = Column(Numeric(10, 2))  # Total HT
+    amount_tax = Column(Numeric(10, 2))  # TVA
     currency = Column(String(3), default="EUR")
-    status = Column(String(20))
+    odoo_status = Column(String(20))  # Status from Odoo
+    status = Column(String(20))  # Computed status (can be overridden)
     shipper_name = Column(String(200))
     shipper_address = Column(Text)
+    partner_name = Column(String(200))  # Client name
     odoo_id = Column(Integer)
     pdf_path = Column(String(500))
     created_at = Column(DateTime, default=datetime.utcnow)

@@ -81,6 +81,32 @@ async def sync_invoices(
     }
 
 
+def compute_invoice_status(db: Session, invoice_type: str, invoice_id: int, odoo_status: str) -> str:
+    """
+    Compute the effective status of an invoice.
+    If there's a payment proof uploaded, override to 'paid'.
+
+    Args:
+        db: Database session
+        invoice_type: 'fret' or 'fddq'
+        invoice_id: Invoice ID
+        odoo_status: Status from Odoo
+
+    Returns:
+        Computed status string
+    """
+    # Check if there's a payment proof
+    has_proof = db.query(PaymentProof).filter(
+        PaymentProof.invoice_type == invoice_type,
+        PaymentProof.invoice_id == invoice_id
+    ).first() is not None
+
+    if has_proof:
+        return "paid"
+
+    return odoo_status or "unpaid"
+
+
 async def run_sync_task(sync_log_id: int):
     """Background task to run full sync."""
     from .database import SessionLocal
@@ -93,6 +119,7 @@ async def run_sync_task(sync_log_id: int):
             # Sync FRET invoices
             fret_invoices = await client.get_invoices_list("fret")
             fret_count = 0
+            fret_updated = 0
 
             for inv_data in fret_invoices:
                 # Check if already exists
@@ -100,14 +127,30 @@ async def run_sync_task(sync_log_id: int):
                     FretInvoice.invoice_number == inv_data["invoice_number"]
                 ).first()
 
-                if not existing:
+                if existing:
+                    # Update existing invoice with new data from Odoo
+                    existing.odoo_status = inv_data.get("status")
+                    existing.status = compute_invoice_status(
+                        db, "fret", existing.id, inv_data.get("status")
+                    )
+                    if inv_data.get("amount"):
+                        existing.amount = inv_data.get("amount")
+                    if inv_data.get("invoice_date"):
+                        existing.invoice_date = inv_data.get("invoice_date")
+                    if inv_data.get("due_date"):
+                        existing.due_date = inv_data.get("due_date")
+                    db.commit()
+                    fret_updated += 1
+                else:
+                    # Create new invoice
                     fret = FretInvoice(
                         invoice_number=inv_data["invoice_number"],
                         odoo_id=inv_data.get("odoo_id"),
                         invoice_date=inv_data.get("invoice_date"),
                         due_date=inv_data.get("due_date"),
                         amount=inv_data.get("amount"),
-                        status=inv_data.get("status"),
+                        odoo_status=inv_data.get("status"),
+                        status=inv_data.get("status") or "unpaid",
                     )
                     db.add(fret)
                     db.commit()
@@ -118,8 +161,22 @@ async def run_sync_task(sync_log_id: int):
                     if inv_data.get("odoo_id"):
                         details = await client.get_invoice_details(inv_data["odoo_id"])
 
+                        # Update with detailed information
                         if details.get("sequence_number"):
                             fret.sequence_number = details["sequence_number"]
+                        if details.get("amount_total"):
+                            fret.amount = details["amount_total"]
+                        if details.get("amount_untaxed"):
+                            fret.amount_untaxed = details["amount_untaxed"]
+                        if details.get("amount_tax"):
+                            fret.amount_tax = details["amount_tax"]
+                        if details.get("partner_name"):
+                            fret.partner_name = details["partner_name"]
+                        if details.get("status"):
+                            fret.odoo_status = details["status"]
+                            fret.status = compute_invoice_status(
+                                db, "fret", fret.id, details["status"]
+                            )
 
                         # Download main PDF
                         try:
@@ -158,28 +215,66 @@ async def run_sync_task(sync_log_id: int):
             # Sync FDDQ invoices
             fddq_invoices = await client.get_invoices_list("fddq")
             fddq_count = 0
+            fddq_updated = 0
 
             for inv_data in fddq_invoices:
                 existing = db.query(FddqInvoice).filter(
                     FddqInvoice.invoice_number == inv_data["invoice_number"]
                 ).first()
 
-                if not existing:
+                if existing:
+                    # Update existing invoice with new data from Odoo
+                    existing.odoo_status = inv_data.get("status")
+                    existing.status = compute_invoice_status(
+                        db, "fddq", existing.id, inv_data.get("status")
+                    )
+                    if inv_data.get("amount"):
+                        existing.amount = inv_data.get("amount")
+                    if inv_data.get("invoice_date"):
+                        existing.invoice_date = inv_data.get("invoice_date")
+                    if inv_data.get("due_date"):
+                        existing.due_date = inv_data.get("due_date")
+                    db.commit()
+                    fddq_updated += 1
+                else:
+                    # Create new invoice
                     fddq = FddqInvoice(
                         invoice_number=inv_data["invoice_number"],
                         odoo_id=inv_data.get("odoo_id"),
                         invoice_date=inv_data.get("invoice_date"),
                         due_date=inv_data.get("due_date"),
                         amount=inv_data.get("amount"),
-                        status=inv_data.get("status"),
+                        odoo_status=inv_data.get("status"),
+                        status=inv_data.get("status") or "unpaid",
                     )
                     db.add(fddq)
                     db.commit()
                     db.refresh(fddq)
                     fddq_count += 1
 
-                    # Download PDF and extract AWB
+                    # Get detailed info and download PDF
                     if inv_data.get("odoo_id"):
+                        details = await client.get_invoice_details(inv_data["odoo_id"])
+
+                        # Update with detailed information
+                        if details.get("awb_number"):
+                            fddq.awb_number = details["awb_number"]
+                        if details.get("ddq_reference"):
+                            fddq.ddq_reference = details["ddq_reference"]
+                        if details.get("amount_total"):
+                            fddq.amount = details["amount_total"]
+                        if details.get("amount_untaxed"):
+                            fddq.amount_untaxed = details["amount_untaxed"]
+                        if details.get("amount_tax"):
+                            fddq.amount_tax = details["amount_tax"]
+                        if details.get("partner_name"):
+                            fddq.partner_name = details["partner_name"]
+                        if details.get("status"):
+                            fddq.odoo_status = details["status"]
+                            fddq.status = compute_invoice_status(
+                                db, "fddq", fddq.id, details["status"]
+                            )
+
                         try:
                             pdf_path = await client.download_invoice_pdf(
                                 inv_data["odoo_id"],
@@ -200,7 +295,7 @@ async def run_sync_task(sync_log_id: int):
         for doc in unparsed_docs:
             matcher.parse_and_store_document(doc)
 
-        # Update FDDQ AWB numbers
+        # Update FDDQ AWB numbers from PDFs
         fddqs_without_awb = db.query(FddqInvoice).filter(
             FddqInvoice.awb_number.is_(None),
             FddqInvoice.pdf_path.isnot(None)
@@ -219,6 +314,9 @@ async def run_sync_task(sync_log_id: int):
         sync_log.fddq_synced = fddq_count
         sync_log.new_matches = match_stats["new_matches_created"]
         db.commit()
+
+        print(f"Sync complete: {fret_count} new FRET, {fret_updated} updated FRET, "
+              f"{fddq_count} new FDDQ, {fddq_updated} updated FDDQ")
 
     except Exception as e:
         sync_log.status = "error"
@@ -879,6 +977,10 @@ async def upload_payment_proof(
         file_path=str(file_path)
     )
     db.add(proof)
+
+    # Update invoice status to paid (payment proof override)
+    invoice.status = "paid"
+
     db.commit()
     db.refresh(proof)
 
@@ -886,7 +988,8 @@ async def upload_payment_proof(
         "id": proof.id,
         "filename": proof.filename,
         "file_type": proof.file_type,
-        "uploaded_at": proof.uploaded_at.isoformat()
+        "uploaded_at": proof.uploaded_at.isoformat(),
+        "invoice_status": "paid"
     }
 
 
@@ -924,6 +1027,10 @@ def delete_payment_proof(proof_id: int, db: Session = Depends(get_db)):
     if not proof:
         raise HTTPException(status_code=404, detail="Proof not found")
 
+    # Save invoice info before deleting proof
+    invoice_type = proof.invoice_type
+    invoice_id = proof.invoice_id
+
     # Delete file
     file_path = Path(proof.file_path)
     if file_path.exists():
@@ -935,6 +1042,24 @@ def delete_payment_proof(proof_id: int, db: Session = Depends(get_db)):
     # Delete database record
     db.delete(proof)
     db.commit()
+
+    # Recalculate invoice status
+    # Check if there are any remaining proofs
+    remaining_proofs = db.query(PaymentProof).filter(
+        PaymentProof.invoice_type == invoice_type,
+        PaymentProof.invoice_id == invoice_id
+    ).count()
+
+    if remaining_proofs == 0:
+        # No more proofs, revert to Odoo status
+        if invoice_type == "fret":
+            invoice = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
+        else:
+            invoice = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+
+        if invoice:
+            invoice.status = invoice.odoo_status or "unpaid"
+            db.commit()
 
     return {"status": "deleted", "id": proof_id}
 
