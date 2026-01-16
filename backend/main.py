@@ -689,8 +689,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
                     existing.status = compute_invoice_status(
                         db, "fret", existing.id, inv_data.get("status")
                     )
-                    if inv_data.get("amount"):
-                        existing.amount = inv_data.get("amount")
+                    # Don't update amount from Odoo - use parsed PDF amounts only
                     if inv_data.get("invoice_date"):
                         existing.invoice_date = inv_data.get("invoice_date")
                     if inv_data.get("due_date"):
@@ -703,7 +702,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
                         odoo_id=inv_data.get("odoo_id"),
                         invoice_date=inv_data.get("invoice_date"),
                         due_date=inv_data.get("due_date"),
-                        amount=inv_data.get("amount"),
+                        amount=None,  # Will be set from PDF parsing
                         odoo_status=inv_data.get("status"),
                         status=inv_data.get("status") or "unpaid",
                     )
@@ -713,27 +712,12 @@ async def run_sync_task_with_progress(sync_log_id: int):
                     fret_count += 1
                     progress.fret_new = fret_count
 
-                    # Track new unpaid FRET
-                    if fret.status in ["unpaid", "overdue"]:
-                        new_unpaid_invoices.append({
-                            "type": "fret",
-                            "id": fret.id,
-                            "invoice_number": fret.invoice_number,
-                            "amount": float(fret.amount) if fret.amount else 0,
-                            "status": fret.status
-                        })
-
                     if inv_data.get("odoo_id"):
                         details = await client.get_invoice_details(inv_data["odoo_id"])
 
+                        # Only use Odoo for sequence_number, partner_name, status - NOT amounts
                         if details.get("sequence_number"):
                             fret.sequence_number = details["sequence_number"]
-                        if details.get("amount_total"):
-                            fret.amount = details["amount_total"]
-                        if details.get("amount_untaxed"):
-                            fret.amount_untaxed = details["amount_untaxed"]
-                        if details.get("amount_tax"):
-                            fret.amount_tax = details["amount_tax"]
                         if details.get("partner_name"):
                             fret.partner_name = details["partner_name"]
                         if details.get("status"):
@@ -742,14 +726,36 @@ async def run_sync_task_with_progress(sync_log_id: int):
                                 db, "fret", fret.id, details["status"]
                             )
 
+                        # Download PDF and parse for amounts
                         try:
                             pdf_path = await client.download_invoice_pdf(
                                 inv_data["odoo_id"],
                                 inv_data["invoice_number"]
                             )
                             fret.pdf_path = pdf_path
+
+                            # Parse Antelope invoice PDF for amounts
+                            if pdf_path:
+                                parsed = PdfParser.parse_antelope_invoice(pdf_path)
+                                if parsed.get("total_eur"):
+                                    fret.amount = parsed["total_eur"]
+                                if parsed.get("exchange_rate"):
+                                    fret.exchange_rate = parsed["exchange_rate"]
+                                if parsed.get("sequence_number") and not fret.sequence_number:
+                                    fret.sequence_number = parsed["sequence_number"]
+                                logger.info(f"[SYNC] FRET {fret.invoice_number} parsed: amount={fret.amount}€, rate={fret.exchange_rate}")
                         except Exception as e:
-                            print(f"Error downloading PDF: {e}")
+                            print(f"Error downloading/parsing PDF: {e}")
+
+                    # Track new unpaid FRET (after parsing for correct amount)
+                    if fret.status in ["unpaid", "overdue"]:
+                        new_unpaid_invoices.append({
+                            "type": "fret",
+                            "id": fret.id,
+                            "invoice_number": fret.invoice_number,
+                            "amount": float(fret.amount) if fret.amount else 0,
+                            "status": fret.status
+                        })
 
                         for doc_data in details.get("documents", []):
                             doc = FretDocument(
@@ -799,8 +805,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
                     existing.status = compute_invoice_status(
                         db, "fddq", existing.id, inv_data.get("status")
                     )
-                    if inv_data.get("amount"):
-                        existing.amount = inv_data.get("amount")
+                    # Don't update amount from Odoo - use parsed PDF amounts only
                     if inv_data.get("invoice_date"):
                         existing.invoice_date = inv_data.get("invoice_date")
                     if inv_data.get("due_date"):
@@ -813,7 +818,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
                         odoo_id=inv_data.get("odoo_id"),
                         invoice_date=inv_data.get("invoice_date"),
                         due_date=inv_data.get("due_date"),
-                        amount=inv_data.get("amount"),
+                        amount=None,  # Will be set from PDF parsing
                         odoo_status=inv_data.get("status"),
                         status=inv_data.get("status") or "unpaid",
                     )
@@ -823,7 +828,47 @@ async def run_sync_task_with_progress(sync_log_id: int):
                     fddq_count += 1
                     progress.fddq_new = fddq_count
 
-                    # Track new unpaid FDDQ
+                    if inv_data.get("odoo_id"):
+                        details = await client.get_invoice_details(inv_data["odoo_id"])
+
+                        # Only use Odoo for partner_name, payment_link, status - NOT amounts
+                        if details.get("partner_name"):
+                            fddq.partner_name = details["partner_name"]
+                        if details.get("status"):
+                            fddq.odoo_status = details["status"]
+                            fddq.status = compute_invoice_status(
+                                db, "fddq", fddq.id, details["status"]
+                            )
+                        if details.get("payment_link"):
+                            fddq.payment_link = details["payment_link"]
+
+                        # Download PDF and parse for amounts
+                        try:
+                            pdf_path = await client.download_invoice_pdf(
+                                inv_data["odoo_id"],
+                                inv_data["invoice_number"]
+                            )
+                            fddq.pdf_path = pdf_path
+
+                            # Parse FDDQ PDF for amounts and AWB
+                            if pdf_path:
+                                parsed = PdfParser.parse_fddq(pdf_path)
+                                if parsed.get("total_amount") is not None:
+                                    fddq.amount = parsed["total_amount"]
+                                if parsed.get("awb_number"):
+                                    fddq.awb_number = parsed["awb_number"]
+                                if parsed.get("ddq_reference"):
+                                    fddq.ddq_reference = parsed["ddq_reference"]
+                                if parsed.get("customs_value"):
+                                    fddq.customs_value = parsed["customs_value"]
+                                if parsed.get("shipper_name"):
+                                    fddq.shipper_name = parsed["shipper_name"]
+                                logger.info(f"[SYNC] FDDQ {fddq.invoice_number} parsed: amount={fddq.amount}€, AWB={fddq.awb_number}")
+                            db.commit()
+                        except Exception as e:
+                            print(f"Error downloading/parsing FDDQ PDF: {e}")
+
+                    # Track new unpaid FDDQ (after parsing for correct amount)
                     if fddq.status in ["unpaid", "overdue"]:
                         new_unpaid_invoices.append({
                             "type": "fddq",
@@ -832,40 +877,6 @@ async def run_sync_task_with_progress(sync_log_id: int):
                             "amount": float(fddq.amount) if fddq.amount else 0,
                             "status": fddq.status
                         })
-
-                    if inv_data.get("odoo_id"):
-                        details = await client.get_invoice_details(inv_data["odoo_id"])
-
-                        if details.get("awb_number"):
-                            fddq.awb_number = details["awb_number"]
-                        if details.get("ddq_reference"):
-                            fddq.ddq_reference = details["ddq_reference"]
-                        if details.get("amount_total"):
-                            fddq.amount = details["amount_total"]
-                        if details.get("amount_untaxed"):
-                            fddq.amount_untaxed = details["amount_untaxed"]
-                        if details.get("amount_tax"):
-                            fddq.amount_tax = details["amount_tax"]
-                        if details.get("partner_name"):
-                            fddq.partner_name = details["partner_name"]
-                        if details.get("status"):
-                            fddq.odoo_status = details["status"]
-                            fddq.status = compute_invoice_status(
-                                db, "fddq", fddq.id, details["status"]
-                            )
-                        # Extract payment link
-                        if details.get("payment_link"):
-                            fddq.payment_link = details["payment_link"]
-
-                        try:
-                            pdf_path = await client.download_invoice_pdf(
-                                inv_data["odoo_id"],
-                                inv_data["invoice_number"]
-                            )
-                            fddq.pdf_path = pdf_path
-                            db.commit()
-                        except Exception as e:
-                            print(f"Error downloading FDDQ PDF: {e}")
 
         # Phase 6: Parsing documents
         await update_progress(SyncPhase.PARSING_DOCUMENTS, "Analyse des documents OB/IB...", 75)
@@ -1029,8 +1040,7 @@ async def run_fetch_only_task(sync_log_id: int):
                 if existing:
                     existing.odoo_status = inv_data.get("status")
                     existing.status = compute_invoice_status(db, "fret", existing.id, inv_data.get("status"))
-                    if inv_data.get("amount"):
-                        existing.amount = inv_data.get("amount")
+                    # Don't update amount from Odoo - use parsed PDF amounts only
                     db.commit()
                 else:
                     fret = FretInvoice(
@@ -1038,7 +1048,7 @@ async def run_fetch_only_task(sync_log_id: int):
                         odoo_id=inv_data.get("odoo_id"),
                         invoice_date=inv_data.get("invoice_date"),
                         due_date=inv_data.get("due_date"),
-                        amount=inv_data.get("amount"),
+                        amount=None,  # Will be set from PDF parsing
                         odoo_status=inv_data.get("status"),
                         status=inv_data.get("status") or "unpaid",
                     )
@@ -1050,16 +1060,27 @@ async def run_fetch_only_task(sync_log_id: int):
 
                     if inv_data.get("odoo_id"):
                         details = await client.get_invoice_details(inv_data["odoo_id"])
+                        # Only use Odoo for sequence_number - NOT amounts
                         if details.get("sequence_number"):
                             fret.sequence_number = details["sequence_number"]
-                        if details.get("amount_total"):
-                            fret.amount = details["amount_total"]
 
+                        # Download PDF and parse for amounts
                         try:
                             pdf_path = await client.download_invoice_pdf(inv_data["odoo_id"], inv_data["invoice_number"])
                             fret.pdf_path = pdf_path
+
+                            # Parse Antelope invoice PDF for amounts
+                            if pdf_path:
+                                parsed = PdfParser.parse_antelope_invoice(pdf_path)
+                                if parsed.get("total_eur"):
+                                    fret.amount = parsed["total_eur"]
+                                if parsed.get("exchange_rate"):
+                                    fret.exchange_rate = parsed["exchange_rate"]
+                                if parsed.get("sequence_number") and not fret.sequence_number:
+                                    fret.sequence_number = parsed["sequence_number"]
+                                logger.info(f"[FETCH] FRET {fret.invoice_number} parsed: amount={fret.amount}€, rate={fret.exchange_rate}")
                         except Exception as e:
-                            print(f"Error downloading PDF: {e}")
+                            print(f"Error downloading/parsing PDF: {e}")
 
                         for doc_data in details.get("documents", []):
                             doc = FretDocument(
@@ -1099,8 +1120,7 @@ async def run_fetch_only_task(sync_log_id: int):
                 if existing:
                     existing.odoo_status = inv_data.get("status")
                     existing.status = compute_invoice_status(db, "fddq", existing.id, inv_data.get("status"))
-                    if inv_data.get("amount"):
-                        existing.amount = inv_data.get("amount")
+                    # Don't update amount from Odoo - use parsed PDF amounts only
                     db.commit()
                 else:
                     fddq = FddqInvoice(
@@ -1108,7 +1128,7 @@ async def run_fetch_only_task(sync_log_id: int):
                         odoo_id=inv_data.get("odoo_id"),
                         invoice_date=inv_data.get("invoice_date"),
                         due_date=inv_data.get("due_date"),
-                        amount=inv_data.get("amount"),
+                        amount=None,  # Will be set from PDF parsing
                         odoo_status=inv_data.get("status"),
                         status=inv_data.get("status") or "unpaid",
                     )
@@ -1120,20 +1140,31 @@ async def run_fetch_only_task(sync_log_id: int):
 
                     if inv_data.get("odoo_id"):
                         details = await client.get_invoice_details(inv_data["odoo_id"])
-                        if details.get("awb_number"):
-                            fddq.awb_number = details["awb_number"]
-                        if details.get("ddq_reference"):
-                            fddq.ddq_reference = details["ddq_reference"]
-                        if details.get("amount_total"):
-                            fddq.amount = details["amount_total"]
+                        # Only use Odoo for payment_link - NOT amounts
                         if details.get("payment_link"):
                             fddq.payment_link = details["payment_link"]
 
+                        # Download PDF and parse for amounts
                         try:
                             pdf_path = await client.download_invoice_pdf(inv_data["odoo_id"], inv_data["invoice_number"])
                             fddq.pdf_path = pdf_path
+
+                            # Parse FDDQ PDF for amounts and AWB
+                            if pdf_path:
+                                parsed = PdfParser.parse_fddq(pdf_path)
+                                if parsed.get("total_amount") is not None:
+                                    fddq.amount = parsed["total_amount"]
+                                if parsed.get("awb_number"):
+                                    fddq.awb_number = parsed["awb_number"]
+                                if parsed.get("ddq_reference"):
+                                    fddq.ddq_reference = parsed["ddq_reference"]
+                                if parsed.get("customs_value"):
+                                    fddq.customs_value = parsed["customs_value"]
+                                if parsed.get("shipper_name"):
+                                    fddq.shipper_name = parsed["shipper_name"]
+                                logger.info(f"[FETCH] FDDQ {fddq.invoice_number} parsed: amount={fddq.amount}€, AWB={fddq.awb_number}")
                         except Exception as e:
-                            print(f"Error downloading FDDQ PDF: {e}")
+                            print(f"Error downloading/parsing FDDQ PDF: {e}")
 
                         db.commit()
 
