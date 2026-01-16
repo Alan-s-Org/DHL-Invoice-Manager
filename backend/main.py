@@ -719,6 +719,55 @@ def debug_info(db: Session = Depends(get_db)):
     }
 
 
+@app.get("/api/debug/fddq/{invoice_id}")
+def debug_fddq_pdf(invoice_id: int, db: Session = Depends(get_db)):
+    """Debug: View raw text extracted from a FDDQ PDF."""
+    import pdfplumber
+
+    fddq = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+    if not fddq:
+        raise HTTPException(status_code=404, detail="FDDQ not found")
+
+    if not fddq.pdf_path:
+        return {"error": "No PDF path", "invoice": fddq.invoice_number}
+
+    pdf_path = Path(fddq.pdf_path)
+    if not pdf_path.exists():
+        return {"error": "PDF file not found", "path": str(pdf_path)}
+
+    try:
+        with pdfplumber.open(pdf_path) as pdf:
+            text = ""
+            for i, page in enumerate(pdf.pages):
+                page_text = page.extract_text() or ""
+                text += f"\n=== PAGE {i+1} ===\n{page_text}"
+
+        # Try to find AWB patterns
+        awb_patterns = [
+            (r"AWB[:\s]*(\d{10})", "AWB: followed by 10 digits"),
+            (r"N°\s*AWB[:\s]*(\d{10})", "N° AWB: followed by 10 digits"),
+            (r"LTA[:\s]*(\d{10})", "LTA: followed by 10 digits"),
+            (r"Airwaybill[:\s]*(\d{10})", "Airwaybill: followed by 10 digits"),
+            (r"\b(\d{10})\b", "Any 10-digit number"),
+        ]
+
+        found_patterns = []
+        for pattern, desc in awb_patterns:
+            matches = re.findall(pattern, text, re.IGNORECASE)
+            if matches:
+                found_patterns.append({"pattern": desc, "matches": matches})
+
+        return {
+            "invoice_number": fddq.invoice_number,
+            "pdf_path": str(pdf_path),
+            "raw_text": text,
+            "text_length": len(text),
+            "found_patterns": found_patterns
+        }
+    except Exception as e:
+        return {"error": str(e), "path": str(pdf_path)}
+
+
 @app.post("/api/reparse")
 def reparse_documents(db: Session = Depends(get_db)):
     """Force re-parse all documents and re-run matching."""
