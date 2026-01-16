@@ -666,21 +666,39 @@ class PdfParser:
                     except ValueError:
                         pass
 
-                # Total EUR: Total 367,17 € (in yellow box at bottom)
-                total_matches = re.findall(r"[Tt]otal\s+([\d\s,\.]+)\s*€", text)
-                logger.debug(f"[ANTELOPE] All 'Total...€' matches: {total_matches}")
-                if total_matches:
-                    # Take the LAST total (the invoice total in the yellow box)
-                    for amount_str in reversed(total_matches):
-                        try:
-                            amount = float(amount_str.replace(" ", "").replace(",", "."))
-                            if amount >= 0:
-                                result["total_eur"] = amount
-                                logger.info(f"[ANTELOPE] Total EUR (last match): {amount}€")
-                                break
-                        except ValueError:
-                            continue
-                else:
+                # Total EUR: Find the invoice total (NOT "Montant dû" which is amount remaining)
+                # The yellow box shows "Total" with the full invoice amount
+                # Look for standalone "Total" followed by amount (not "Total Excluding Taxes", etc.)
+
+                # First, try to find "Total" at start of line or after whitespace, followed by amount
+                # This excludes "Total Weight Charges", "Total Excluding Taxes", etc.
+                total_match = re.search(r"(?:^|\n)\s*Total\s+([\d\s,\.]+)\s*€", text, re.MULTILINE)
+                if total_match:
+                    try:
+                        amount = float(total_match.group(1).replace(" ", "").replace(",", "."))
+                        if amount >= 0:
+                            result["total_eur"] = amount
+                            logger.info(f"[ANTELOPE] Total EUR (standalone Total): {amount}€")
+                    except ValueError:
+                        pass
+
+                # Fallback: find all "Total...€" patterns and take the one that's NOT preceded by "Excluding" or similar
+                if not result["total_eur"]:
+                    total_matches = re.findall(r"[Tt]otal\s+([\d\s,\.]+)\s*€", text)
+                    logger.debug(f"[ANTELOPE] All 'Total...€' matches: {total_matches}")
+                    if total_matches:
+                        # Take the LAST total (the invoice total in the yellow box)
+                        for amount_str in reversed(total_matches):
+                            try:
+                                amount = float(amount_str.replace(" ", "").replace(",", "."))
+                                if amount >= 0:
+                                    result["total_eur"] = amount
+                                    logger.info(f"[ANTELOPE] Total EUR (last match): {amount}€")
+                                    break
+                            except ValueError:
+                                continue
+
+                if not result["total_eur"]:
                     logger.warning(f"[ANTELOPE] No Total € found in {pdf_path}")
 
                 # Payment status: "Payé le 02/01/2026" and "Montant dû: 0,00 €"
