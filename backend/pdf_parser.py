@@ -286,7 +286,7 @@ class PdfParser:
             - destination: 3-letter destination code
             - pieces: Number of pieces
             - weight: Weight in kg/lb
-            - subtotal_usd: Per-AWB subtotal in USD (from Sub Total line)
+            - total_amount: Per-AWB subtotal in USD (from Sub Total line)
             - shipper_name, shipper_address: Shipper info (from SHPR:)
             - consignee_name, consignee_address: Consignee info (from CNEE:)
         """
@@ -396,7 +396,7 @@ class PdfParser:
                                 "weight": weight,
                                 "charges_usd": charges,
                                 "discount_usd": discount,
-                                "subtotal_usd": subtotal,
+                                "total_amount": subtotal,
                                 "origin": None,
                                 "destination": None,
                                 "product_code": None,
@@ -439,7 +439,7 @@ class PdfParser:
                             "origin": origin,
                             "destination": destination,
                             "product_code": product_code,
-                            "subtotal_usd": None,
+                            "total_amount": None,
                             "service_type": None,
                             "shipper_name": None,
                             "shipper_address": None,
@@ -554,7 +554,7 @@ class PdfParser:
 
                 logger.info(f"[OB] Parsed {len(result['awb_entries'])} AWB entries:")
                 for entry in result["awb_entries"]:
-                    logger.info(f"  - AWB {entry['awb_number']}: {entry.get('subtotal_usd')} USD, "
+                    logger.info(f"  - AWB {entry['awb_number']}: {entry.get('total_amount')} USD, "
                                f"SHPR: {entry.get('shipper_name')}, CNEE: {entry.get('consignee_name')}")
 
         except Exception as e:
