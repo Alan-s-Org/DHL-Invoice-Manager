@@ -77,88 +77,117 @@ class PdfParser:
                 if ddq_match:
                     result["ddq_reference"] = ddq_match.group(1)
 
-                # Extract total amount from table (typically in yellow box)
-                # First try table extraction as FDDQ invoices have amounts in tables
+                # Extract the invoice total (amount to pay) from the yellow box
+                # NOT the customs value total - that's a different amount
+                # The invoice total is typically labeled "Total", "Total TTC", or "A payer"
+                # and appears at the bottom of the invoice with € symbol
                 amount_found = False
 
-                try:
-                    # Extract tables from the page
-                    tables = pdf.pages[0].extract_tables()
-                    for table in tables:
-                        for row in table:
-                            if not row:
-                                continue
-                            # Look for row containing "Total"
-                            row_text = ' '.join([str(cell) if cell else '' for cell in row])
-                            if 'total' in row_text.lower():
-                                # Find the amount in this row (last cell with a number usually)
-                                for cell in reversed(row):
-                                    if cell:
-                                        cell_str = str(cell).strip()
-                                        # Try to parse as amount
-                                        amount_match = re.search(r'([\d\s]+[,.][\d]{2})', cell_str)
-                                        if amount_match:
-                                            amount_str = amount_match.group(1).replace(" ", "").replace(",", ".")
-                                            try:
-                                                amount = float(amount_str)
-                                                if 0.01 < amount < 10000:
-                                                    result["total_amount"] = amount
-                                                    amount_found = True
-                                                    break
-                                            except ValueError:
-                                                continue
-                                if amount_found:
-                                    break
-                        if amount_found:
-                            break
-                except Exception as e:
-                    print(f"Table extraction failed: {e}")
+                # Strategy 1: Look for explicit "Total TTC", "NET A PAYER", "A PAYER"
+                # These are unambiguous invoice total labels
+                explicit_total_patterns = [
+                    r"(?:NET\s+)?[AÀ]\s*PAYER\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?",
+                    r"Total\s+TTC\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?",
+                    r"Montant\s+total\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?",
+                    r"TOTAL\s+FACTURE\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€?",
+                ]
 
-                # Fallback to text patterns if table extraction didn't work
+                for pattern in explicit_total_patterns:
+                    match = re.search(pattern, text, re.IGNORECASE)
+                    if match:
+                        amount_str = match.group(1).replace(" ", "").replace(",", ".")
+                        try:
+                            amount = float(amount_str)
+                            # FDDQ amounts are typically between 1€ and 500€
+                            if 0.01 < amount < 10000:
+                                result["total_amount"] = amount
+                                amount_found = True
+                                break
+                        except ValueError:
+                            continue
+
+                # Strategy 2: Look for the LAST "Total" line with € symbol
+                # The invoice total appears at the bottom, customs total appears earlier
                 if not amount_found:
-                    total_match = None
-
-                    # Pattern 1: "Total : X,XX €" or "Total: X,XX €"
-                    total_match = re.search(
-                        r"Total\s*[:\s]*([\d\s]+[,.][\d]{2})\s*€",
+                    # Find all Total lines with amounts
+                    total_lines = re.findall(
+                        r"Total[^\n€]*([\d\s]+[,.][\d]{2})\s*€",
                         text,
                         re.IGNORECASE
                     )
-
-                    # Pattern 2: "Total TTC" followed by amount
-                    if not total_match:
-                        total_match = re.search(
-                            r"Total\s+TTC\s*[:\s]*([\d\s]+[,.][\d]{2})",
-                            text,
-                            re.IGNORECASE
-                        )
-
-                    # Pattern 3: Amount at end of line after "Total"
-                    if not total_match:
-                        total_match = re.search(
-                            r"Total[^\d]*([\d]+[,.][\d]{2})\s*$",
-                            text,
-                            re.IGNORECASE | re.MULTILINE
-                        )
-
-                    # Pattern 4: Just look for € amount near "Total"
-                    if not total_match:
-                        total_match = re.search(
-                            r"([\d]+[,.][\d]{2})\s*€\s*$",
-                            text,
-                            re.MULTILINE
-                        )
-
-                    if total_match:
-                        amount_str = total_match.group(1).replace(" ", "").replace(",", ".")
+                    if total_lines:
+                        # Take the LAST total (invoice total is at bottom)
+                        amount_str = total_lines[-1].replace(" ", "").replace(",", ".")
                         try:
                             amount = float(amount_str)
-                            # Sanity check: FDDQ amounts are typically between 1€ and 500€
-                            # AWB numbers are 10-digit (billions), so filter those out
                             if 0.01 < amount < 10000:
                                 result["total_amount"] = amount
+                                amount_found = True
                         except ValueError:
                             pass
+
+                # Strategy 3: Table extraction - look for invoice total row
+                # Skip rows containing "douane" as those are customs values
+                if not amount_found:
+                    try:
+                        tables = pdf.pages[0].extract_tables()
+                        candidate_amounts = []
+
+                        for table in tables:
+                            for row in table:
+                                if not row:
+                                    continue
+                                row_text = ' '.join([str(cell) if cell else '' for cell in row]).lower()
+
+                                # Skip customs value rows
+                                if 'douane' in row_text or 'déclaré' in row_text or 'declare' in row_text:
+                                    continue
+
+                                # Look for "Total" row
+                                if 'total' in row_text:
+                                    for cell in reversed(row):
+                                        if cell:
+                                            cell_str = str(cell).strip()
+                                            amount_match = re.search(r'([\d\s]+[,.][\d]{2})', cell_str)
+                                            if amount_match:
+                                                amt_str = amount_match.group(1).replace(" ", "").replace(",", ".")
+                                                try:
+                                                    amt = float(amt_str)
+                                                    if 0.01 < amt < 10000:
+                                                        candidate_amounts.append(amt)
+                                                        break
+                                                except ValueError:
+                                                    continue
+
+                        # Take the last (bottom) total from tables
+                        if candidate_amounts:
+                            result["total_amount"] = candidate_amounts[-1]
+                            amount_found = True
+
+                    except Exception as e:
+                        print(f"Table extraction failed: {e}")
+
+                # Fallback: Look for the last € amount on the page
+                # This should be the invoice total in the yellow box
+                if not amount_found:
+                    # Find all amounts with € symbol
+                    all_eur_amounts = re.findall(
+                        r"([\d\s]+[,.][\d]{2})\s*€",
+                        text
+                    )
+                    if all_eur_amounts:
+                        # Take the last one (invoice total is at the bottom)
+                        for amt_str in reversed(all_eur_amounts):
+                            amount_str = amt_str.replace(" ", "").replace(",", ".")
+                            try:
+                                amount = float(amount_str)
+                                # FDDQ amounts are typically between 1€ and 500€
+                                # Filter out customs values which tend to be larger
+                                if 0.01 < amount < 1000:
+                                    result["total_amount"] = amount
+                                    break
+                            except ValueError:
+                                continue
 
                 # Extract customs value (Valeur en douane)
                 customs_match = re.search(

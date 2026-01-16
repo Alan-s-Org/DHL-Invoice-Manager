@@ -1,8 +1,9 @@
-"""FastAPI application for DHL Invoice Matcher."""
+"""FastAPI application for Gestion Factures DHL."""
 import os
 import re
 import asyncio
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -33,6 +34,14 @@ from pydantic import BaseModel
 from sqlalchemy import func, desc, text
 
 load_dotenv()
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S'
+)
+logger = logging.getLogger("dhl-invoice")
 
 # Create tables
 Base.metadata.create_all(bind=engine)
@@ -496,8 +505,26 @@ async def create_shipments_from_data(db: Session) -> int:
 
 async def run_sync_task_with_progress(sync_log_id: int):
     """Background task to run full sync with real-time progress updates."""
+    import logging
+    logger = logging.getLogger("sync")
+
     db = SessionLocal()
     sync_log = db.query(SyncLog).filter(SyncLog.id == sync_log_id).first()
+
+    # Create SyncTask for persistence across page reloads
+    sync_task = SyncTask(
+        task_type="full_sync",
+        status="running",
+        phase="connecting",
+        message="Initialisation...",
+        progress_percent=0,
+        started_at=datetime.utcnow()
+    )
+    db.add(sync_task)
+    db.commit()
+    db.refresh(sync_task)
+
+    logger.info(f"[SYNC {sync_task.id}] Starting full sync...")
 
     # Initialize progress tracker
     progress = SyncProgress(
@@ -514,6 +541,22 @@ async def run_sync_task_with_progress(sync_log_id: int):
         progress.phase = phase
         progress.message = message
         progress.progress_percent = percent
+
+        # Save to SyncTask for persistence
+        sync_task.phase = phase.value
+        sync_task.message = message
+        sync_task.progress_percent = percent
+        sync_task.fret_total = progress.fret_total
+        sync_task.fret_processed = progress.fret_processed
+        sync_task.fret_new = progress.fret_new
+        sync_task.fddq_total = progress.fddq_total
+        sync_task.fddq_processed = progress.fddq_processed
+        sync_task.fddq_new = progress.fddq_new
+        sync_task.documents_total = progress.documents_total
+        sync_task.documents_parsed = progress.documents_parsed
+        db.commit()
+
+        logger.info(f"[SYNC {sync_task.id}] {phase.value}: {message} ({percent}%)")
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
     try:
@@ -766,6 +809,13 @@ async def run_sync_task_with_progress(sync_log_id: int):
         sync_log.fret_synced = fret_count
         sync_log.fddq_synced = fddq_count
         sync_log.new_matches = match_stats["new_matches_created"]
+
+        # Mark SyncTask as completed
+        sync_task.status = "completed"
+        sync_task.completed_at = datetime.utcnow()
+        sync_task.shipments_created = shipments_created
+        if new_unpaid_invoices:
+            sync_task.new_unpaid_json = json.dumps(new_unpaid_invoices)
         db.commit()
 
         # Phase 9: Completed
@@ -781,13 +831,19 @@ async def run_sync_task_with_progress(sync_log_id: int):
         if new_unpaid_invoices:
             await sync_manager.notify_new_unpaid(new_unpaid_invoices)
 
-        print(f"Sync complete: {fret_count} new FRET, {fret_updated} updated FRET, "
-              f"{fddq_count} new FDDQ, {fddq_updated} updated FDDQ")
+        logger.info(f"[SYNC {sync_task.id}] Completed: {fret_count} new FRET, {fret_updated} updated FRET, "
+                    f"{fddq_count} new FDDQ, {fddq_updated} updated FDDQ, {shipments_created} shipments")
 
     except Exception as e:
+        logger.error(f"[SYNC {sync_task.id}] Error: {str(e)}")
+
         sync_log.status = "error"
         sync_log.error_message = str(e)
         sync_log.completed_at = datetime.utcnow()
+
+        sync_task.status = "error"
+        sync_task.error_message = str(e)
+        sync_task.completed_at = datetime.utcnow()
         db.commit()
 
         progress.error = str(e)
@@ -802,8 +858,26 @@ async def run_sync_task_with_progress(sync_log_id: int):
 
 async def run_fetch_only_task(sync_log_id: int):
     """Background task to fetch invoices from Odoo without parsing/matching."""
+    import logging
+    logger = logging.getLogger("sync")
+
     db = SessionLocal()
     sync_log = db.query(SyncLog).filter(SyncLog.id == sync_log_id).first()
+
+    # Create SyncTask for persistence
+    sync_task = SyncTask(
+        task_type="fetch_only",
+        status="running",
+        phase="connecting",
+        message="Initialisation...",
+        progress_percent=0,
+        started_at=datetime.utcnow()
+    )
+    db.add(sync_task)
+    db.commit()
+    db.refresh(sync_task)
+
+    logger.info(f"[FETCH {sync_task.id}] Starting fetch-only sync...")
 
     progress = SyncProgress(
         sync_id=sync_log_id,
@@ -816,6 +890,20 @@ async def run_fetch_only_task(sync_log_id: int):
         progress.phase = phase
         progress.message = message
         progress.progress_percent = percent
+
+        # Save to SyncTask for persistence
+        sync_task.phase = phase.value
+        sync_task.message = message
+        sync_task.progress_percent = percent
+        sync_task.fret_total = progress.fret_total
+        sync_task.fret_processed = progress.fret_processed
+        sync_task.fret_new = progress.fret_new
+        sync_task.fddq_total = progress.fddq_total
+        sync_task.fddq_processed = progress.fddq_processed
+        sync_task.fddq_new = progress.fddq_new
+        db.commit()
+
+        logger.info(f"[FETCH {sync_task.id}] {phase.value}: {message} ({percent}%)")
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
     try:
@@ -954,15 +1042,27 @@ async def run_fetch_only_task(sync_log_id: int):
         sync_log.completed_at = datetime.utcnow()
         sync_log.fret_synced = fret_count
         sync_log.fddq_synced = fddq_count
+
+        # Mark SyncTask as completed
+        sync_task.status = "completed"
+        sync_task.completed_at = datetime.utcnow()
         db.commit()
 
         progress.completed_at = datetime.utcnow().isoformat()
         await update_progress(SyncPhase.COMPLETED, f"Fetch termine: {fret_count} FRET, {fddq_count} FDDQ", 100)
 
+        logger.info(f"[FETCH {sync_task.id}] Completed: {fret_count} FRET, {fddq_count} FDDQ")
+
     except Exception as e:
+        logger.error(f"[FETCH {sync_task.id}] Error: {str(e)}")
+
         sync_log.status = "error"
         sync_log.error_message = str(e)
         sync_log.completed_at = datetime.utcnow()
+
+        sync_task.status = "error"
+        sync_task.error_message = str(e)
+        sync_task.completed_at = datetime.utcnow()
         db.commit()
 
         progress.error = str(e)
@@ -977,8 +1077,26 @@ async def run_fetch_only_task(sync_log_id: int):
 
 async def run_match_parse_task(sync_log_id: int):
     """Background task to parse documents and run matching (no Odoo fetch)."""
+    import logging
+    logger = logging.getLogger("sync")
+
     db = SessionLocal()
     sync_log = db.query(SyncLog).filter(SyncLog.id == sync_log_id).first()
+
+    # Create SyncTask for persistence
+    sync_task = SyncTask(
+        task_type="match_parse",
+        status="running",
+        phase="parsing_documents",
+        message="Initialisation...",
+        progress_percent=0,
+        started_at=datetime.utcnow()
+    )
+    db.add(sync_task)
+    db.commit()
+    db.refresh(sync_task)
+
+    logger.info(f"[MATCH {sync_task.id}] Starting match/parse task...")
 
     progress = SyncProgress(
         sync_id=sync_log_id,
@@ -991,6 +1109,16 @@ async def run_match_parse_task(sync_log_id: int):
         progress.phase = phase
         progress.message = message
         progress.progress_percent = percent
+
+        # Save to SyncTask for persistence
+        sync_task.phase = phase.value
+        sync_task.message = message
+        sync_task.progress_percent = percent
+        sync_task.documents_total = progress.documents_total
+        sync_task.documents_parsed = progress.documents_parsed
+        db.commit()
+
+        logger.info(f"[MATCH {sync_task.id}] {phase.value}: {message} ({percent}%)")
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
     try:
@@ -1036,6 +1164,11 @@ async def run_match_parse_task(sync_log_id: int):
         sync_log.status = "success"
         sync_log.completed_at = datetime.utcnow()
         sync_log.new_matches = match_stats["new_matches_created"]
+
+        # Mark SyncTask as completed
+        sync_task.status = "completed"
+        sync_task.completed_at = datetime.utcnow()
+        sync_task.shipments_created = shipments_created
         db.commit()
 
         progress.completed_at = datetime.utcnow().isoformat()
@@ -1045,10 +1178,19 @@ async def run_match_parse_task(sync_log_id: int):
             100
         )
 
+        logger.info(f"[MATCH {sync_task.id}] Completed: {len(unparsed_docs)} docs, "
+                    f"{match_stats['new_matches_created']} matches, {shipments_created} shipments")
+
     except Exception as e:
+        logger.error(f"[MATCH {sync_task.id}] Error: {str(e)}")
+
         sync_log.status = "error"
         sync_log.error_message = str(e)
         sync_log.completed_at = datetime.utcnow()
+
+        sync_task.status = "error"
+        sync_task.error_message = str(e)
+        sync_task.completed_at = datetime.utcnow()
         db.commit()
 
         progress.error = str(e)
