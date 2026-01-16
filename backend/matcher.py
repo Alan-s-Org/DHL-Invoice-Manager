@@ -212,6 +212,91 @@ class InvoiceMatcher:
 
         return count
 
+    def store_ob_awb_entries(self, document: FretDocument, parsed_data: dict) -> int:
+        """
+        Store AWB entries from pre-parsed OB data (for fast parallel sync).
+
+        Args:
+            document: FretDocument to store entries for
+            parsed_data: Already parsed OB data from parallel_parser
+
+        Returns:
+            Number of AWB entries stored
+        """
+        # Store OB header information on the document
+        if parsed_data.get("sequence_number"):
+            document.sequence_number = parsed_data["sequence_number"]
+        if parsed_data.get("account_number"):
+            document.account_number = parsed_data["account_number"]
+        if parsed_data.get("total_usd"):
+            document.total_usd = parsed_data["total_usd"]
+
+        # Get exchange rate from linked FretInvoice for EUR conversion
+        exchange_rate = None
+        if document.fret_invoice:
+            exchange_rate = float(document.fret_invoice.exchange_rate) if document.fret_invoice.exchange_rate else None
+
+        # Store each AWB entry
+        count = 0
+        awb_data = parsed_data.get("awb_entries", [])
+        for data in awb_data:
+            # Check if AWB already exists for this document
+            existing = self.db.query(AwbEntry).filter(
+                AwbEntry.fret_document_id == document.id,
+                AwbEntry.awb_number == data["awb_number"]
+            ).first()
+
+            if existing:
+                continue  # Skip existing entries in fast sync
+
+            # Parse date (DD/MM format, assume current year)
+            shipment_date = None
+            if data.get("date"):
+                try:
+                    day, month = data["date"].split("/")
+                    year = datetime.now().year
+                    shipment_date = datetime(year, int(month), int(day))
+                except (ValueError, TypeError):
+                    pass
+
+            # Calculate EUR amount if we have exchange rate and USD amount
+            total_amount_eur = None
+            total_amount_usd = data.get("total_amount")
+            if total_amount_usd and exchange_rate:
+                total_amount_eur = round(total_amount_usd / exchange_rate, 2)
+
+            entry = AwbEntry(
+                fret_document_id=document.id,
+                awb_number=data["awb_number"],
+                shipment_date=shipment_date,
+                origin=data.get("origin"),
+                destination=data.get("destination"),
+                pieces=data.get("pieces"),
+                weight=data.get("weight"),
+                chargeable_weight=data.get("chargeable_weight"),
+                total_amount=total_amount_usd,
+                total_amount_eur=total_amount_eur,
+                freight_charges=data.get("freight_charges"),
+                discount=data.get("discount"),
+                currency="USD",
+                service_type=data.get("service_type"),
+                product_code=data.get("product_code"),
+                shipper_name=data.get("shipper_name"),
+                shipper_address=data.get("shipper_address"),
+                shipper_city=data.get("shipper_city"),
+                shipper_country=data.get("shipper_country"),
+                consignee_name=data.get("consignee_name"),
+                consignee_address=data.get("consignee_address"),
+                consignee_city=data.get("consignee_city"),
+                consignee_country=data.get("consignee_country"),
+                description=data.get("description"),
+                reference=data.get("reference"),
+            )
+            self.db.add(entry)
+            count += 1
+
+        return count
+
     def update_fddq_awb(self, fddq: FddqInvoice, force_amount: bool = False) -> bool:
         """
         Parse FDDQ PDF to extract and update AWB number and other data.

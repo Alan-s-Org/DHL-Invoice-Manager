@@ -325,6 +325,101 @@ def set_auto_sync_config(config: AutoSyncConfigRequest):
     return sync_manager.get_auto_sync_config()
 
 
+@app.post("/api/sync/fast")
+async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    """
+    Ultra-fast sync with parallel downloads and parsing.
+    - Downloads PDFs concurrently (10 at a time)
+    - Parses PDFs in parallel using all CPU cores
+    - Batches database operations
+    """
+    import time
+    from .fast_sync import (
+        fetch_all_invoices_concurrent,
+        fast_sync_fret,
+        fast_sync_fddq
+    )
+    from .odoo_client import OdooClient
+
+    start_time = time.time()
+    logger.info("Starting fast parallel sync...")
+
+    # Create sync log
+    sync_log = SyncLog(
+        started_at=datetime.utcnow(),
+        status="running"
+    )
+    db.add(sync_log)
+    db.commit()
+    db.refresh(sync_log)
+
+    try:
+        async with OdooClient() as client:
+            # Phase 1: Fetch all invoice lists concurrently
+            fret_invoices, fddq_invoices = await fetch_all_invoices_concurrent(client)
+
+            # Phase 2: Process FRET with parallel downloads/parsing
+            logger.info(f"Processing {len(fret_invoices)} FRET invoices...")
+            fret_stats = await fast_sync_fret(client, db, fret_invoices)
+
+            # Phase 3: Process FDDQ with parallel downloads/parsing
+            logger.info(f"Processing {len(fddq_invoices)} FDDQ invoices...")
+            fddq_stats = await fast_sync_fddq(client, db, fddq_invoices)
+
+        # Phase 4: Run matching
+        logger.info("Running invoice matching...")
+        matcher = InvoiceMatcher(db)
+        match_stats = matcher.run_matching()
+
+        # Phase 5: Create/update shipments
+        logger.info("Creating shipments...")
+        shipments_created = await create_shipments_from_data(db)
+
+        # Update sync log
+        sync_log.status = "success"
+        sync_log.completed_at = datetime.utcnow()
+        sync_log.fret_count = fret_stats["new"] + fret_stats["updated"]
+        sync_log.fddq_count = fddq_stats["new"] + fddq_stats["updated"]
+        sync_log.new_fret = fret_stats["new"]
+        sync_log.new_fddq = fddq_stats["new"]
+        sync_log.new_matches = match_stats.get("new_matches_created", 0)
+        db.commit()
+
+        elapsed = time.time() - start_time
+        logger.info(f"Fast sync completed in {elapsed:.2f}s")
+
+        return {
+            "status": "success",
+            "elapsed_seconds": round(elapsed, 2),
+            "fret": {
+                "new": fret_stats["new"],
+                "updated": fret_stats["updated"],
+                "pdfs_downloaded": fret_stats["pdfs_downloaded"],
+                "documents_downloaded": fret_stats["documents_downloaded"]
+            },
+            "fddq": {
+                "new": fddq_stats["new"],
+                "updated": fddq_stats["updated"],
+                "pdfs_downloaded": fddq_stats["pdfs_downloaded"]
+            },
+            "matching": match_stats,
+            "shipments_created": shipments_created,
+            "message": f"Fast sync completed in {elapsed:.1f}s: {fret_stats['new']} new FRET, {fddq_stats['new']} new FDDQ"
+        }
+
+    except Exception as e:
+        logger.error(f"Fast sync error: {e}")
+        import traceback
+        traceback.print_exc()
+
+        sync_log.status = "error"
+        sync_log.error_message = str(e)
+        sync_log.completed_at = datetime.utcnow()
+        db.commit()
+
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 def compute_invoice_status(db: Session, invoice_type: str, invoice_id: int, odoo_status: str) -> str:
     """
     Compute the effective status of an invoice.

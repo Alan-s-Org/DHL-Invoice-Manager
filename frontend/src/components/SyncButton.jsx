@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { startSync, startFetchOnly, startMatchParse, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync } from '../api'
+import { startSync, startFetchOnly, startMatchParse, startFastSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync } from '../api'
 
 function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const [syncId, setSyncId] = useState(null)
@@ -124,6 +124,21 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const fetchOnlyMutation = createSyncMutation(startFetchOnly)
   const matchParseMutation = createSyncMutation(startMatchParse)
 
+  // Fast sync (non-streaming, returns immediately)
+  const fastSyncMutation = useMutation({
+    mutationFn: startFastSync,
+    onSuccess: (data) => {
+      queryClient.invalidateQueries()
+      if (onSyncComplete) onSyncComplete()
+      setShowMenu(false)
+      setError(null)
+    },
+    onError: (err) => {
+      console.error('Fast sync error:', err)
+      setError(err.message)
+    },
+  })
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -143,7 +158,7 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     }
   }
 
-  const isLoading = fullSyncMutation.isPending || fetchOnlyMutation.isPending || matchParseMutation.isPending ||
+  const isLoading = fullSyncMutation.isPending || fetchOnlyMutation.isPending || matchParseMutation.isPending || fastSyncMutation.isPending ||
     (syncId && progress?.phase !== 'completed' && progress?.phase !== 'error')
   const progressPercent = progress?.progress_percent || 0
 
@@ -239,6 +254,15 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
                 </svg>
                 Match & Parse
+              </button>
+              <button
+                onClick={() => fastSyncMutation.mutate()}
+                className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2 border-t"
+              >
+                <svg className="w-4 h-4 text-yellow-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                </svg>
+                Sync Rapide
               </button>
             </div>
           )}
