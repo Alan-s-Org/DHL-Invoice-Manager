@@ -33,17 +33,21 @@ async def download_pdf_with_semaphore(
 
 
 async def fetch_all_invoices_concurrent(client) -> Tuple[List[Dict], List[Dict]]:
-    """Fetch FRET and FDDQ invoice lists concurrently."""
-    logger.info("Fetching FRET and FDDQ lists concurrently...")
+    """Fetch FRET and FDDQ invoice lists sequentially (Playwright can't handle concurrent navigation)."""
+    logger.info("[FETCH] Récupération des listes de factures...")
     start = time.time()
 
-    fret_task = asyncio.create_task(client.get_invoices_list("fret"))
-    fddq_task = asyncio.create_task(client.get_invoices_list("fddq"))
+    # Must be sequential - Playwright can't navigate to multiple pages at once
+    logger.info("[FETCH] Chargement liste FRET...")
+    fret_invoices = await client.get_invoices_list("fret")
+    logger.info(f"[FETCH] {len(fret_invoices)} factures FRET trouvées")
 
-    fret_invoices, fddq_invoices = await asyncio.gather(fret_task, fddq_task)
+    logger.info("[FETCH] Chargement liste FDDQ...")
+    fddq_invoices = await client.get_invoices_list("fddq")
+    logger.info(f"[FETCH] {len(fddq_invoices)} factures FDDQ trouvées")
 
     elapsed = time.time() - start
-    logger.info(f"Fetched {len(fret_invoices)} FRET + {len(fddq_invoices)} FDDQ in {elapsed:.2f}s")
+    logger.info(f"[FETCH] Total: {len(fret_invoices)} FRET + {len(fddq_invoices)} FDDQ en {elapsed:.2f}s")
 
     return fret_invoices, fddq_invoices
 
@@ -76,11 +80,25 @@ async def download_pdfs_concurrent(
         args = task.get("args", [])
         kwargs = task.get("kwargs", {})
 
+        # Log what we're downloading
+        if key.startswith("fret:"):
+            logger.info(f"[DL] Facture FRET #{args[1] if len(args) > 1 else key}...")
+        elif key.startswith("fddq:"):
+            logger.info(f"[DL] Facture FDDQ #{args[1] if len(args) > 1 else key}...")
+        elif key.startswith("doc:"):
+            doc_name = args[1] if len(args) > 1 else key
+            logger.info(f"[DL] Document {doc_name}...")
+
         path = await download_pdf_with_semaphore(client, semaphore, func, *args, **kwargs)
 
         completed += 1
         if progress_callback:
             await progress_callback(completed, total)
+
+        if path:
+            logger.debug(f"[DL] OK: {key} -> {path}")
+        else:
+            logger.warning(f"[DL] ÉCHEC: {key}")
 
         return key, path
 
@@ -286,21 +304,29 @@ async def fast_sync_fret(
     ).all()
 
     if ob_docs:
-        logger.info(f"Parsing {len(ob_docs)} OB documents in parallel...")
+        logger.info(f"[PARSE] Parsing {len(ob_docs)} documents OB/IB...")
         ob_paths = [doc.pdf_path for doc in ob_docs]
         parse_results = parse_pdfs_parallel(ob_paths, "ob")
 
         from .matcher import InvoiceMatcher
         matcher = InvoiceMatcher(db)
 
+        parsed_count = 0
         for doc in ob_docs:
             result = parse_results.get(doc.pdf_path)
             if result and result.get("data"):
+                data = result["data"]
+                awb_count = len(data.get("awb_entries", []))
+                logger.info(f"[PARSE] {doc.document_name}: {awb_count} AWB trouvés")
                 # Store parsed AWB entries
-                matcher.store_ob_awb_entries(doc, result["data"])
+                matcher.store_ob_awb_entries(doc, data)
                 doc.parsed = True
+                parsed_count += 1
+            else:
+                logger.warning(f"[PARSE] {doc.document_name}: Pas de données extraites")
 
         db.commit()
+        logger.info(f"[PARSE] {parsed_count}/{len(ob_docs)} documents OB/IB parsés avec succès")
 
     return stats
 
@@ -428,10 +454,11 @@ async def fast_sync_fddq(
     ).all()
 
     if fddqs_with_pdf:
-        logger.info(f"Parsing {len(fddqs_with_pdf)} FDDQ PDFs in parallel...")
+        logger.info(f"[PARSE] Parsing {len(fddqs_with_pdf)} factures FDDQ...")
         pdf_paths = [f.pdf_path for f in fddqs_with_pdf]
         parse_results = parse_pdfs_parallel(pdf_paths, "fddq")
 
+        parsed_count = 0
         for fddq in fddqs_with_pdf:
             result = parse_results.get(fddq.pdf_path)
             if result and result.get("data"):
@@ -440,11 +467,16 @@ async def fast_sync_fddq(
                     fddq.awb_number = data["awb_number"]
                 if data.get("ddq_reference"):
                     fddq.ddq_reference = data["ddq_reference"]
-                if data.get("total_amount"):
+                if data.get("total_amount") is not None:
                     fddq.amount = data["total_amount"]
                 if data.get("customs_value"):
                     fddq.customs_value = data["customs_value"]
+                logger.info(f"[PARSE] FDDQ {fddq.invoice_number}: AWB={data.get('awb_number')}, Montant={data.get('total_amount')}€")
+                parsed_count += 1
+            else:
+                logger.warning(f"[PARSE] FDDQ {fddq.invoice_number}: Pas de données extraites")
 
         db.commit()
+        logger.info(f"[PARSE] {parsed_count}/{len(fddqs_with_pdf)} FDDQ parsées avec succès")
 
     return stats
