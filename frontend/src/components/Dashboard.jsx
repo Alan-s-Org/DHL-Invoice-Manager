@@ -97,6 +97,12 @@ function Dashboard() {
           subtitle="Sans facture FRET"
           color="red"
         />
+        <StatCard
+          title="DDQ Seule"
+          value={stats?.standalone_fddq || 0}
+          subtitle="Sans FRET attendu"
+          color="blue"
+        />
       </div>
 
       {/* Last sync info */}

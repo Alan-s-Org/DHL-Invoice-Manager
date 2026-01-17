@@ -133,6 +133,7 @@ class FddqInvoice(Base):
     partner_name = Column(String(200))  # Client name
     odoo_id = Column(Integer)
     pdf_path = Column(String(500))
+    standalone = Column(Boolean, default=False)  # DDQ seule, sans facture FRET attendue
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, onupdate=datetime.utcnow)
 

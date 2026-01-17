@@ -1862,7 +1862,7 @@ def get_fret_invoice(invoice_id: int, db: Session = Depends(get_db)):
 
 @app.get("/api/invoices/fddq")
 def list_fddq_invoices(
-    matched: Optional[bool] = Query(None, description="Filter by matched status"),
+    matched: Optional[str] = Query(None, description="Filter: 'matched', 'orphan', 'standalone', or 'all'"),
     status: Optional[str] = Query(None, description="Filter by payment status"),
     search: Optional[str] = Query(None, description="Search in invoice number or AWB"),
     skip: int = Query(0, ge=0),
@@ -1889,9 +1889,19 @@ def list_fddq_invoices(
 
     if matched is not None:
         matched_ids = db.query(InvoiceMatch.fddq_invoice_id).distinct()
-        if matched:
+        if matched == "matched" or matched == "true":
             query = query.filter(FddqInvoice.id.in_(matched_ids))
-        else:
+        elif matched == "orphan":
+            # Orphan = not matched AND not standalone
+            query = query.filter(
+                FddqInvoice.id.notin_(matched_ids),
+                (FddqInvoice.standalone == False) | (FddqInvoice.standalone.is_(None))
+            )
+        elif matched == "standalone":
+            # DDQ seule (sans FRET attendu)
+            query = query.filter(FddqInvoice.standalone == True)
+        elif matched == "false":
+            # Legacy: unmatched = orphan + standalone
             query = query.filter(FddqInvoice.id.notin_(matched_ids))
 
     total = query.count()
@@ -1949,6 +1959,7 @@ def list_fddq_invoices(
             "customs_value": float(inv.customs_value) if inv.customs_value else None,
             "currency": inv.currency,
             "status": inv.status,
+            "standalone": inv.standalone or False,
             "shipper_name": inv.shipper_name,
             "payment_link": inv.payment_link,
             "is_matched": is_matched,
@@ -2001,6 +2012,7 @@ def get_fddq_invoice(invoice_id: int, db: Session = Depends(get_db)):
             "customs_value": float(inv.customs_value) if inv.customs_value else None,
             "currency": inv.currency,
             "status": inv.status,
+            "standalone": inv.standalone or False,
             "shipper_name": inv.shipper_name,
             "shipper_address": inv.shipper_address
         },
@@ -2010,9 +2022,32 @@ def get_fddq_invoice(invoice_id: int, db: Session = Depends(get_db)):
 
 @app.get("/api/invoices/fddq/orphans")
 def list_orphan_fddq(db: Session = Depends(get_db)):
-    """Get FDDQ invoices without matching FRET invoices."""
+    """Get FDDQ invoices without matching FRET invoices (excludes standalone)."""
     matcher = InvoiceMatcher(db)
     return {"invoices": matcher.get_orphan_fddq()}
+
+
+@app.patch("/api/invoices/fddq/{invoice_id}/standalone")
+def toggle_fddq_standalone(invoice_id: int, standalone: bool, db: Session = Depends(get_db)):
+    """
+    Mark a FDDQ invoice as standalone (DDQ seule, sans FRET attendu).
+
+    This removes the invoice from the orphan list as it's intentionally without FRET.
+    """
+    inv = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    inv.standalone = standalone
+    db.commit()
+
+    return {
+        "id": inv.id,
+        "invoice_number": inv.invoice_number,
+        "standalone": inv.standalone,
+        "message": "DDQ seule" if standalone else "DDQ normale (FRET attendu)"
+    }
 
 
 # ============== PDF Download Endpoints ==============

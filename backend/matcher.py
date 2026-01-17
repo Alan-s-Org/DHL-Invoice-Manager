@@ -343,8 +343,13 @@ class InvoiceMatcher:
             InvoiceMatch, InvoiceMatch.fddq_invoice_id == FddqInvoice.id
         ).distinct().count()
 
-        # FDDQ without matches (orphans)
-        unmatched_fddq = total_fddq - matched_fddq
+        # FDDQ marked as standalone (DDQ seule, sans FRET attendu)
+        standalone_fddq = self.db.query(FddqInvoice).filter(
+            FddqInvoice.standalone == True
+        ).count()
+
+        # FDDQ without matches (orphans) - excluding standalone
+        unmatched_fddq = total_fddq - matched_fddq - standalone_fddq
 
         # Total amounts
         fret_amount = self.db.query(func.sum(FretInvoice.amount)).scalar() or 0
@@ -362,6 +367,7 @@ class InvoiceMatcher:
             "total_fret": total_fret,
             "total_fddq": total_fddq,
             "matched_fddq": matched_fddq,
+            "standalone_fddq": standalone_fddq,
             "unmatched_fddq": unmatched_fddq,
             "total_fret_amount": float(fret_amount),
             "total_fddq_amount": float(fddq_amount),
@@ -476,9 +482,12 @@ class InvoiceMatcher:
             ]
         }
 
-    def get_orphan_fddq(self) -> list[dict]:
+    def get_orphan_fddq(self, include_standalone: bool = False) -> list[dict]:
         """
         Get all FDDQ invoices without matching FRET invoices.
+
+        Args:
+            include_standalone: If False, excludes FDDQ marked as standalone (DDQ seule)
 
         Returns:
             List of orphan FDDQ invoice dictionaries
@@ -487,9 +496,17 @@ class InvoiceMatcher:
         matched_ids = self.db.query(InvoiceMatch.fddq_invoice_id).distinct()
 
         # Get FDDQ that are not in matched_ids
-        orphans = self.db.query(FddqInvoice).filter(
+        query = self.db.query(FddqInvoice).filter(
             FddqInvoice.id.notin_(matched_ids)
-        ).all()
+        )
+
+        # Exclude standalone FDDQ unless specifically requested
+        if not include_standalone:
+            query = query.filter(
+                (FddqInvoice.standalone == False) | (FddqInvoice.standalone.is_(None))
+            )
+
+        orphans = query.all()
 
         return [
             {
@@ -499,7 +516,8 @@ class InvoiceMatcher:
                 "amount": float(fddq.amount) if fddq.amount else None,
                 "invoice_date": fddq.invoice_date.isoformat() if fddq.invoice_date else None,
                 "status": fddq.status,
-                "shipper_name": fddq.shipper_name
+                "shipper_name": fddq.shipper_name,
+                "standalone": fddq.standalone or False
             }
             for fddq in orphans
         ]

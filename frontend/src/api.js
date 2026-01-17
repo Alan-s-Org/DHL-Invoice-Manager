@@ -115,6 +115,10 @@ export const fetchFddqInvoices = (params = {}) => {
 export const fetchFddqInvoice = (id) => fetchApi(`/invoices/fddq/${id}`)
 export const fetchOrphanFddq = () => fetchApi('/invoices/fddq/orphans')
 
+// Toggle FDDQ standalone status (DDQ seule, sans FRET attendu)
+export const toggleFddqStandalone = (invoiceId, standalone) =>
+  fetchApi(`/invoices/fddq/${invoiceId}/standalone?standalone=${standalone}`, { method: 'PATCH' })
+
 // AWB Search
 export const searchAwb = (awbNumber) => fetchApi(`/awb/${awbNumber}`)
 

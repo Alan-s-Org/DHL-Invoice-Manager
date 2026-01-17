@@ -1,7 +1,7 @@
 import { useState, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { fetchFddqInvoices, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof } from '../api'
+import { fetchFddqInvoices, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 
 function FddqList() {
@@ -16,14 +16,27 @@ function FddqList() {
   const matched = searchParams.get('matched')
   const status = searchParams.get('status') || ''
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading
+
+ } = useQuery({
     queryKey: ['fddq-invoices', matched, status, search],
     queryFn: () =>
       fetchFddqInvoices({
-        matched: matched === 'true' ? true : matched === 'false' ? false : undefined,
+        matched: matched || undefined,
         status: status || undefined,
         search: search || undefined,
       }),
+  })
+
+  // Mutation for toggling standalone status
+  const standaloneMutation = useMutation({
+    mutationFn: ({ invoiceId, standalone }) => toggleFddqStandalone(invoiceId, standalone),
+    onSuccess: () => {
+      queryClient.invalidateQueries(['fddq-invoices'])
+    },
+    onError: (error) => {
+      alert('Erreur: ' + error.message)
+    }
   })
 
   const formatCurrency = (amount, currency = 'EUR') => {
@@ -215,11 +228,12 @@ function FddqList() {
             <select
               value={matched || ''}
               onChange={(e) => handleFilterChange('matched', e.target.value)}
-              className="input md:w-36"
+              className="input md:w-40"
             >
               <option value="">Toutes</option>
-              <option value="true">Matchees</option>
-              <option value="false">Orphelines</option>
+              <option value="matched">Matchees</option>
+              <option value="orphan">Orphelines</option>
+              <option value="standalone">DDQ seule</option>
             </select>
 
             {/* Status filter */}
@@ -279,8 +293,22 @@ function FddqList() {
                   <span>{formatDate(invoice.invoice_date)}</span>
                   {invoice.is_matched ? (
                     <span className="ml-2 text-green-600">Match</span>
+                  ) : invoice.standalone ? (
+                    <button
+                      onClick={() => standaloneMutation.mutate({ invoiceId: invoice.id, standalone: false })}
+                      className="ml-2 text-blue-600 hover:underline"
+                      title="Cliquez pour remettre en orpheline"
+                    >
+                      DDQ seule
+                    </button>
                   ) : (
-                    <span className="ml-2 text-orange-500">Orpheline</span>
+                    <button
+                      onClick={() => standaloneMutation.mutate({ invoiceId: invoice.id, standalone: true })}
+                      className="ml-2 text-orange-500 hover:underline"
+                      title="Cliquez pour marquer comme DDQ seule (sans FRET)"
+                    >
+                      Orpheline
+                    </button>
                   )}
                 </div>
                 <div className="flex items-center gap-2">
@@ -391,8 +419,22 @@ function FddqList() {
                             </Link>
                           ))}
                         </div>
+                      ) : invoice.standalone ? (
+                        <button
+                          onClick={() => standaloneMutation.mutate({ invoiceId: invoice.id, standalone: false })}
+                          className="text-blue-600 text-sm hover:underline cursor-pointer"
+                          title="Cliquez pour remettre en orpheline"
+                        >
+                          DDQ seule
+                        </button>
                       ) : (
-                        <span className="text-orange-500 text-sm">Orpheline</span>
+                        <button
+                          onClick={() => standaloneMutation.mutate({ invoiceId: invoice.id, standalone: true })}
+                          className="text-orange-500 text-sm hover:underline cursor-pointer"
+                          title="Cliquez pour marquer comme DDQ seule (sans FRET)"
+                        >
+                          Orpheline
+                        </button>
                       )}
                     </td>
                     <td>
