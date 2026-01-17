@@ -47,6 +47,43 @@ logger = logging.getLogger("dhl-invoice")
 logging.getLogger("pdf-parser").setLevel(logging.INFO)
 logging.getLogger("parallel-parser").setLevel(logging.INFO)
 
+# Keywords that identify "my" addresses (SBH business)
+MY_ADDRESS_KEYWORDS = ["SAS SEAM", "LAURENT EFFEL", "SEAM BOUTIQUE", "SEAM-BOUTIQUE"]
+
+
+def determine_shipment_direction(origin: str, destination: str,
+                                  shipper_name: str = None, shipper_address: str = None,
+                                  consignee_name: str = None, consignee_address: str = None) -> str:
+    """
+    Determine shipment direction based on origin/destination codes and address content.
+
+    Returns:
+        'outgoing' if shipping FROM SBH (we're sending)
+        'incoming' if shipping TO SBH (we're receiving)
+        'unknown' if cannot determine
+    """
+    # First check origin/destination codes
+    if origin and origin.upper() == 'SBH':
+        return 'outgoing'
+    if destination and destination.upper() == 'SBH':
+        return 'incoming'
+
+    # Check address content for our business keywords
+    def contains_my_address(name: str, address: str) -> bool:
+        text = f"{name or ''} {address or ''}".upper()
+        return any(kw.upper() in text for kw in MY_ADDRESS_KEYWORDS)
+
+    # If shipper contains our address → we're sending → outgoing
+    if contains_my_address(shipper_name, shipper_address):
+        return 'outgoing'
+
+    # If consignee contains our address → we're receiving → incoming
+    if contains_my_address(consignee_name, consignee_address):
+        return 'incoming'
+
+    return 'unknown'
+
+
 # Create tables
 Base.metadata.create_all(bind=engine)
 
@@ -585,13 +622,12 @@ async def create_shipments_from_data(db: Session) -> int:
             shipment.shipment_date = awb_entry.shipment_date
             shipment.origin = awb_entry.origin
             shipment.destination = awb_entry.destination
-            # Calculate direction: outgoing if origin is SBH, incoming otherwise
-            if awb_entry.origin and awb_entry.origin.upper() == 'SBH':
-                shipment.direction = 'outgoing'
-            elif awb_entry.destination and awb_entry.destination.upper() == 'SBH':
-                shipment.direction = 'incoming'
-            else:
-                shipment.direction = 'unknown'
+            # Calculate direction based on origin/destination and address content
+            shipment.direction = determine_shipment_direction(
+                awb_entry.origin, awb_entry.destination,
+                awb_entry.shipper_name, awb_entry.shipper_address,
+                awb_entry.consignee_name, awb_entry.consignee_address
+            )
             shipment.shipper_name = awb_entry.shipper_name
             shipment.shipper_address = awb_entry.shipper_address
             shipment.shipper_city = awb_entry.shipper_city
@@ -3367,14 +3403,12 @@ def reparse_ob_addresses(db: Session = Depends(get_db)):
                     if awb_entry.get("consignee_address"):
                         shipment.consignee_address = awb_entry["consignee_address"]
 
-                    # Also update direction if not set
-                    if not shipment.direction:
-                        if shipment.origin and shipment.origin.upper() == 'SBH':
-                            shipment.direction = 'outgoing'
-                        elif shipment.destination and shipment.destination.upper() == 'SBH':
-                            shipment.direction = 'incoming'
-                        else:
-                            shipment.direction = 'unknown'
+                    # Recalculate direction with updated address info
+                    shipment.direction = determine_shipment_direction(
+                        shipment.origin, shipment.destination,
+                        shipment.shipper_name, shipment.shipper_address,
+                        shipment.consignee_name, shipment.consignee_address
+                    )
 
                     updated_shipments += 1
 

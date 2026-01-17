@@ -9,6 +9,30 @@ from .models import (
 )
 from .exchange_rate import get_usd_eur_rate, usd_to_eur
 
+# Keywords that identify "my" addresses (SBH business)
+MY_ADDRESS_KEYWORDS = ["SAS SEAM", "LAURENT EFFEL", "SEAM BOUTIQUE", "SEAM-BOUTIQUE"]
+
+
+def determine_shipment_direction(origin: str, destination: str,
+                                  shipper_name: str = None, shipper_address: str = None,
+                                  consignee_name: str = None, consignee_address: str = None) -> str:
+    """Determine shipment direction based on origin/destination codes and address content."""
+    if origin and origin.upper() == 'SBH':
+        return 'outgoing'
+    if destination and destination.upper() == 'SBH':
+        return 'incoming'
+
+    def contains_my_address(name: str, address: str) -> bool:
+        text = f"{name or ''} {address or ''}".upper()
+        return any(kw.upper() in text for kw in MY_ADDRESS_KEYWORDS)
+
+    if contains_my_address(shipper_name, shipper_address):
+        return 'outgoing'
+    if contains_my_address(consignee_name, consignee_address):
+        return 'incoming'
+
+    return 'unknown'
+
 
 def migrate_existing_data():
     """
@@ -71,13 +95,12 @@ def migrate_existing_data():
                 shipment.shipment_date = awb_entry.shipment_date
                 shipment.origin = awb_entry.origin
                 shipment.destination = awb_entry.destination
-                # Calculate direction: outgoing if origin is SBH, incoming otherwise
-                if awb_entry.origin and awb_entry.origin.upper() == 'SBH':
-                    shipment.direction = 'outgoing'
-                elif awb_entry.destination and awb_entry.destination.upper() == 'SBH':
-                    shipment.direction = 'incoming'
-                else:
-                    shipment.direction = 'unknown'
+                # Calculate direction based on origin/destination and address content
+                shipment.direction = determine_shipment_direction(
+                    awb_entry.origin, awb_entry.destination,
+                    awb_entry.shipper_name, awb_entry.shipper_address,
+                    awb_entry.consignee_name, awb_entry.consignee_address
+                )
                 shipment.shipper_name = awb_entry.shipper_name
                 shipment.shipper_address = awb_entry.shipper_address
                 shipment.shipper_city = awb_entry.shipper_city
