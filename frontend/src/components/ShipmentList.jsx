@@ -75,6 +75,16 @@ function ShipmentList() {
     return new Date(dateStr).toLocaleDateString('fr-FR')
   }
 
+  const summarizeInvoiceNumbers = (invoices = []) => {
+    const numbers = invoices.map((inv) => inv.invoice_number).filter(Boolean)
+    if (numbers.length === 0) return '-'
+    const preview = numbers.slice(0, 2).join(', ')
+    const remaining = numbers.length - 2
+    return remaining > 0 ? `${preview} +${remaining}` : preview
+  }
+
+  const countInvoices = (invoices = []) => invoices.length
+
   const handleFilterChange = (key, value) => {
     const newParams = new URLSearchParams(searchParams)
     if (value) {
@@ -177,12 +187,12 @@ function ShipmentList() {
             <p className="text-lg font-bold">{data.total || 0}</p>
           </div>
           <div className="card p-3 text-center">
-            <p className="text-xs text-gray-500">Total Transport</p>
-            <p className="text-sm md:text-lg font-bold">{formatCurrency(summary.total)}</p>
+            <p className="text-xs text-gray-500">Total FRET</p>
+            <p className="text-sm md:text-lg font-bold">{formatCurrency(summary.fret)}</p>
           </div>
           <div className="card p-3 text-center">
-            <p className="text-xs text-gray-500">Paye</p>
-            <p className="text-sm md:text-lg font-bold text-green-600">{formatCurrency(summary.paid)}</p>
+            <p className="text-xs text-gray-500">Total FDDQ</p>
+            <p className="text-sm md:text-lg font-bold">{formatCurrency(summary.fddq)}</p>
           </div>
           <div className="card p-3 text-center">
             <p className="text-xs text-gray-500">A payer</p>
@@ -258,6 +268,16 @@ function ShipmentList() {
                       <span className="text-sm px-2 py-1 bg-gray-100 rounded font-medium">
                         {shipment.origin || '?'} → {shipment.destination || '?'}
                       </span>
+                      {!shipment.fret_costs?.length && (
+                        <span className="text-xs px-2 py-1 rounded bg-red-50 text-red-700 border border-red-100">
+                          FRET manquant
+                        </span>
+                      )}
+                      {!shipment.fddq_costs?.length && (
+                        <span className="text-xs px-2 py-1 rounded bg-orange-50 text-orange-700 border border-orange-100">
+                          FDDQ manquant
+                        </span>
+                      )}
 
                       {/* Notes indicator */}
                       <button
@@ -346,6 +366,19 @@ function ShipmentList() {
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                     </svg>
                   </div>
+                </div>
+
+                <div className="flex flex-wrap gap-3 text-xs text-gray-600 mb-3">
+                  <span>
+                    <span className="font-medium text-gray-700">FRET:</span>{' '}
+                    {summarizeInvoiceNumbers(shipment.fret_costs)}
+                    <span className="text-gray-400 ml-1">({countInvoices(shipment.fret_costs)})</span>
+                  </span>
+                  <span>
+                    <span className="font-medium text-gray-700">FDDQ:</span>{' '}
+                    {summarizeInvoiceNumbers(shipment.fddq_costs)}
+                    <span className="text-gray-400 ml-1">({countInvoices(shipment.fddq_costs)})</span>
+                  </span>
                 </div>
 
                 {/* Notes panel (inline) */}
