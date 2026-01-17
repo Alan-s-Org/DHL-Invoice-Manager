@@ -2,18 +2,30 @@
 import os
 import re
 import asyncio
+import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
-from playwright.async_api import async_playwright, Page, Browser
+from typing import Optional, Callable
+from playwright.async_api import async_playwright, Page, Browser, TimeoutError as PlaywrightTimeout
 from dotenv import load_dotenv
 
 load_dotenv()
+
+logger = logging.getLogger("odoo-client")
 
 ODOO_URL = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
 ODOO_USER = os.getenv("ODOO_USER", "")
 ODOO_PASSWORD = os.getenv("ODOO_PASSWORD", "")
 PDF_STORAGE_PATH = Path(os.getenv("PDF_STORAGE_PATH", "./data/pdfs"))
+
+# Timeouts (in milliseconds)
+DEFAULT_TIMEOUT = 30000  # 30 seconds for normal operations
+PAGE_LOAD_TIMEOUT = 60000  # 60 seconds for page loads
+NETWORK_IDLE_TIMEOUT = 30000  # 30 seconds for network idle
+
+# Retry settings
+MAX_RETRIES = 3
+RETRY_DELAY = 2  # seconds
 
 
 class OdooClient:
@@ -22,8 +34,19 @@ class OdooClient:
     def __init__(self):
         self.browser: Optional[Browser] = None
         self.page: Optional[Page] = None
+        self.playwright = None
         self.logged_in = False
+        self._cancel_check: Optional[Callable[[], None]] = None
         PDF_STORAGE_PATH.mkdir(parents=True, exist_ok=True)
+
+    def set_cancel_check(self, cancel_check: Callable[[], None]):
+        """Set a callback to check for cancellation. Should raise if cancelled."""
+        self._cancel_check = cancel_check
+
+    def _check_cancel(self):
+        """Check if cancellation was requested."""
+        if self._cancel_check:
+            self._cancel_check()
 
     async def __aenter__(self):
         await self.connect()
@@ -34,29 +57,88 @@ class OdooClient:
 
     async def connect(self):
         """Initialize browser and login to Odoo."""
-        playwright = await async_playwright().start()
-        self.browser = await playwright.chromium.launch(headless=True)
+        logger.info("[ODOO] Initializing browser...")
+        self.playwright = await async_playwright().start()
+        self.browser = await self.playwright.chromium.launch(headless=True)
         self.page = await self.browser.new_page()
+        self.page.set_default_timeout(DEFAULT_TIMEOUT)
         await self.login()
+        logger.info("[ODOO] Connected and logged in successfully")
 
     async def disconnect(self):
         """Close browser connection."""
+        logger.info("[ODOO] Disconnecting...")
         if self.browser:
-            await self.browser.close()
+            try:
+                await self.browser.close()
+            except Exception as e:
+                logger.warning(f"[ODOO] Error closing browser: {e}")
+        if self.playwright:
+            try:
+                await self.playwright.stop()
+            except Exception as e:
+                logger.warning(f"[ODOO] Error stopping playwright: {e}")
+        self.browser = None
+        self.page = None
+        self.playwright = None
+        self.logged_in = False
+
+    def is_connected(self) -> bool:
+        """Check if browser connection is healthy."""
+        return self.browser is not None and self.page is not None and self.logged_in
+
+    async def ensure_connected(self):
+        """Ensure browser is connected, reconnect if needed."""
+        if not self.is_connected():
+            logger.warning("[ODOO] Connection lost, reconnecting...")
+            await self.disconnect()
+            await self.connect()
+
+    async def _safe_goto(self, url: str, retries: int = MAX_RETRIES) -> bool:
+        """Navigate to URL with retry logic and timeout."""
+        for attempt in range(retries):
+            self._check_cancel()
+            try:
+                await self.page.goto(url, timeout=PAGE_LOAD_TIMEOUT)
+                await self.page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_TIMEOUT)
+                return True
+            except PlaywrightTimeout:
+                logger.warning(f"[ODOO] Timeout loading {url} (attempt {attempt + 1}/{retries})")
+                if attempt < retries - 1:
+                    await asyncio.sleep(RETRY_DELAY * (attempt + 1))
+                    await self.ensure_connected()
+            except Exception as e:
+                logger.error(f"[ODOO] Error loading {url}: {e} (attempt {attempt + 1}/{retries})")
+                if attempt < retries - 1:
+                    await asyncio.sleep(RETRY_DELAY * (attempt + 1))
+                    await self.ensure_connected()
+        return False
 
     async def login(self):
         """Login to Odoo portal."""
         if not self.page:
             raise RuntimeError("Browser not initialized")
 
-        await self.page.goto(f"{ODOO_URL}/web/login")
-        await self.page.fill('input[name="login"]', ODOO_USER)
-        await self.page.fill('input[name="password"]', ODOO_PASSWORD)
-        await self.page.click('button[type="submit"]')
+        logger.info("[ODOO] Logging in...")
+        for attempt in range(MAX_RETRIES):
+            try:
+                await self.page.goto(f"{ODOO_URL}/web/login", timeout=PAGE_LOAD_TIMEOUT)
+                await self.page.fill('input[name="login"]', ODOO_USER)
+                await self.page.fill('input[name="password"]', ODOO_PASSWORD)
+                await self.page.click('button[type="submit"]')
+                await self.page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_TIMEOUT)
+                self.logged_in = True
+                return
+            except PlaywrightTimeout:
+                logger.warning(f"[ODOO] Login timeout (attempt {attempt + 1}/{MAX_RETRIES})")
+                if attempt < MAX_RETRIES - 1:
+                    await asyncio.sleep(RETRY_DELAY * (attempt + 1))
+            except Exception as e:
+                logger.error(f"[ODOO] Login error: {e} (attempt {attempt + 1}/{MAX_RETRIES})")
+                if attempt < MAX_RETRIES - 1:
+                    await asyncio.sleep(RETRY_DELAY * (attempt + 1))
 
-        # Wait for redirect to portal or web interface
-        await self.page.wait_for_load_state("networkidle")
-        self.logged_in = True
+        raise RuntimeError("Failed to login to Odoo after multiple attempts")
 
     async def get_invoices_list(self, invoice_type: str = "all") -> list[dict]:
         """
@@ -69,23 +151,39 @@ class OdooClient:
             List of invoice dictionaries with basic info
         """
         if not self.page or not self.logged_in:
-            raise RuntimeError("Not connected to Odoo")
+            await self.ensure_connected()
 
         invoices = []
+        consecutive_empty_pages = 0
+        max_empty_pages = 2  # Stop after 2 consecutive empty pages
 
         # Navigate to portal invoices page - get all pages
         page_num = 1
         while True:
+            self._check_cancel()  # Check for cancellation on each page
+
             url = f"{ODOO_URL}/my/invoices?page={page_num}"
-            await self.page.goto(url)
-            await self.page.wait_for_load_state("networkidle")
+            logger.debug(f"[ODOO] Loading invoice list page {page_num}...")
 
-            # Get all invoice rows
-            invoice_elements = await self.page.query_selector_all("table tbody tr")
-
-            if not invoice_elements:
+            if not await self._safe_goto(url):
+                logger.error(f"[ODOO] Failed to load page {page_num} after retries")
                 break
 
+            # Get all invoice rows
+            try:
+                invoice_elements = await self.page.query_selector_all("table tbody tr")
+            except Exception as e:
+                logger.error(f"[ODOO] Error querying invoice table: {e}")
+                break
+
+            if not invoice_elements:
+                consecutive_empty_pages += 1
+                if consecutive_empty_pages >= max_empty_pages:
+                    break
+                page_num += 1
+                continue
+
+            consecutive_empty_pages = 0
             page_invoices = []
             for row in invoice_elements:
                 try:
@@ -93,19 +191,26 @@ class OdooClient:
                     if invoice_data:
                         page_invoices.append(invoice_data)
                 except Exception as e:
-                    print(f"Error parsing invoice row: {e}")
+                    logger.warning(f"[ODOO] Error parsing invoice row: {e}")
                     continue
 
             if not page_invoices:
-                break
+                # No matching invoices on this page, but might be more on next
+                consecutive_empty_pages += 1
+                if consecutive_empty_pages >= max_empty_pages:
+                    break
+            else:
+                consecutive_empty_pages = 0
+                invoices.extend(page_invoices)
 
-            invoices.extend(page_invoices)
             page_num += 1
 
             # Safety limit
             if page_num > 50:
+                logger.warning("[ODOO] Reached page limit (50)")
                 break
 
+        logger.info(f"[ODOO] Found {len(invoices)} {invoice_type} invoices across {page_num - 1} pages")
         return invoices
 
     async def _parse_invoice_row(self, row, invoice_type: str) -> Optional[dict]:
@@ -202,10 +307,14 @@ class OdooClient:
             Invoice details dictionary
         """
         if not self.page or not self.logged_in:
-            raise RuntimeError("Not connected to Odoo")
+            await self.ensure_connected()
 
-        await self.page.goto(f"{ODOO_URL}/my/invoices/{odoo_id}")
-        await self.page.wait_for_load_state("networkidle")
+        self._check_cancel()
+
+        url = f"{ODOO_URL}/my/invoices/{odoo_id}"
+        if not await self._safe_goto(url):
+            logger.error(f"[ODOO] Failed to load invoice details for {odoo_id}")
+            return {"odoo_id": odoo_id, "error": "Failed to load page"}
 
         details = {
             "odoo_id": odoo_id,
@@ -457,8 +566,10 @@ class OdooClient:
         Returns:
             Local path to downloaded file
         """
+        self._check_cancel()
+
         if not self.page or not self.logged_in:
-            raise RuntimeError("Not connected to Odoo")
+            await self.ensure_connected()
 
         target_dir = PDF_STORAGE_PATH / subfolder if subfolder else PDF_STORAGE_PATH
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -466,16 +577,30 @@ class OdooClient:
 
         full_url = url if url.startswith("http") else f"{ODOO_URL}{url}"
 
-        # Use the page's request context to download with session cookies
-        response = await self.page.request.get(full_url)
+        # Retry logic for downloads
+        for attempt in range(MAX_RETRIES):
+            self._check_cancel()
+            try:
+                # Use the page's request context to download with session cookies
+                response = await self.page.request.get(full_url, timeout=PAGE_LOAD_TIMEOUT)
 
-        if response.ok:
-            content = await response.body()
-            with open(target_path, 'wb') as f:
-                f.write(content)
-            return str(target_path)
-        else:
-            raise Exception(f"Failed to download: HTTP {response.status}")
+                if response.ok:
+                    content = await response.body()
+                    with open(target_path, 'wb') as f:
+                        f.write(content)
+                    return str(target_path)
+                else:
+                    logger.warning(f"[ODOO] Download failed HTTP {response.status} for {filename} (attempt {attempt + 1}/{MAX_RETRIES})")
+            except PlaywrightTimeout:
+                logger.warning(f"[ODOO] Download timeout for {filename} (attempt {attempt + 1}/{MAX_RETRIES})")
+            except Exception as e:
+                logger.warning(f"[ODOO] Download error for {filename}: {e} (attempt {attempt + 1}/{MAX_RETRIES})")
+
+            if attempt < MAX_RETRIES - 1:
+                await asyncio.sleep(RETRY_DELAY * (attempt + 1))
+                await self.ensure_connected()
+
+        raise Exception(f"Failed to download {filename} after {MAX_RETRIES} attempts")
 
     async def download_invoice_pdf(self, odoo_id: int, invoice_number: str) -> str:
         """

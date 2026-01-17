@@ -334,7 +334,7 @@ async def fast_sync_fret(
 
         if key.startswith("fret:"):
             odoo_id = int(key.split(":")[1])
-            fret = invoice_map.get(odoo_id)
+            fret = invoices_to_fetch.get(odoo_id)
             if fret:
                 fret.pdf_path = path
                 stats["pdfs_downloaded"] += 1
@@ -516,7 +516,7 @@ async def fast_sync_fddq(
             if not path:
                 continue
             odoo_id = int(key.split(":")[1])
-            fddq = invoice_map.get(odoo_id)
+            fddq = invoices_to_fetch.get(odoo_id)
             if fddq:
                 fddq.pdf_path = path
                 stats["pdfs_downloaded"] += 1

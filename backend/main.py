@@ -413,6 +413,9 @@ async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get
 
     try:
         async with OdooClient() as client:
+            # Set up cancellation callback so Playwright operations can be interrupted
+            client.set_cancel_check(check_cancel)
+
             # Phase 1: Fetch all invoice lists concurrently
             fret_invoices, fddq_invoices = await fetch_all_invoices_concurrent(client)
 
@@ -760,6 +763,10 @@ async def run_sync_task_with_progress(sync_log_id: int):
         await update_progress(SyncPhase.CONNECTING, "Connexion a Odoo...", 5)
 
         async with OdooClient() as client:
+            # Set up cancellation callback
+            from .fast_sync import check_cancel
+            client.set_cancel_check(check_cancel)
+
             # Phase 2: Fetching FRET list
             await update_progress(SyncPhase.FETCHING_FRET, "Recuperation des factures FRET...", 10)
             fret_invoices = await client.get_invoices_list("fret")
@@ -1170,6 +1177,10 @@ async def run_fetch_only_task(sync_log_id: int):
         await update_progress(SyncPhase.CONNECTING, "Connexion a Odoo...", 5)
 
         async with OdooClient() as client:
+            # Set up cancellation callback
+            from .fast_sync import check_cancel
+            client.set_cancel_check(check_cancel)
+
             # Fetch FRET
             await update_progress(SyncPhase.FETCHING_FRET, "Recuperation des factures FRET...", 10)
             fret_invoices = await client.get_invoices_list("fret")
