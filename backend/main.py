@@ -4714,18 +4714,28 @@ def get_accounting_summary(
             fret_query = fret_query.filter(extract('month', FretInvoice.invoice_date) == month)
             fddq_query = fddq_query.filter(extract('month', FddqInvoice.invoice_date) == month)
 
-    # FRET totals
-    fret_total = fret_query.count()
-    fret_paid = fret_query.filter(FretInvoice.status == "paid").count()
-    fret_unpaid = fret_query.filter(FretInvoice.status != "paid").count()
-    fret_amount_total = db.query(func.sum(FretInvoice.amount)).filter(
-        FretInvoice.id.in_([f.id for f in fret_query.all()])
-    ).scalar() or 0
-    fret_amount_paid = db.query(func.sum(FretInvoice.amount)).filter(
-        FretInvoice.status == "paid",
-        FretInvoice.id.in_([f.id for f in fret_query.all()])
-    ).scalar() or 0
-    fret_amount_unpaid = float(fret_amount_total) - float(fret_amount_paid)
+    # FRET totals - separate regular invoices from credit notes (avoirs)
+    fret_all = fret_query.all()
+    fret_regular = [f for f in fret_all if not (f.invoice_number and f.invoice_number.startswith("RDHL"))]
+    fret_credit_notes = [f for f in fret_all if f.invoice_number and f.invoice_number.startswith("RDHL")]
+
+    # Count only regular invoices (avoirs are not counted as invoices to pay)
+    fret_total = len(fret_regular)
+    fret_paid = len([f for f in fret_regular if f.status == "paid"])
+    fret_unpaid = len([f for f in fret_regular if f.status != "paid"])
+    fret_credit_notes_count = len(fret_credit_notes)
+
+    # Calculate amounts: subtract credit note amounts from totals
+    fret_regular_total = sum(float(f.amount or 0) for f in fret_regular)
+    fret_credit_notes_total = sum(float(f.amount or 0) for f in fret_credit_notes)
+    fret_amount_total = fret_regular_total - fret_credit_notes_total
+
+    # For paid/unpaid: credit notes that are "paid" = refunds received
+    fret_regular_paid = sum(float(f.amount or 0) for f in fret_regular if f.status == "paid")
+    fret_credit_notes_paid = sum(float(f.amount or 0) for f in fret_credit_notes if f.status == "paid")
+    fret_amount_paid = fret_regular_paid - fret_credit_notes_paid
+
+    fret_amount_unpaid = fret_amount_total - fret_amount_paid
 
     # FDDQ totals
     fddq_total = fddq_query.count()
@@ -4740,12 +4750,9 @@ def get_accounting_summary(
     ).scalar() or 0
     fddq_amount_unpaid = float(fddq_amount_total) - float(fddq_amount_paid)
 
-    # Overdue invoices (due date passed, not paid)
+    # Overdue invoices (due date passed, not paid) - exclude credit notes
     today = datetime.now().date()
-    fret_overdue = fret_query.filter(
-        FretInvoice.status != "paid",
-        FretInvoice.due_date < today
-    ).count()
+    fret_overdue = len([f for f in fret_regular if f.status != "paid" and f.due_date and f.due_date < today])
     fddq_overdue = fddq_query.filter(
         FddqInvoice.status != "paid",
         FddqInvoice.due_date < today
@@ -4765,7 +4772,9 @@ def get_accounting_summary(
             "overdue_count": fret_overdue,
             "total_amount": float(fret_amount_total),
             "paid_amount": float(fret_amount_paid),
-            "unpaid_amount": fret_amount_unpaid
+            "unpaid_amount": float(fret_amount_unpaid),
+            "credit_notes_count": fret_credit_notes_count,
+            "credit_notes_amount": float(fret_credit_notes_total)
         },
         "fddq": {
             "total_count": fddq_total,
@@ -4774,12 +4783,12 @@ def get_accounting_summary(
             "overdue_count": fddq_overdue,
             "total_amount": float(fddq_amount_total),
             "paid_amount": float(fddq_amount_paid),
-            "unpaid_amount": fddq_amount_unpaid
+            "unpaid_amount": float(fddq_amount_unpaid)
         },
         "combined": {
             "total_amount": float(fret_amount_total) + float(fddq_amount_total),
             "paid_amount": float(fret_amount_paid) + float(fddq_amount_paid),
-            "unpaid_amount": fret_amount_unpaid + fddq_amount_unpaid,
+            "unpaid_amount": float(fret_amount_unpaid) + float(fddq_amount_unpaid),
             "overdue_count": fret_overdue + fddq_overdue
         }
     }
@@ -4813,14 +4822,23 @@ def get_monthly_breakdown(
         ]
 
         for yr, month in month_sequence:
-            # FRET for this month
+            # FRET for this month - separate regular invoices from credit notes (avoirs)
             fret_invoices = db.query(FretInvoice).filter(
                 extract('year', FretInvoice.invoice_date) == yr,
                 extract('month', FretInvoice.invoice_date) == month
             ).all()
 
-            fret_total = sum(float(f.amount or 0) for f in fret_invoices)
-            fret_paid = sum(float(f.amount or 0) for f in fret_invoices if f.status == "paid")
+            fret_regular = [f for f in fret_invoices if not (f.invoice_number and f.invoice_number.startswith("RDHL"))]
+            fret_credit_notes = [f for f in fret_invoices if f.invoice_number and f.invoice_number.startswith("RDHL")]
+
+            # Calculate net amounts (regular - credit notes)
+            fret_regular_total = sum(float(f.amount or 0) for f in fret_regular)
+            fret_credit_notes_total = sum(float(f.amount or 0) for f in fret_credit_notes)
+            fret_total = fret_regular_total - fret_credit_notes_total
+
+            fret_regular_paid = sum(float(f.amount or 0) for f in fret_regular if f.status == "paid")
+            fret_credit_notes_paid = sum(float(f.amount or 0) for f in fret_credit_notes if f.status == "paid")
+            fret_paid = fret_regular_paid - fret_credit_notes_paid
 
             # FDDQ for this month
             fddq_invoices = db.query(FddqInvoice).filter(
@@ -4835,10 +4853,12 @@ def get_monthly_breakdown(
                 "month": month,
                 "year": yr,
                 "fret": {
-                    "count": len(fret_invoices),
+                    "count": len(fret_regular),
                     "total": fret_total,
                     "paid": fret_paid,
-                    "unpaid": fret_total - fret_paid
+                    "unpaid": fret_total - fret_paid,
+                    "credit_notes_count": len(fret_credit_notes),
+                    "credit_notes_amount": fret_credit_notes_total
                 },
                 "fddq": {
                     "count": len(fddq_invoices),
@@ -4863,14 +4883,23 @@ def get_monthly_breakdown(
     else:
         # Calendar year mode
         for month in range(1, 13):
-            # FRET for this month
+            # FRET for this month - separate regular invoices from credit notes (avoirs)
             fret_invoices = db.query(FretInvoice).filter(
                 extract('year', FretInvoice.invoice_date) == year,
                 extract('month', FretInvoice.invoice_date) == month
             ).all()
 
-            fret_total = sum(float(f.amount or 0) for f in fret_invoices)
-            fret_paid = sum(float(f.amount or 0) for f in fret_invoices if f.status == "paid")
+            fret_regular = [f for f in fret_invoices if not (f.invoice_number and f.invoice_number.startswith("RDHL"))]
+            fret_credit_notes = [f for f in fret_invoices if f.invoice_number and f.invoice_number.startswith("RDHL")]
+
+            # Calculate net amounts (regular - credit notes)
+            fret_regular_total = sum(float(f.amount or 0) for f in fret_regular)
+            fret_credit_notes_total = sum(float(f.amount or 0) for f in fret_credit_notes)
+            fret_total = fret_regular_total - fret_credit_notes_total
+
+            fret_regular_paid = sum(float(f.amount or 0) for f in fret_regular if f.status == "paid")
+            fret_credit_notes_paid = sum(float(f.amount or 0) for f in fret_credit_notes if f.status == "paid")
+            fret_paid = fret_regular_paid - fret_credit_notes_paid
 
             # FDDQ for this month
             fddq_invoices = db.query(FddqInvoice).filter(
@@ -4885,10 +4914,12 @@ def get_monthly_breakdown(
                 "month": month,
                 "year": year,
                 "fret": {
-                    "count": len(fret_invoices),
+                    "count": len(fret_regular),
                     "total": fret_total,
                     "paid": fret_paid,
-                    "unpaid": fret_total - fret_paid
+                    "unpaid": fret_total - fret_paid,
+                    "credit_notes_count": len(fret_credit_notes),
+                    "credit_notes_amount": fret_credit_notes_total
                 },
                 "fddq": {
                     "count": len(fddq_invoices),
@@ -4915,9 +4946,11 @@ def get_overdue_invoices(db: Session = Depends(get_db)):
     """Get all overdue unpaid invoices."""
     today = datetime.now().date()
 
+    # Exclude credit notes (RDHL) from overdue - they are refunds, not invoices to pay
     fret_overdue = db.query(FretInvoice).filter(
         FretInvoice.status != "paid",
-        FretInvoice.due_date < today
+        FretInvoice.due_date < today,
+        ~FretInvoice.invoice_number.like("RDHL%")
     ).order_by(FretInvoice.due_date.asc()).all()
 
     fddq_overdue = db.query(FddqInvoice).filter(

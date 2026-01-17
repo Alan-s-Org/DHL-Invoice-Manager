@@ -383,9 +383,20 @@ class InvoiceMatcher:
         # FDDQ without matches (orphans) - excluding standalone
         unmatched_fddq = total_fddq - matched_fddq - standalone_fddq
 
-        # Total amounts
-        fret_amount = self.db.query(func.sum(FretInvoice.amount)).scalar() or 0
+        # Total amounts - subtract credit notes (avoirs/RDHL) from FRET total
+        fret_regular_amount = self.db.query(func.sum(FretInvoice.amount)).filter(
+            ~FretInvoice.invoice_number.like("RDHL%")
+        ).scalar() or 0
+        fret_credit_notes_amount = self.db.query(func.sum(FretInvoice.amount)).filter(
+            FretInvoice.invoice_number.like("RDHL%")
+        ).scalar() or 0
+        fret_amount = float(fret_regular_amount) - float(fret_credit_notes_amount)
         fddq_amount = self.db.query(func.sum(FddqInvoice.amount)).scalar() or 0
+
+        # Count credit notes separately
+        fret_credit_notes_count = self.db.query(FretInvoice).filter(
+            FretInvoice.invoice_number.like("RDHL%")
+        ).count()
 
         # Total AWBs extracted
         total_awbs = self.db.query(AwbEntry).count()
@@ -396,13 +407,15 @@ class InvoiceMatcher:
         ).first()
 
         return {
-            "total_fret": total_fret,
+            "total_fret": total_fret - fret_credit_notes_count,  # Exclude credit notes from count
             "total_fddq": total_fddq,
             "matched_fddq": matched_fddq,
             "standalone_fddq": standalone_fddq,
             "unmatched_fddq": unmatched_fddq,
-            "total_fret_amount": float(fret_amount),
+            "total_fret_amount": fret_amount,
             "total_fddq_amount": float(fddq_amount),
+            "fret_credit_notes_count": fret_credit_notes_count,
+            "fret_credit_notes_amount": float(fret_credit_notes_amount),
             "total_awbs": total_awbs,
             "last_sync": last_sync.completed_at.isoformat() if last_sync and last_sync.completed_at else None
         }
