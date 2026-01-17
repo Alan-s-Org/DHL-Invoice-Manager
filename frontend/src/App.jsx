@@ -4,6 +4,7 @@ import Dashboard from './components/Dashboard'
 import InvoiceList from './components/InvoiceList'
 import InvoiceDetail from './components/InvoiceDetail'
 import FddqList from './components/FddqList'
+import FddqInvoiceDetail from './components/FddqInvoiceDetail'
 import Accounting from './components/Accounting'
 import NotificationToast from './components/NotificationToast'
 import ShipmentList from './components/ShipmentList'
@@ -111,6 +112,7 @@ function App() {
           <Route path="/fret" element={<InvoiceList />} />
           <Route path="/fret/:id" element={<InvoiceDetail />} />
           <Route path="/fddq" element={<FddqList />} />
+          <Route path="/fddq/:id" element={<FddqInvoiceDetail />} />
           <Route path="/accounting" element={<Accounting />} />
         </Routes>
       </main>

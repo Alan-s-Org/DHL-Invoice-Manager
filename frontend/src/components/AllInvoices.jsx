@@ -232,7 +232,12 @@ function AllInvoices() {
                         AVOIR
                       </span>
                     )}
-                    <span className="font-medium text-dhl-red">{invoice.invoice_number}</span>
+                    <Link
+                      to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq/${invoice.id}`}
+                      className="font-medium text-dhl-red hover:underline"
+                    >
+                      {invoice.invoice_number}
+                    </Link>
                   </div>
                   {invoice.awb_numbers && invoice.awb_numbers.length > 0 ? (
                     <div className="flex flex-wrap gap-1">
@@ -340,7 +345,7 @@ function AllInvoices() {
                     </td>
                     <td className="font-medium">
                       <Link
-                        to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq?search=${invoice.invoice_number}`}
+                        to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq/${invoice.id}`}
                         className="text-dhl-red hover:underline"
                       >
                         {invoice.invoice_number}
