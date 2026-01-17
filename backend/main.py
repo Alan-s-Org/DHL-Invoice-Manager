@@ -3719,6 +3719,17 @@ async def debug_fddq_documents(invoice_id: int, db: Session = Depends(get_db)):
                 except Exception as e:
                     odoo_result["page_text_preview"] = f"Error getting text: {e}"
 
+                # Get raw HTML for detailed analysis
+                try:
+                    html_content = await client.page.content()
+                    # Save to file for inspection
+                    debug_html_path = Path("/app/data/debug_fddq_page.html")
+                    debug_html_path.write_text(html_content)
+                    odoo_result["html_saved_to"] = str(debug_html_path)
+                    odoo_result["html_length"] = len(html_content)
+                except Exception as e:
+                    odoo_result["html_error"] = str(e)
+
         except Exception as e:
             odoo_result["error"] = f"{type(e).__name__}: {str(e)}"
         finally:
