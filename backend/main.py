@@ -3657,67 +3657,89 @@ def debug_fret_list(limit: int = 10, db: Session = Depends(get_db)):
 @app.get("/api/debug/fddq-documents/{invoice_id}")
 async def debug_fddq_documents(invoice_id: int, db: Session = Depends(get_db)):
     """Debug: Inspect Odoo page for a FDDQ invoice and list all available documents/links."""
-    fddq = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
-    if not fddq:
-        raise HTTPException(status_code=404, detail="FDDQ invoice not found")
-
-    if not fddq.odoo_id:
-        return {"error": "No Odoo ID for this invoice", "invoice_number": fddq.invoice_number}
-
-    # Get existing documents from DB
-    existing_docs = db.query(FddqDocument).filter(FddqDocument.fddq_invoice_id == invoice_id).all()
-    existing_docs_list = [{
-        "id": d.id,
-        "name": d.document_name,
-        "type": d.document_type,
-        "pdf_path": d.pdf_path,
-        "has_file": Path(d.pdf_path).exists() if d.pdf_path else False
-    } for d in existing_docs]
-
-    # Connect to Odoo and inspect the page
-    from .odoo_client import OdooClient
-    client = OdooClient()
-    odoo_result = {"documents_found": [], "all_links": [], "page_url": None, "error": None}
+    import traceback
 
     try:
-        await client.ensure_connected()
-        url = f"{client.odoo_url}/my/invoices/{fddq.odoo_id}"
-        odoo_result["page_url"] = url
+        fddq = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+        if not fddq:
+            raise HTTPException(status_code=404, detail="FDDQ invoice not found")
 
-        if not await client._safe_goto(url):
-            odoo_result["error"] = "Failed to load Odoo page"
-        else:
-            # Get all links on the page
-            all_links = await client.page.query_selector_all("a[href]")
-            for link in all_links:
-                href = await link.get_attribute("href")
-                text = await link.inner_text()
-                if href:
-                    link_info = {"text": text.strip()[:100], "href": href[:200]}
-                    odoo_result["all_links"].append(link_info)
-                    # Check if it's a document link
-                    if "/web/content/" in href or href.endswith(".pdf"):
-                        odoo_result["documents_found"].append(link_info)
+        if not fddq.odoo_id:
+            return {"error": "No Odoo ID for this invoice", "invoice_number": fddq.invoice_number}
 
-            # Also look for iframes or embedded content
-            iframes = await client.page.query_selector_all("iframe")
-            odoo_result["iframes_count"] = len(iframes)
+        # Get existing documents from DB
+        existing_docs = db.query(FddqDocument).filter(FddqDocument.fddq_invoice_id == invoice_id).all()
+        existing_docs_list = [{
+            "id": d.id,
+            "name": d.document_name,
+            "type": d.document_type,
+            "pdf_path": d.pdf_path,
+            "has_file": Path(d.pdf_path).exists() if d.pdf_path else False
+        } for d in existing_docs]
 
-            # Get page text for context
-            page_text = await client.page.inner_text("body")
-            odoo_result["page_text_preview"] = page_text[:2000]
+        # Connect to Odoo and inspect the page
+        from .odoo_client import OdooClient
+        client = OdooClient()
+        odoo_result = {"documents_found": [], "all_links": [], "page_url": None, "error": None}
 
+        try:
+            await client.ensure_connected()
+            url = f"{client.odoo_url}/my/invoices/{fddq.odoo_id}"
+            odoo_result["page_url"] = url
+
+            if not await client._safe_goto(url):
+                odoo_result["error"] = "Failed to load Odoo page"
+            else:
+                # Get all links on the page
+                all_links = await client.page.query_selector_all("a[href]")
+                for link in all_links:
+                    try:
+                        href = await link.get_attribute("href")
+                        text = await link.inner_text()
+                        if href:
+                            link_info = {"text": text.strip()[:100], "href": href[:200]}
+                            odoo_result["all_links"].append(link_info)
+                            # Check if it's a document link
+                            if "/web/content/" in href or href.endswith(".pdf"):
+                                odoo_result["documents_found"].append(link_info)
+                    except Exception:
+                        continue
+
+                # Also look for iframes or embedded content
+                try:
+                    iframes = await client.page.query_selector_all("iframe")
+                    odoo_result["iframes_count"] = len(iframes)
+                except Exception:
+                    odoo_result["iframes_count"] = 0
+
+                # Get page text for context
+                try:
+                    page_text = await client.page.inner_text("body")
+                    odoo_result["page_text_preview"] = page_text[:2000]
+                except Exception as e:
+                    odoo_result["page_text_preview"] = f"Error getting text: {e}"
+
+        except Exception as e:
+            odoo_result["error"] = f"{type(e).__name__}: {str(e)}"
+        finally:
+            try:
+                await client.close()
+            except Exception:
+                pass
+
+        return {
+            "invoice_number": fddq.invoice_number,
+            "odoo_id": fddq.odoo_id,
+            "existing_documents_in_db": existing_docs_list,
+            "odoo_inspection": odoo_result
+        }
+    except HTTPException:
+        raise
     except Exception as e:
-        odoo_result["error"] = str(e)
-    finally:
-        await client.close()
-
-    return {
-        "invoice_number": fddq.invoice_number,
-        "odoo_id": fddq.odoo_id,
-        "existing_documents_in_db": existing_docs_list,
-        "odoo_inspection": odoo_result
-    }
+        return {
+            "error": f"{type(e).__name__}: {str(e)}",
+            "traceback": traceback.format_exc()
+        }
 
 
 @app.get("/api/debug/fddq-list")
