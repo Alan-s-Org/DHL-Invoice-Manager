@@ -9,11 +9,19 @@ from concurrent.futures import ProcessPoolExecutor
 from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime
 
+from .sync_manager import sync_manager
+
 logger = logging.getLogger("fast-sync")
 
 # Concurrency limits
 MAX_CONCURRENT_DOWNLOADS = 10  # Limit concurrent PDF downloads to avoid overwhelming server
 MAX_PARSE_WORKERS = None  # None = use all CPUs - 1
+
+
+def check_cancel():
+    """Check if cancellation was requested and raise if so."""
+    if sync_manager.is_cancel_requested():
+        raise asyncio.CancelledError("Sync cancelled by user")
 
 
 async def download_pdf_with_semaphore(
@@ -24,9 +32,12 @@ async def download_pdf_with_semaphore(
     **kwargs
 ) -> Optional[str]:
     """Download a PDF with semaphore to limit concurrency."""
+    check_cancel()  # Check before starting download
     async with semaphore:
         try:
             return await download_func(*args, **kwargs)
+        except asyncio.CancelledError:
+            raise  # Re-raise cancellation
         except Exception as e:
             logger.error(f"PDF download error: {e}")
             return None
@@ -37,10 +48,14 @@ async def fetch_all_invoices_concurrent(client) -> Tuple[List[Dict], List[Dict]]
     logger.info("[FETCH] Récupération des listes de factures...")
     start = time.time()
 
+    check_cancel()  # Check before starting
+
     # Must be sequential - Playwright can't navigate to multiple pages at once
     logger.info("[FETCH] Chargement liste FRET...")
     fret_invoices = await client.get_invoices_list("fret")
     logger.info(f"[FETCH] {len(fret_invoices)} factures FRET trouvées")
+
+    check_cancel()  # Check between operations
 
     logger.info("[FETCH] Chargement liste FDDQ...")
     fddq_invoices = await client.get_invoices_list("fddq")
@@ -159,19 +174,25 @@ async def fast_sync_fret(
     from .models import FretInvoice, FretDocument
     from .pdf_parser import PdfParser
 
+    check_cancel()  # Check at start
+
     stats = {
         "new": 0,
         "updated": 0,
         "pdfs_downloaded": 0,
         "documents_downloaded": 0,
-        "errors": []
+        "errors": [],
+        "cancelled": False
     }
 
     # Phase 1: Create/update invoice records and collect download tasks
     download_tasks = []
     invoice_map = {}  # odoo_id -> FretInvoice
 
-    for inv_data in fret_invoices:
+    for idx, inv_data in enumerate(fret_invoices):
+        # Check for cancellation every 10 invoices
+        if idx % 10 == 0:
+            check_cancel()
         existing = db.query(FretInvoice).filter(
             FretInvoice.invoice_number == inv_data["invoice_number"]
         ).first()
@@ -342,18 +363,24 @@ async def fast_sync_fddq(
     """
     from .models import FddqInvoice
 
+    check_cancel()  # Check at start
+
     stats = {
         "new": 0,
         "updated": 0,
         "pdfs_downloaded": 0,
-        "errors": []
+        "errors": [],
+        "cancelled": False
     }
 
     # Phase 1: Create/update invoice records
     download_tasks = []
     invoice_map = {}  # odoo_id -> FddqInvoice
 
-    for inv_data in fddq_invoices:
+    for idx, inv_data in enumerate(fddq_invoices):
+        # Check for cancellation every 10 invoices
+        if idx % 10 == 0:
+            check_cancel()
         existing = db.query(FddqInvoice).filter(
             FddqInvoice.invoice_number == inv_data["invoice_number"]
         ).first()

@@ -419,6 +419,17 @@ async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get
             "message": f"Fast sync completed in {elapsed:.1f}s: {fret_stats['new']} new FRET, {fddq_stats['new']} new FDDQ"
         }
 
+    except asyncio.CancelledError:
+        logger.info("Fast sync cancelled by user")
+        sync_log.status = "cancelled"
+        sync_log.completed_at = datetime.utcnow()
+        db.commit()
+        sync_manager.clear_cancel()
+        return {
+            "status": "cancelled",
+            "message": "Synchronisation annulée par l'utilisateur"
+        }
+
     except Exception as e:
         logger.error(f"Fast sync error: {e}")
         import traceback
@@ -428,6 +439,7 @@ async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get
         sync_log.error_message = str(e)
         sync_log.completed_at = datetime.utcnow()
         db.commit()
+        sync_manager.clear_cancel()
 
         raise HTTPException(status_code=500, detail=str(e))
 
