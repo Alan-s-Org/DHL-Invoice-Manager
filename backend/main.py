@@ -2450,12 +2450,15 @@ async def resync_fddq_documents(invoice_id: int, db: Session = Depends(get_db)):
 
 
 @app.post("/api/invoices/fddq/resync-all-documents")
-async def resync_all_fddq_documents(db: Session = Depends(get_db)):
+async def resync_all_fddq_documents(
+    force: bool = Query(False, description="Force re-download all documents, even if they already exist"),
+    db: Session = Depends(get_db)
+):
     """
-    Resync documents for ALL FDDQ invoices that have missing documents.
+    Resync documents for ALL FDDQ invoices.
 
-    This finds all FDDQ invoices where documents have no pdf_path or the file doesn't exist,
-    and downloads them from Odoo.
+    By default, only downloads missing documents (no pdf_path or file doesn't exist).
+    Use force=true to re-download ALL documents.
     """
     from .odoo_client import OdooClient
 
@@ -2468,6 +2471,7 @@ async def resync_all_fddq_documents(db: Session = Depends(get_db)):
         "invoices_with_missing_docs": 0,
         "total_documents_downloaded": 0,
         "total_documents_failed": 0,
+        "force_mode": force,
         "invoice_results": []
     }
 
@@ -2476,27 +2480,33 @@ async def resync_all_fddq_documents(db: Session = Depends(get_db)):
         await client.ensure_connected()
 
         for fddq in fddq_invoices:
-            # Check if this invoice has any documents with missing pdf_path or missing files
-            missing_docs = db.query(FddqDocument).filter(
-                FddqDocument.fddq_invoice_id == fddq.id,
-                or_(
-                    FddqDocument.pdf_path.is_(None),
-                    FddqDocument.pdf_path == ""
-                )
-            ).all()
+            if force:
+                # In force mode, process all invoices
+                needs_processing = True
+            else:
+                # Check if this invoice has any documents with missing pdf_path or missing files
+                missing_docs = db.query(FddqDocument).filter(
+                    FddqDocument.fddq_invoice_id == fddq.id,
+                    or_(
+                        FddqDocument.pdf_path.is_(None),
+                        FddqDocument.pdf_path == ""
+                    )
+                ).all()
 
-            # Also check for documents where file doesn't exist
-            existing_docs = db.query(FddqDocument).filter(
-                FddqDocument.fddq_invoice_id == fddq.id,
-                FddqDocument.pdf_path.isnot(None),
-                FddqDocument.pdf_path != ""
-            ).all()
+                # Also check for documents where file doesn't exist
+                existing_docs = db.query(FddqDocument).filter(
+                    FddqDocument.fddq_invoice_id == fddq.id,
+                    FddqDocument.pdf_path.isnot(None),
+                    FddqDocument.pdf_path != ""
+                ).all()
 
-            for doc in existing_docs:
-                if not Path(doc.pdf_path).exists():
-                    missing_docs.append(doc)
+                for doc in existing_docs:
+                    if not Path(doc.pdf_path).exists():
+                        missing_docs.append(doc)
 
-            if not missing_docs:
+                needs_processing = len(missing_docs) > 0
+
+            if not needs_processing:
                 continue
 
             result["invoices_with_missing_docs"] += 1
@@ -2527,13 +2537,14 @@ async def resync_all_fddq_documents(db: Session = Depends(get_db)):
                     if doc_type in ("OB", "IB"):
                         continue
 
-                    # Check if this is one of the missing docs
+                    # Check if document already exists
                     existing_doc = db.query(FddqDocument).filter(
                         FddqDocument.fddq_invoice_id == fddq.id,
                         FddqDocument.document_name == doc_name
                     ).first()
 
-                    if existing_doc and existing_doc.pdf_path and Path(existing_doc.pdf_path).exists():
+                    # Skip if document already exists (unless force mode)
+                    if not force and existing_doc and existing_doc.pdf_path and Path(existing_doc.pdf_path).exists():
                         continue
 
                     # Create or get document record

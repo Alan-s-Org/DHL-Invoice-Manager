@@ -160,7 +160,8 @@ class SyncManager:
         # Notify sync-specific subscribers
         if sync_id in self._subscribers:
             dead_queues = []
-            for queue in self._subscribers[sync_id]:
+            # Use list() to create a copy to avoid "Set changed size during iteration"
+            for queue in list(self._subscribers[sync_id]):
                 try:
                     await asyncio.wait_for(queue.put(event_data), timeout=1.0)
                 except (asyncio.TimeoutError, Exception):
@@ -170,7 +171,8 @@ class SyncManager:
 
         # Notify global subscribers (for notifications)
         dead_global = []
-        for queue in self._global_subscribers:
+        # Use list() to create a copy to avoid "Set changed size during iteration"
+        for queue in list(self._global_subscribers):
             try:
                 await asyncio.wait_for(queue.put(event_data), timeout=1.0)
             except (asyncio.TimeoutError, Exception):
@@ -190,7 +192,8 @@ class SyncManager:
         }
 
         event_data = json.dumps(notification)
-        for queue in self._global_subscribers:
+        # Use list() to create a copy to avoid "Set changed size during iteration"
+        for queue in list(self._global_subscribers):
             try:
                 await asyncio.wait_for(queue.put(event_data), timeout=1.0)
             except:
