@@ -36,8 +36,8 @@ RE_OB_INV_DATE = re.compile(r"INVOICE\s*DATE[.:]?\s*(\d{2}/\d{2}/\d{4})", re.IGN
 RE_OB_DUE_DATE = re.compile(r"DUE\s*DATE[.:]?\s*(\d{2}/\d{2}/\d{4})", re.IGNORECASE)
 RE_OB_TOTAL_USD = re.compile(r"TOTAL\s+USD\s+([\d,]+\.?\d*)", re.IGNORECASE)
 
-# Antelope patterns
-RE_ANTELOPE_INV = re.compile(r"(DHL\d{2}-\d{2}-\d+)")
+# Antelope patterns - DHL invoices and RDHL credit notes (avoirs)
+RE_ANTELOPE_INV = re.compile(r"((?:R?DHL)\d{2}-\d{2}-\d+)")  # Matches DHL25-12-202 and RDHL25-12-202
 RE_ANTELOPE_SEQUENCE = re.compile(r"[Nn]um[eé]ro\s+de\s+s[eé]quence\s+DHL\s*[:\s]+([A-Z]{4,5}\d+)")
 RE_ANTELOPE_DATE = re.compile(r"[Dd]ate\s+de\s+la\s+facture\s*[:\s]+(\d{2}/\d{2}/\d{4})")
 RE_ANTELOPE_DUE = re.compile(r"[Dd]ate\s+d['\u2019]?[eé]ch[eé]ance\s*[:\s]+(\d{2}/\d{2}/\d{4})")
@@ -695,6 +695,7 @@ class PdfParser:
         """
         result = {
             "invoice_number": None,
+            "is_credit_note": False,    # True for RDHL invoices (avoirs)
             "sequence_number": None,
             "invoice_date": None,
             "due_date": None,
@@ -721,11 +722,13 @@ class PdfParser:
 
                 logger.debug(f"[ANTELOPE] Extracted text ({len(text)} chars)")
 
-                # Invoice number: DHL25-12-202
+                # Invoice number: DHL25-12-202 or RDHL25-12-202 (credit note)
                 inv_match = RE_ANTELOPE_INV.search(text)
                 if inv_match:
                     result["invoice_number"] = inv_match.group(1)
-                    logger.info(f"[ANTELOPE] Found invoice: {result['invoice_number']}")
+                    # RDHL prefix indicates a credit note (avoir)
+                    result["is_credit_note"] = result["invoice_number"].startswith("RDHL")
+                    logger.info(f"[ANTELOPE] Found invoice: {result['invoice_number']} (credit_note={result['is_credit_note']})")
 
                 # Sequence number: Numéro de séquence DHL : SBHR000009080 or SBHIR00010130
                 seq_match = RE_ANTELOPE_SEQUENCE.search(text)

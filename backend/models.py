@@ -10,7 +10,7 @@ from .database import Base
 
 
 class FretInvoice(Base):
-    """Factures FRET (transport) - format DHL25-xx-xxx."""
+    """Factures FRET (transport) - format DHL25-xx-xxx or RDHL (credit notes/avoirs)."""
     __tablename__ = "fret_invoices"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -18,7 +18,7 @@ class FretInvoice(Base):
     sequence_number = Column(String(50), index=True)  # ex: SBHR000009080 - links to OB
     invoice_date = Column(Date)
     due_date = Column(Date)
-    amount = Column(Numeric(10, 2))  # Total TTC in EUR
+    amount = Column(Numeric(10, 2))  # Total TTC in EUR (negative for credit notes)
     amount_usd = Column(Numeric(10, 2))  # Original amount in USD (from OB)
     amount_untaxed = Column(Numeric(10, 2))  # Total HT
     amount_tax = Column(Numeric(10, 2))  # TVA
@@ -27,6 +27,7 @@ class FretInvoice(Base):
     odoo_status = Column(String(20))  # Status from Odoo (paid/unpaid/overdue)
     status = Column(String(20))  # Computed status (can be overridden by payment proof)
     odoo_id = Column(Integer)
+    is_credit_note = Column(Boolean, default=False)  # True for RDHL invoices (avoirs)
     pdf_path = Column(String(500))
     partner_name = Column(String(200))  # Client name
     shipment_count = Column(Integer)  # Number of shipments in this invoice

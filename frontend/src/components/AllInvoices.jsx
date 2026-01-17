@@ -218,7 +218,7 @@ function AllInvoices() {
             </div>
           )}
           {data?.invoices?.map((invoice) => (
-            <div key={`${invoice.type}-${invoice.id}`} className="card p-3">
+            <div key={`${invoice.type}-${invoice.id}`} className={`card p-3 ${invoice.is_credit_note ? 'bg-green-50 border-green-200' : ''}`}>
               <div className="flex justify-between items-start mb-2">
                 <div>
                   <div className="flex items-center gap-2">
@@ -227,6 +227,11 @@ function AllInvoices() {
                     }`}>
                       {invoice.type.toUpperCase()}
                     </span>
+                    {invoice.is_credit_note && (
+                      <span className="text-xs px-2 py-0.5 rounded bg-green-100 text-green-700">
+                        AVOIR
+                      </span>
+                    )}
                     <span className="font-medium text-dhl-red">{invoice.invoice_number}</span>
                   </div>
                   {invoice.awb_number && (
@@ -300,16 +305,23 @@ function AllInvoices() {
                   </tr>
                 )}
                 {data?.invoices?.map((invoice) => (
-                  <tr key={`${invoice.type}-${invoice.id}`}>
+                  <tr key={`${invoice.type}-${invoice.id}`} className={invoice.is_credit_note ? 'bg-green-50' : ''}>
                     <td className="text-gray-600 whitespace-nowrap">
                       {formatDate(invoice.invoice_date)}
                     </td>
                     <td>
-                      <span className={`text-xs px-2 py-1 rounded font-medium ${
-                        invoice.type === 'fret' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'
-                      }`}>
-                        {invoice.type.toUpperCase()}
-                      </span>
+                      <div className="flex items-center gap-1">
+                        <span className={`text-xs px-2 py-1 rounded font-medium ${
+                          invoice.type === 'fret' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'
+                        }`}>
+                          {invoice.type.toUpperCase()}
+                        </span>
+                        {invoice.is_credit_note && (
+                          <span className="text-xs px-2 py-1 rounded font-medium bg-green-100 text-green-700">
+                            AVOIR
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="font-medium">
                       <Link

@@ -594,10 +594,17 @@ function ShipmentList() {
                         {shipment.fret_costs.map((cost, idx) => (
                           <div
                             key={idx}
-                            className="flex items-center justify-between bg-white p-3 rounded border"
+                            className={`flex items-center justify-between p-3 rounded border ${
+                              cost.is_credit_note ? 'bg-green-50 border-green-200' : 'bg-white'
+                            }`}
                           >
                             <div className="flex items-center gap-3">
                               <span className="font-mono text-sm">{cost.invoice_number}</span>
+                              {cost.is_credit_note && (
+                                <span className="badge badge-sm bg-green-100 text-green-700 border-green-300">
+                                  AVOIR
+                                </span>
+                              )}
                               <span className={`badge badge-sm ${cost.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
                                 {cost.status === 'paid' ? 'Paye' : 'Non paye'}
                               </span>
@@ -609,8 +616,8 @@ function ShipmentList() {
                             </div>
                             <div className="flex items-center gap-3">
                               <div className="text-right">
-                                <span className="font-medium">
-                                  {formatCurrency(cost.amount_eur)}
+                                <span className={`font-medium ${cost.is_credit_note ? 'text-green-600' : ''}`}>
+                                  {cost.is_credit_note ? '-' : ''}{formatCurrency(Math.abs(cost.amount_eur))}
                                 </span>
                                 {cost.currency === 'USD' && cost.amount && (
                                   <span className="text-xs text-gray-400 ml-1">

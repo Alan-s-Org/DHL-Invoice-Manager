@@ -112,6 +112,7 @@ def run_migrations():
     add_column_if_missing('fret_invoices', 'exchange_rate', 'NUMERIC(10,6)')
     add_column_if_missing('fret_invoices', 'shipment_count', 'INTEGER')
     add_column_if_missing('fret_invoices', 'total_weight_kg', 'NUMERIC(10,2)')
+    add_column_if_missing('fret_invoices', 'is_credit_note', 'BOOLEAN DEFAULT FALSE')  # RDHL avoirs
 
     # FretDocument table - OB header information
     add_column_if_missing('fret_documents', 'sequence_number', 'VARCHAR(50)')
@@ -921,6 +922,9 @@ async def run_sync_task_with_progress(sync_log_id: int):
                     progress.current_action = "Nouvelle facture"
                     await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
+                    # Determine if this is a credit note (RDHL prefix = avoir)
+                    is_credit = inv_data["invoice_number"].startswith("RDHL")
+
                     fret = FretInvoice(
                         invoice_number=inv_data["invoice_number"],
                         odoo_id=inv_data.get("odoo_id"),
@@ -929,6 +933,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
                         amount=None,  # Will be set from PDF parsing
                         odoo_status=inv_data.get("status"),
                         status=inv_data.get("status") or "unpaid",
+                        is_credit_note=is_credit,
                     )
                     db.add(fret)
                     db.commit()
@@ -1365,6 +1370,9 @@ async def run_fetch_only_task(sync_log_id: int):
 
                     db.commit()
                 else:
+                    # Determine if this is a credit note (RDHL prefix = avoir)
+                    is_credit = inv_data["invoice_number"].startswith("RDHL")
+
                     fret = FretInvoice(
                         invoice_number=inv_data["invoice_number"],
                         odoo_id=inv_data.get("odoo_id"),
@@ -1373,6 +1381,7 @@ async def run_fetch_only_task(sync_log_id: int):
                         amount=None,  # Will be set from PDF parsing
                         odoo_status=inv_data.get("status"),
                         status=inv_data.get("status") or "unpaid",
+                        is_credit_note=is_credit,
                     )
                     db.add(fret)
                     db.commit()
@@ -1788,6 +1797,7 @@ def list_fret_invoices(
             "amount": amount_eur,
             "currency": inv.currency or "EUR",
             "status": inv.status,
+            "is_credit_note": inv.is_credit_note or False,
             "matched_fddq_count": matched_count,
             "total_fddq_amount": float(total_fddq_amount)
         })
@@ -2531,6 +2541,7 @@ async def list_shipments(
                     "amount_eur": float(c.amount_eur) if c.amount_eur else 0,
                     "currency": c.currency,
                     "status": c.status,
+                    "is_credit_note": c.invoice_number.startswith("RDHL") if c.invoice_number else False,
                     "pdf_path": c.pdf_path,
                     "fret_invoice_id": db.query(FretInvoice.id).filter(
                         FretInvoice.invoice_number == c.invoice_number
@@ -2776,6 +2787,7 @@ async def list_all_invoices(
                 "id": inv.id,
                 "type": "fret",
                 "invoice_number": inv.invoice_number,
+                "is_credit_note": inv.is_credit_note or False,
                 "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
                 "due_date": inv.due_date.isoformat() if inv.due_date else None,
                 "amount": amount_eur,
