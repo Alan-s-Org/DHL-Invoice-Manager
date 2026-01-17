@@ -3300,6 +3300,104 @@ def reparse_documents(db: Session = Depends(get_db)):
     }
 
 
+@app.post("/api/reparse-ob-addresses")
+def reparse_ob_addresses(db: Session = Depends(get_db)):
+    """
+    Re-parse OB/IB documents to extract SHPR/CNEE addresses with improved parser.
+    Updates existing AwbEntry and Shipment records without deleting data.
+    """
+    import time
+    start_time = time.time()
+
+    # Get all OB/IB documents with PDFs
+    docs = db.query(FretDocument).filter(
+        FretDocument.pdf_path.isnot(None),
+        FretDocument.document_type.in_(['OB', 'IB'])
+    ).all()
+
+    if not docs:
+        return {"total_documents": 0, "message": "No OB/IB documents found"}
+
+    logger.info(f"[REPARSE] Starting OB/IB address re-parse for {len(docs)} documents")
+
+    updated_awb = 0
+    updated_shipments = 0
+    errors = []
+
+    for doc in docs:
+        try:
+            # Parse the document
+            parsed = PdfParser.parse_ob_ib(doc.pdf_path)
+
+            for awb_entry in parsed.get("awb_entries", []):
+                awb_number = awb_entry.get("awb_number")
+                if not awb_number:
+                    continue
+
+                # Update AwbEntry
+                existing_awb = db.query(AwbEntry).filter(
+                    AwbEntry.awb_number == awb_number,
+                    AwbEntry.fret_document_id == doc.id
+                ).first()
+
+                if existing_awb:
+                    # Update address fields
+                    if awb_entry.get("shipper_name"):
+                        existing_awb.shipper_name = awb_entry["shipper_name"]
+                    if awb_entry.get("shipper_address"):
+                        existing_awb.shipper_address = awb_entry["shipper_address"]
+                    if awb_entry.get("consignee_name"):
+                        existing_awb.consignee_name = awb_entry["consignee_name"]
+                    if awb_entry.get("consignee_address"):
+                        existing_awb.consignee_address = awb_entry["consignee_address"]
+                    updated_awb += 1
+
+                # Update Shipment
+                shipment = db.query(Shipment).filter(
+                    Shipment.awb_number == awb_number
+                ).first()
+
+                if shipment:
+                    if awb_entry.get("shipper_name"):
+                        shipment.shipper_name = awb_entry["shipper_name"]
+                    if awb_entry.get("shipper_address"):
+                        shipment.shipper_address = awb_entry["shipper_address"]
+                    if awb_entry.get("consignee_name"):
+                        shipment.consignee_name = awb_entry["consignee_name"]
+                    if awb_entry.get("consignee_address"):
+                        shipment.consignee_address = awb_entry["consignee_address"]
+
+                    # Also update direction if not set
+                    if not shipment.direction:
+                        if shipment.origin and shipment.origin.upper() == 'SBH':
+                            shipment.direction = 'outgoing'
+                        elif shipment.destination and shipment.destination.upper() == 'SBH':
+                            shipment.direction = 'incoming'
+                        else:
+                            shipment.direction = 'unknown'
+
+                    updated_shipments += 1
+
+            db.commit()
+            logger.debug(f"[REPARSE] Parsed {doc.document_name}")
+
+        except Exception as e:
+            logger.error(f"[REPARSE] Error parsing {doc.document_name}: {e}")
+            errors.append({"document": doc.document_name, "error": str(e)})
+
+    elapsed = time.time() - start_time
+    logger.info(f"[REPARSE] OB/IB address re-parse complete: {updated_awb} AWB, {updated_shipments} shipments in {elapsed:.2f}s")
+
+    return {
+        "total_documents": len(docs),
+        "updated_awb_entries": updated_awb,
+        "updated_shipments": updated_shipments,
+        "errors": errors,
+        "elapsed_seconds": round(elapsed, 2),
+        "message": f"Re-parsed {len(docs)} documents, updated {updated_awb} AWB entries and {updated_shipments} shipments"
+    }
+
+
 @app.post("/api/reparse-fddq-amounts")
 def reparse_fddq_amounts(db: Session = Depends(get_db)):
     """

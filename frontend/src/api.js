@@ -230,6 +230,10 @@ export const fetchAccountingSummaryV2 = (params = {}) => {
 // Current sync status (persistent)
 export const getCurrentSync = () => fetchApi('/sync/current')
 
+// Reparse OB/IB addresses
+export const reparseObAddresses = () =>
+  fetchApi('/reparse-ob-addresses', { method: 'POST' })
+
 // Notes
 export const fetchInvoiceNotes = (invoiceType, invoiceId) =>
   fetchApi(`/notes/${invoiceType}/${invoiceId}`)
