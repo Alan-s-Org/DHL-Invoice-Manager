@@ -43,7 +43,8 @@ RE_ANTELOPE_DUE = re.compile(r"[Dd]ate\s+d['\u2019]?[eé]ch[eé]ance\s*[:\s]+(\d
 RE_ANTELOPE_RATE = re.compile(r"[Tt]aux\s+EUR/USD\s+(?:de\s+)?([\d,\.]+)")
 # Strict amount pattern: 1-3 digits, optional thousands groups (space-separated), decimal, 2 cents
 # This avoids capturing "2026 251,05" as a single number
-RE_ANTELOPE_TOTAL = re.compile(r"[Tt]otal\s+(\d{1,3}(?:[\s\xa0]\d{3})*[,\.]\d{2})\s*€")
+# Handles various Unicode spaces: regular space, non-breaking space (\xa0), narrow no-break space (\u202f)
+RE_ANTELOPE_TOTAL = re.compile(r"[Tt]otal\s+(\d{1,3}(?:[\s\xa0\u202f]\d{3})*[,\.]\d{2})\s*€")
 
 # General patterns
 RE_10_DIGIT = re.compile(r"\b(\d{10})\b")
@@ -73,18 +74,32 @@ def _parse_amount(raw_value: str) -> Optional[float]:
         return None
 
 
-def _extract_last_eur_amount(text: str, excluded_keywords: Optional[list[str]] = None) -> Optional[float]:
-    """Extract the last EUR amount from text, skipping excluded keywords."""
+def _extract_last_eur_amount(
+    text: str,
+    excluded_keywords: Optional[list[str]] = None,
+    max_amount: float = MAX_FRET_AMOUNT
+) -> Optional[float]:
+    """Extract the last EUR amount from text, skipping excluded keywords.
+
+    Uses strict pattern to avoid capturing year+amount (e.g., "2026 251,05").
+    Applies sanity check to reject unreasonably large amounts.
+    """
     excluded_keywords = excluded_keywords or []
     candidates = []
+
+    # Use strict pattern: 1-3 digits, optional space+3digit groups, decimal
+    # Handles various Unicode spaces: regular space, non-breaking space (\xa0), narrow no-break space (\u202f)
+    strict_eur_pattern = re.compile(r"(\d{1,3}(?:[\s\xa0\u202f]\d{3})*[,\.]\d{2})\s*€")
+
     for line in text.splitlines():
         line_lower = line.lower()
         if any(keyword in line_lower for keyword in excluded_keywords):
             continue
-        match = RE_AMOUNT_EUR.search(line)
+        match = strict_eur_pattern.search(line)
         if match:
             amount = _parse_amount(match.group(1))
-            if amount is not None:
+            # Apply sanity check - reject unreasonably large amounts
+            if amount is not None and 0 < amount < max_amount:
                 candidates.append(amount)
     return candidates[-1] if candidates else None
 
@@ -706,7 +721,8 @@ class PdfParser:
                 # Use strict pattern to avoid capturing year+amount (e.g., "2026 251,05")
                 # Pattern matches: "251,05" or "1 234,56" but NOT "2026 251,05"
                 # Format: 1-3 digits, then optional groups of exactly 3 digits, then decimal
-                amount_pattern = r"(\d{1,3}(?:[\s\xa0]\d{3})*[,\.]\d{2})"
+                # Handles various Unicode spaces: regular space, non-breaking space (\xa0), narrow no-break space (\u202f)
+                amount_pattern = r"(\d{1,3}(?:[\s\xa0\u202f]\d{3})*[,\.]\d{2})"
                 total_match = re.search(r"(?:^|\n)\s*Total\s+" + amount_pattern + r"\s*€", text, re.MULTILINE)
                 if total_match:
                     amount = _parse_amount(total_match.group(1))
@@ -730,9 +746,11 @@ class PdfParser:
                                 break
 
                 if not result["total_eur"]:
+                    # Final fallback with strict sanity check (100k max for FRET invoices)
                     result["total_eur"] = _extract_last_eur_amount(
                         text,
-                        excluded_keywords=["montant dû", "weight", "excl", "tax", "duty", "surcharge"]
+                        excluded_keywords=["montant dû", "weight", "excl", "tax", "duty", "surcharge"],
+                        max_amount=100000  # FRET invoices shouldn't exceed 100k€
                     )
                     if result["total_eur"] is None:
                         logger.warning(f"[ANTELOPE] No Total € found in {pdf_path}")
