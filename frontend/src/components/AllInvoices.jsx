@@ -234,14 +234,29 @@ function AllInvoices() {
                     )}
                     <span className="font-medium text-dhl-red">{invoice.invoice_number}</span>
                   </div>
-                  {invoice.awb_number && (
+                  {invoice.awb_numbers && invoice.awb_numbers.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {invoice.awb_numbers.slice(0, 3).map((awb, idx) => (
+                        <Link
+                          key={idx}
+                          to={`/shipments?search=${awb}`}
+                          className="text-xs font-mono text-gray-600 hover:underline"
+                        >
+                          {awb}
+                        </Link>
+                      ))}
+                      {invoice.awb_numbers.length > 3 && (
+                        <span className="text-xs text-gray-400">+{invoice.awb_numbers.length - 3}</span>
+                      )}
+                    </div>
+                  ) : invoice.awb_number ? (
                     <Link
                       to={`/shipments?search=${invoice.awb_number}`}
                       className="text-xs font-mono text-gray-600 hover:underline"
                     >
-                      AWB: {invoice.awb_number}
+                      {invoice.awb_number}
                     </Link>
-                  )}
+                  ) : null}
                 </div>
                 <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
                   {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
@@ -332,7 +347,24 @@ function AllInvoices() {
                       </Link>
                     </td>
                     <td>
-                      {invoice.awb_number ? (
+                      {invoice.awb_numbers && invoice.awb_numbers.length > 0 ? (
+                        <div className="flex flex-wrap gap-1 max-w-[200px]">
+                          {invoice.awb_numbers.slice(0, 3).map((awb, idx) => (
+                            <Link
+                              key={idx}
+                              to={`/shipments?search=${awb}`}
+                              className="font-mono text-xs text-gray-600 hover:underline bg-gray-100 px-1 rounded"
+                            >
+                              {awb}
+                            </Link>
+                          ))}
+                          {invoice.awb_numbers.length > 3 && (
+                            <span className="text-xs text-gray-400" title={invoice.awb_numbers.slice(3).join(', ')}>
+                              +{invoice.awb_numbers.length - 3}
+                            </span>
+                          )}
+                        </div>
+                      ) : invoice.awb_number ? (
                         <Link
                           to={`/shipments?search=${invoice.awb_number}`}
                           className="font-mono text-sm text-gray-600 hover:underline"
