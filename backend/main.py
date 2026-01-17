@@ -792,6 +792,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
             # Phase 3: Processing FRET
             fret_count = 0
             fret_updated = 0
+            fret_skipped = 0
 
             for idx, inv_data in enumerate(fret_invoices):
                 # Check for cancellation
@@ -799,56 +800,91 @@ async def run_sync_task_with_progress(sync_log_id: int):
                     logger.info(f"[SYNC {sync_task.id}] Cancellation requested during FRET processing")
                     raise asyncio.CancelledError("Sync cancelled by user")
 
+                inv_number = inv_data['invoice_number']
                 progress.fret_processed = idx + 1
                 progress.progress_percent = 10 + int((idx / max(len(fret_invoices), 1)) * 25)
-                progress.message = f"Traitement FRET {idx + 1}/{len(fret_invoices)}: {inv_data['invoice_number']}"
+                progress.current_item = inv_number
                 progress.phase = SyncPhase.PROCESSING_FRET
-                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+                progress.message = f"FRET {idx + 1}/{len(fret_invoices)}"
 
                 existing = db.query(FretInvoice).filter(
-                    FretInvoice.invoice_number == inv_data["invoice_number"]
+                    FretInvoice.invoice_number == inv_number
                 ).first()
 
                 if existing:
-                    existing.odoo_status = inv_data.get("status")
-                    existing.status = compute_invoice_status(
-                        db, "fret", existing.id, inv_data.get("status")
-                    )
-                    # Don't update amount from Odoo - use parsed PDF amounts only
-                    if inv_data.get("invoice_date"):
-                        existing.invoice_date = inv_data.get("invoice_date")
-                    if inv_data.get("due_date"):
-                        existing.due_date = inv_data.get("due_date")
+                    # Check if invoice is complete (has PDF and amount)
+                    is_complete = existing.pdf_path and existing.amount is not None
 
-                    # FIX: If data is missing (PDF or amount), try to download and parse
-                    needs_data = not existing.pdf_path or existing.amount is None
-                    if needs_data and inv_data.get("odoo_id"):
-                        logger.info(f"[SYNC] FRET {existing.invoice_number} missing data (pdf={bool(existing.pdf_path)}, amount={existing.amount}), attempting to fix...")
-                        try:
-                            # Download PDF if not already present
-                            if not existing.pdf_path:
-                                pdf_path = await client.download_invoice_pdf(
-                                    inv_data["odoo_id"],
-                                    inv_data["invoice_number"]
-                                )
-                                existing.pdf_path = pdf_path
+                    if is_complete:
+                        # Just update status from Odoo
+                        progress.current_action = "Mise à jour statut"
+                        await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
-                            # Parse Antelope invoice PDF for amounts
-                            if existing.pdf_path and existing.amount is None:
-                                parsed = PdfParser.parse_antelope_invoice(existing.pdf_path)
-                                if parsed.get("total_eur"):
-                                    existing.amount = parsed["total_eur"]
-                                    logger.info(f"[SYNC] FRET {existing.invoice_number} amount fixed: {existing.amount}€")
-                                if parsed.get("exchange_rate") and not existing.exchange_rate:
-                                    existing.exchange_rate = parsed["exchange_rate"]
-                                if parsed.get("sequence_number") and not existing.sequence_number:
-                                    existing.sequence_number = parsed["sequence_number"]
-                        except Exception as e:
-                            logger.warning(f"[SYNC] Failed to fix FRET {existing.invoice_number}: {e}")
+                        existing.odoo_status = inv_data.get("status")
+                        existing.status = compute_invoice_status(
+                            db, "fret", existing.id, inv_data.get("status")
+                        )
+                        db.commit()
+                        fret_skipped += 1
+                        progress.fret_skipped = fret_skipped
+                    else:
+                        # Need to fix missing data
+                        progress.current_action = "Correction données manquantes"
+                        await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
-                    db.commit()
-                    fret_updated += 1
+                        existing.odoo_status = inv_data.get("status")
+                        existing.status = compute_invoice_status(
+                            db, "fret", existing.id, inv_data.get("status")
+                        )
+                        if inv_data.get("invoice_date"):
+                            existing.invoice_date = inv_data.get("invoice_date")
+                        if inv_data.get("due_date"):
+                            existing.due_date = inv_data.get("due_date")
+
+                        if inv_data.get("odoo_id"):
+                            logger.info(f"[SYNC] FRET {existing.invoice_number} missing data (pdf={bool(existing.pdf_path)}, amount={existing.amount}), attempting to fix...")
+                            try:
+                                # Download PDF if not already present
+                                if not existing.pdf_path:
+                                    progress.current_action = "Téléchargement PDF"
+                                    progress.fret_downloading = 1
+                                    await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                                    pdf_path = await client.download_invoice_pdf(
+                                        inv_data["odoo_id"],
+                                        inv_number
+                                    )
+                                    existing.pdf_path = pdf_path
+                                    progress.fret_downloading = 0
+
+                                # Parse Antelope invoice PDF for amounts
+                                if existing.pdf_path and existing.amount is None:
+                                    progress.current_action = "Analyse PDF"
+                                    progress.fret_parsing = 1
+                                    await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                                    parsed = PdfParser.parse_antelope_invoice(existing.pdf_path)
+                                    if parsed.get("total_eur"):
+                                        existing.amount = parsed["total_eur"]
+                                        logger.info(f"[SYNC] FRET {existing.invoice_number} amount fixed: {existing.amount}€")
+                                    if parsed.get("exchange_rate") and not existing.exchange_rate:
+                                        existing.exchange_rate = parsed["exchange_rate"]
+                                    if parsed.get("sequence_number") and not existing.sequence_number:
+                                        existing.sequence_number = parsed["sequence_number"]
+                                    progress.fret_parsing = 0
+                            except Exception as e:
+                                logger.warning(f"[SYNC] Failed to fix FRET {existing.invoice_number}: {e}")
+                                progress.fret_downloading = 0
+                                progress.fret_parsing = 0
+
+                        db.commit()
+                        fret_updated += 1
+                        progress.fret_updated = fret_updated
                 else:
+                    # New invoice
+                    progress.current_action = "Nouvelle facture"
+                    await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
                     fret = FretInvoice(
                         invoice_number=inv_data["invoice_number"],
                         odoo_id=inv_data.get("odoo_id"),
@@ -865,6 +901,10 @@ async def run_sync_task_with_progress(sync_log_id: int):
                     progress.fret_new = fret_count
 
                     if inv_data.get("odoo_id"):
+                        # Get invoice details from Odoo
+                        progress.current_action = "Récupération détails"
+                        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
                         details = await client.get_invoice_details(inv_data["odoo_id"])
 
                         # Only use Odoo for sequence_number, partner_name, status - NOT amounts
@@ -880,14 +920,23 @@ async def run_sync_task_with_progress(sync_log_id: int):
 
                         # Download PDF and parse for amounts
                         try:
+                            progress.current_action = "Téléchargement PDF facture"
+                            progress.fret_downloading = 1
+                            await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
                             pdf_path = await client.download_invoice_pdf(
                                 inv_data["odoo_id"],
                                 inv_data["invoice_number"]
                             )
                             fret.pdf_path = pdf_path
+                            progress.fret_downloading = 0
 
                             # Parse Antelope invoice PDF for amounts
                             if pdf_path:
+                                progress.current_action = "Analyse PDF facture"
+                                progress.fret_parsing = 1
+                                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
                                 parsed = PdfParser.parse_antelope_invoice(pdf_path)
                                 if parsed.get("total_eur"):
                                     fret.amount = parsed["total_eur"]
@@ -896,11 +945,19 @@ async def run_sync_task_with_progress(sync_log_id: int):
                                 if parsed.get("sequence_number") and not fret.sequence_number:
                                     fret.sequence_number = parsed["sequence_number"]
                                 logger.info(f"[SYNC] FRET {fret.invoice_number} parsed: amount={fret.amount}€, rate={fret.exchange_rate}")
+                                progress.fret_parsing = 0
                         except Exception as e:
                             print(f"Error downloading/parsing PDF: {e}")
+                            progress.fret_downloading = 0
+                            progress.fret_parsing = 0
 
                         # Download OB/IB documents for ALL invoices (not just unpaid)
-                        for doc_data in details.get("documents", []):
+                        docs = details.get("documents", [])
+                        for doc_idx, doc_data in enumerate(docs):
+                            progress.current_action = f"Téléchargement doc {doc_idx + 1}/{len(docs)}"
+                            progress.documents_total += 1
+                            await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
                             doc = FretDocument(
                                 fret_invoice_id=fret.id,
                                 document_name=doc_data["name"],
@@ -917,6 +974,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
                                     f"fret/{fret.invoice_number}"
                                 )
                                 doc.pdf_path = doc_path
+                                progress.documents_downloaded += 1
                             except Exception as e:
                                 print(f"Error downloading document: {e}")
 

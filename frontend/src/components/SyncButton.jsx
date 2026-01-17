@@ -254,12 +254,17 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     connecting: 'Connexion...',
     fetching_fret: 'Chargement FRET...',
     processing_fret: 'Traitement FRET...',
+    downloading_fret: 'Téléchargement FRET...',
+    parsing_fret: 'Analyse FRET...',
     fetching_fddq: 'Chargement FDDQ...',
     processing_fddq: 'Traitement FDDQ...',
+    downloading_fddq: 'Téléchargement FDDQ...',
+    parsing_fddq: 'Analyse FDDQ...',
     parsing_documents: 'Analyse documents...',
     matching: 'Matching AWB...',
-    completed: 'Termine!',
-    cancelled: 'Annule',
+    creating_shipments: 'Création expéditions...',
+    completed: 'Terminé!',
+    cancelled: 'Annulé',
     error: 'Erreur',
   }
 
@@ -410,19 +415,95 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
             />
           </div>
 
-          <p className="text-xs text-gray-600 truncate">{progress.message}</p>
-
-          <div className="flex gap-4 mt-2 text-xs text-gray-500">
-            {progress.fret?.total > 0 && (
-              <span>FRET: {progress.fret.processed}/{progress.fret.total}</span>
+          {/* Current action and item */}
+          <div className="mb-2">
+            {progress.current_item && (
+              <p className="text-xs font-mono text-dhl-red truncate">{progress.current_item}</p>
             )}
-            {progress.fddq?.total > 0 && (
-              <span>FDDQ: {progress.fddq.processed}/{progress.fddq.total}</span>
-            )}
-            {progress.documents?.total > 0 && (
-              <span>Docs: {progress.documents.parsed}/{progress.documents.total}</span>
+            {progress.current_action && (
+              <p className="text-xs text-gray-500">{progress.current_action}</p>
             )}
           </div>
+
+          {/* Detailed stats */}
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            {/* FRET stats */}
+            {progress.fret?.total > 0 && (
+              <div className="bg-gray-50 rounded p-2">
+                <div className="font-medium text-gray-700 mb-1">FRET</div>
+                <div className="flex justify-between">
+                  <span className="text-gray-500">Traité:</span>
+                  <span>{progress.fret.processed}/{progress.fret.total}</span>
+                </div>
+                {progress.fret.new > 0 && (
+                  <div className="flex justify-between text-green-600">
+                    <span>Nouveau:</span>
+                    <span>+{progress.fret.new}</span>
+                  </div>
+                )}
+                {progress.fret.updated > 0 && (
+                  <div className="flex justify-between text-blue-600">
+                    <span>Corrigé:</span>
+                    <span>{progress.fret.updated}</span>
+                  </div>
+                )}
+                {progress.fret.skipped > 0 && (
+                  <div className="flex justify-between text-gray-400">
+                    <span>Inchangé:</span>
+                    <span>{progress.fret.skipped}</span>
+                  </div>
+                )}
+                {(progress.fret.downloading > 0 || progress.fret.parsing > 0) && (
+                  <div className="flex justify-between text-yellow-600">
+                    <span>{progress.fret.downloading > 0 ? '⬇️ DL' : '📄 Parse'}</span>
+                    <span className="animate-pulse">...</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* FDDQ stats */}
+            {progress.fddq?.total > 0 && (
+              <div className="bg-gray-50 rounded p-2">
+                <div className="font-medium text-gray-700 mb-1">FDDQ</div>
+                <div className="flex justify-between">
+                  <span className="text-gray-500">Traité:</span>
+                  <span>{progress.fddq.processed}/{progress.fddq.total}</span>
+                </div>
+                {progress.fddq.new > 0 && (
+                  <div className="flex justify-between text-green-600">
+                    <span>Nouveau:</span>
+                    <span>+{progress.fddq.new}</span>
+                  </div>
+                )}
+                {progress.fddq.updated > 0 && (
+                  <div className="flex justify-between text-blue-600">
+                    <span>Corrigé:</span>
+                    <span>{progress.fddq.updated}</span>
+                  </div>
+                )}
+                {progress.fddq.skipped > 0 && (
+                  <div className="flex justify-between text-gray-400">
+                    <span>Inchangé:</span>
+                    <span>{progress.fddq.skipped}</span>
+                  </div>
+                )}
+                {(progress.fddq.downloading > 0 || progress.fddq.parsing > 0) && (
+                  <div className="flex justify-between text-yellow-600">
+                    <span>{progress.fddq.downloading > 0 ? '⬇️ DL' : '📄 Parse'}</span>
+                    <span className="animate-pulse">...</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Documents stats */}
+          {progress.documents?.total > 0 && (
+            <div className="mt-2 text-xs text-gray-500">
+              Documents: {progress.documents.downloaded || progress.documents.parsed}/{progress.documents.total}
+            </div>
+          )}
         </div>
       )}
 
@@ -433,13 +514,34 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
-            <span>Synchronisation terminee!</span>
+            <span>Synchronisation terminée!</span>
           </div>
-          <div className="mt-1 text-xs">
-            {progress.fret?.new > 0 && <span className="mr-2">+{progress.fret.new} FRET</span>}
-            {progress.fddq?.new > 0 && <span className="mr-2">+{progress.fddq.new} FDDQ</span>}
-            {progress.matches_new > 0 && <span>+{progress.matches_new} matches</span>}
+          <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+            {/* FRET summary */}
+            <div className="bg-green-100/50 rounded p-2">
+              <span className="font-medium">FRET:</span>
+              <div className="flex flex-wrap gap-x-2">
+                {progress.fret?.new > 0 && <span className="text-green-700">+{progress.fret.new} new</span>}
+                {progress.fret?.updated > 0 && <span className="text-blue-600">{progress.fret.updated} MAJ</span>}
+                {progress.fret?.skipped > 0 && <span className="text-gray-500">{progress.fret.skipped} ok</span>}
+              </div>
+            </div>
+            {/* FDDQ summary */}
+            <div className="bg-green-100/50 rounded p-2">
+              <span className="font-medium">FDDQ:</span>
+              <div className="flex flex-wrap gap-x-2">
+                {progress.fddq?.new > 0 && <span className="text-green-700">+{progress.fddq.new} new</span>}
+                {progress.fddq?.updated > 0 && <span className="text-blue-600">{progress.fddq.updated} MAJ</span>}
+                {progress.fddq?.skipped > 0 && <span className="text-gray-500">{progress.fddq.skipped} ok</span>}
+              </div>
+            </div>
           </div>
+          {(progress.matches_new > 0 || progress.shipments_created > 0) && (
+            <div className="mt-1 text-xs text-green-600">
+              {progress.matches_new > 0 && <span className="mr-2">+{progress.matches_new} matches</span>}
+              {progress.shipments_created > 0 && <span>+{progress.shipments_created} expéditions</span>}
+            </div>
+          )}
         </div>
       )}
 

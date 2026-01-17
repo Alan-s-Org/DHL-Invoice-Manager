@@ -11,10 +11,15 @@ class SyncPhase(str, Enum):
     CONNECTING = "connecting"
     FETCHING_FRET = "fetching_fret"
     PROCESSING_FRET = "processing_fret"
+    DOWNLOADING_FRET = "downloading_fret"
+    PARSING_FRET = "parsing_fret"
     FETCHING_FDDQ = "fetching_fddq"
     PROCESSING_FDDQ = "processing_fddq"
+    DOWNLOADING_FDDQ = "downloading_fddq"
+    PARSING_FDDQ = "parsing_fddq"
     PARSING_DOCUMENTS = "parsing_documents"
     MATCHING = "matching"
+    CREATING_SHIPMENTS = "creating_shipments"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
     ERROR = "error"
@@ -27,15 +32,32 @@ class SyncProgress:
     phase: SyncPhase = SyncPhase.CONNECTING
     message: str = ""
     progress_percent: int = 0
+    # Current action details
+    current_action: str = ""  # e.g., "Downloading PDF", "Parsing invoice"
+    current_item: str = ""    # e.g., invoice number being processed
+    # FRET stats
     fret_total: int = 0
     fret_processed: int = 0
     fret_new: int = 0
+    fret_updated: int = 0
+    fret_skipped: int = 0
+    fret_downloading: int = 0  # Currently downloading
+    fret_parsing: int = 0      # Currently parsing
+    # FDDQ stats
     fddq_total: int = 0
     fddq_processed: int = 0
     fddq_new: int = 0
+    fddq_updated: int = 0
+    fddq_skipped: int = 0
+    fddq_downloading: int = 0
+    fddq_parsing: int = 0
+    # Documents
     documents_total: int = 0
     documents_parsed: int = 0
+    documents_downloaded: int = 0
+    # Results
     matches_new: int = 0
+    shipments_created: int = 0
     new_unpaid_invoices: List[Dict] = field(default_factory=list)
     error: Optional[str] = None
     started_at: Optional[str] = None
@@ -47,21 +69,33 @@ class SyncProgress:
             "phase": self.phase.value,
             "message": self.message,
             "progress_percent": self.progress_percent,
+            "current_action": self.current_action,
+            "current_item": self.current_item,
             "fret": {
                 "total": self.fret_total,
                 "processed": self.fret_processed,
                 "new": self.fret_new,
+                "updated": self.fret_updated,
+                "skipped": self.fret_skipped,
+                "downloading": self.fret_downloading,
+                "parsing": self.fret_parsing,
             },
             "fddq": {
                 "total": self.fddq_total,
                 "processed": self.fddq_processed,
                 "new": self.fddq_new,
+                "updated": self.fddq_updated,
+                "skipped": self.fddq_skipped,
+                "downloading": self.fddq_downloading,
+                "parsing": self.fddq_parsing,
             },
             "documents": {
                 "total": self.documents_total,
                 "parsed": self.documents_parsed,
+                "downloaded": self.documents_downloaded,
             },
             "matches_new": self.matches_new,
+            "shipments_created": self.shipments_created,
             "new_unpaid_invoices": self.new_unpaid_invoices,
             "error": self.error,
             "started_at": self.started_at,
