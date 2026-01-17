@@ -952,7 +952,28 @@ async def run_sync_task_with_progress(sync_log_id: int):
             fret_updated = 0
             fret_skipped = 0
             fret_processing_start = time.time()
-            logger.info(f"[SYNC {sync_task.id}] Starting FRET processing loop for {len(fret_invoices)} invoices...")
+
+            # Pre-count how many PDFs need downloading
+            existing_numbers = {inv['invoice_number'] for inv in fret_invoices}
+            existing_frets = db.query(FretInvoice).filter(
+                FretInvoice.invoice_number.in_(existing_numbers)
+            ).all()
+            existing_map = {f.invoice_number: f for f in existing_frets}
+
+            fret_pdfs_needed = 0
+            for inv_data in fret_invoices:
+                existing = existing_map.get(inv_data['invoice_number'])
+                if existing:
+                    # Existing invoice - needs PDF if missing
+                    if not existing.pdf_path and inv_data.get('odoo_id'):
+                        fret_pdfs_needed += 1
+                else:
+                    # New invoice - always needs PDF
+                    if inv_data.get('odoo_id'):
+                        fret_pdfs_needed += 1
+
+            progress.fret_pdfs_needed = fret_pdfs_needed
+            logger.info(f"[SYNC {sync_task.id}] Starting FRET processing loop for {len(fret_invoices)} invoices ({fret_pdfs_needed} PDFs to download)...")
 
             for idx, inv_data in enumerate(fret_invoices):
                 # Check for cancellation
@@ -1023,6 +1044,8 @@ async def run_sync_task_with_progress(sync_log_id: int):
                                     )
                                     existing.pdf_path = pdf_path
                                     progress.fret_downloading = 0
+                                    if pdf_path:
+                                        progress.fret_pdfs_downloaded += 1
 
                                 # Parse Antelope invoice PDF for amounts
                                 if existing.pdf_path and existing.amount is None:
@@ -1101,6 +1124,8 @@ async def run_sync_task_with_progress(sync_log_id: int):
                             )
                             fret.pdf_path = pdf_path
                             progress.fret_downloading = 0
+                            if pdf_path:
+                                progress.fret_pdfs_downloaded += 1
 
                             # Parse Antelope invoice PDF for amounts
                             if pdf_path:
@@ -1189,7 +1214,28 @@ async def run_sync_task_with_progress(sync_log_id: int):
             fddq_updated = 0
             fddq_skipped = 0
             fddq_processing_start = time.time()
-            logger.info(f"[SYNC {sync_task.id}] Starting FDDQ processing loop for {len(fddq_invoices)} invoices...")
+
+            # Pre-count how many FDDQ PDFs need downloading
+            fddq_existing_numbers = {inv['invoice_number'] for inv in fddq_invoices}
+            existing_fddqs = db.query(FddqInvoice).filter(
+                FddqInvoice.invoice_number.in_(fddq_existing_numbers)
+            ).all()
+            fddq_existing_map = {f.invoice_number: f for f in existing_fddqs}
+
+            fddq_pdfs_needed = 0
+            for inv_data in fddq_invoices:
+                existing = fddq_existing_map.get(inv_data['invoice_number'])
+                if existing:
+                    # Existing invoice - needs PDF if missing
+                    if not existing.pdf_path and inv_data.get('odoo_id'):
+                        fddq_pdfs_needed += 1
+                else:
+                    # New invoice - always needs PDF
+                    if inv_data.get('odoo_id'):
+                        fddq_pdfs_needed += 1
+
+            progress.fddq_pdfs_needed = fddq_pdfs_needed
+            logger.info(f"[SYNC {sync_task.id}] Starting FDDQ processing loop for {len(fddq_invoices)} invoices ({fddq_pdfs_needed} PDFs to download)...")
 
             for idx, inv_data in enumerate(fddq_invoices):
                 # Check for cancellation
@@ -1245,6 +1291,8 @@ async def run_sync_task_with_progress(sync_log_id: int):
                                 )
                                 existing.pdf_path = pdf_path
                                 progress.fddq_downloading = 0
+                                if pdf_path:
+                                    progress.fddq_pdfs_downloaded += 1
                                 logger.info(f"[SYNC {sync_task.id}] PDF downloaded in {time.time() - pdf_start:.2f}s")
 
                             # Parse FDDQ PDF for amounts and AWB
@@ -1325,6 +1373,8 @@ async def run_sync_task_with_progress(sync_log_id: int):
                             )
                             fddq.pdf_path = pdf_path
                             progress.fddq_downloading = 0
+                            if pdf_path:
+                                progress.fddq_pdfs_downloaded += 1
                             logger.info(f"[SYNC {sync_task.id}] PDF downloaded in {time.time() - pdf_start:.2f}s")
 
                             # Parse FDDQ PDF for amounts and AWB

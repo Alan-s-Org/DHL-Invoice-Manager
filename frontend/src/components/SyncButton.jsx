@@ -465,6 +465,18 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
                   <span className="text-gray-500">Traité:</span>
                   <span>{progress.fret.processed}/{progress.fret.total}</span>
                 </div>
+                {progress.fret.total - progress.fret.processed > 0 && (
+                  <div className="flex justify-between text-orange-500">
+                    <span>Restant:</span>
+                    <span>{progress.fret.total - progress.fret.processed}</span>
+                  </div>
+                )}
+                {progress.fret.pdfs_needed > 0 && (
+                  <div className="flex justify-between text-purple-600">
+                    <span>PDFs:</span>
+                    <span>{progress.fret.pdfs_downloaded || 0}/{progress.fret.pdfs_needed}</span>
+                  </div>
+                )}
                 {progress.fret.new > 0 && (
                   <div className="flex justify-between text-green-600">
                     <span>Nouveau:</span>
@@ -500,6 +512,18 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
                   <span className="text-gray-500">Traité:</span>
                   <span>{progress.fddq.processed}/{progress.fddq.total}</span>
                 </div>
+                {progress.fddq.total - progress.fddq.processed > 0 && (
+                  <div className="flex justify-between text-orange-500">
+                    <span>Restant:</span>
+                    <span>{progress.fddq.total - progress.fddq.processed}</span>
+                  </div>
+                )}
+                {progress.fddq.pdfs_needed > 0 && (
+                  <div className="flex justify-between text-purple-600">
+                    <span>PDFs:</span>
+                    <span>{progress.fddq.pdfs_downloaded || 0}/{progress.fddq.pdfs_needed}</span>
+                  </div>
+                )}
                 {progress.fddq.new > 0 && (
                   <div className="flex justify-between text-green-600">
                     <span>Nouveau:</span>

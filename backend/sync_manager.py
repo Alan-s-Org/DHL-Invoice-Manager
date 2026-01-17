@@ -43,6 +43,8 @@ class SyncProgress:
     fret_skipped: int = 0
     fret_downloading: int = 0  # Currently downloading
     fret_parsing: int = 0      # Currently parsing
+    fret_pdfs_needed: int = 0  # PDFs that need downloading
+    fret_pdfs_downloaded: int = 0  # PDFs successfully downloaded
     # FDDQ stats
     fddq_total: int = 0
     fddq_processed: int = 0
@@ -51,6 +53,8 @@ class SyncProgress:
     fddq_skipped: int = 0
     fddq_downloading: int = 0
     fddq_parsing: int = 0
+    fddq_pdfs_needed: int = 0  # PDFs that need downloading
+    fddq_pdfs_downloaded: int = 0  # PDFs successfully downloaded
     # Documents
     documents_total: int = 0
     documents_parsed: int = 0
@@ -79,6 +83,8 @@ class SyncProgress:
                 "skipped": self.fret_skipped,
                 "downloading": self.fret_downloading,
                 "parsing": self.fret_parsing,
+                "pdfs_needed": self.fret_pdfs_needed,
+                "pdfs_downloaded": self.fret_pdfs_downloaded,
             },
             "fddq": {
                 "total": self.fddq_total,
@@ -88,6 +94,8 @@ class SyncProgress:
                 "skipped": self.fddq_skipped,
                 "downloading": self.fddq_downloading,
                 "parsing": self.fddq_parsing,
+                "pdfs_needed": self.fddq_pdfs_needed,
+                "pdfs_downloaded": self.fddq_pdfs_downloaded,
             },
             "documents": {
                 "total": self.documents_total,
