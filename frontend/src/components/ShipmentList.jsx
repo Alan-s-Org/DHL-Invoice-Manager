@@ -17,12 +17,14 @@ function ShipmentList() {
 
   const queryClient = useQueryClient()
   const status = searchParams.get('status') || ''
+  const direction = searchParams.get('direction') || ''
 
   const { data, isLoading } = useQuery({
-    queryKey: ['shipments-v2', status, searchParams.get('search')],
+    queryKey: ['shipments-v2', status, direction, searchParams.get('search')],
     queryFn: () =>
       fetchShipmentsV2({
         status: status || undefined,
+        direction: direction || undefined,
         search: searchParams.get('search') || undefined,
       }),
   })
@@ -152,7 +154,7 @@ function ShipmentList() {
     { total: 0, fret: 0, fddq: 0, paid: 0, unpaid: 0 }
   ) || { total: 0, fret: 0, fddq: 0, paid: 0, unpaid: 0 }
 
-  const activeFiltersCount = [status].filter(Boolean).length
+  const activeFiltersCount = [status, direction].filter(Boolean).length
 
   return (
     <div className="space-y-3 md:space-y-4">
@@ -219,6 +221,17 @@ function ShipmentList() {
               </button>
             </form>
 
+            {/* Direction filter */}
+            <select
+              value={direction}
+              onChange={(e) => handleFilterChange('direction', e.target.value)}
+              className="input md:w-40"
+            >
+              <option value="">Toutes directions</option>
+              <option value="outgoing">Envois (depuis SBH)</option>
+              <option value="incoming">Receptions (vers SBH)</option>
+            </select>
+
             {/* Status filter */}
             <select
               value={status}
@@ -268,6 +281,16 @@ function ShipmentList() {
                       <span className="text-sm px-2 py-1 bg-gray-100 rounded font-medium">
                         {shipment.origin || '?'} → {shipment.destination || '?'}
                       </span>
+                      {shipment.direction === 'outgoing' && (
+                        <span className="text-xs px-2 py-1 rounded bg-blue-100 text-blue-700 border border-blue-200 font-medium">
+                          ENVOI
+                        </span>
+                      )}
+                      {shipment.direction === 'incoming' && (
+                        <span className="text-xs px-2 py-1 rounded bg-green-100 text-green-700 border border-green-200 font-medium">
+                          RECEPTION
+                        </span>
+                      )}
                       {!shipment.fret_costs?.length && (
                         <span className="text-xs px-2 py-1 rounded bg-red-50 text-red-700 border border-red-100">
                           FRET manquant

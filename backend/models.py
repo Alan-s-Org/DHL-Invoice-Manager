@@ -254,6 +254,7 @@ class Shipment(Base):
     shipment_date = Column(Date)
     origin = Column(String(10))
     destination = Column(String(10))
+    direction = Column(String(10))  # 'outgoing' (origin=SBH) or 'incoming' (dest=SBH)
 
     # Shipper info
     shipper_name = Column(String(200))

@@ -68,6 +68,7 @@ def run_migrations():
 
     # Shipments table
     add_column_if_missing('shipments', 'custom_name', 'VARCHAR(200)')
+    add_column_if_missing('shipments', 'direction', 'VARCHAR(10)')  # 'outgoing' or 'incoming'
 
     # FretInvoice table - new fields for Antelope invoice data
     add_column_if_missing('fret_invoices', 'amount_usd', 'NUMERIC(10,2)')
@@ -584,6 +585,13 @@ async def create_shipments_from_data(db: Session) -> int:
             shipment.shipment_date = awb_entry.shipment_date
             shipment.origin = awb_entry.origin
             shipment.destination = awb_entry.destination
+            # Calculate direction: outgoing if origin is SBH, incoming otherwise
+            if awb_entry.origin and awb_entry.origin.upper() == 'SBH':
+                shipment.direction = 'outgoing'
+            elif awb_entry.destination and awb_entry.destination.upper() == 'SBH':
+                shipment.direction = 'incoming'
+            else:
+                shipment.direction = 'unknown'
             shipment.shipper_name = awb_entry.shipper_name
             shipment.shipper_address = awb_entry.shipper_address
             shipment.shipper_city = awb_entry.shipper_city
@@ -2333,6 +2341,7 @@ async def get_fret_shipments(fret_id: int, db: Session = Depends(get_db)):
 @app.get("/api/v2/shipments")
 async def list_shipments(
     status: Optional[str] = Query(None, description="Filter by status: paid, unpaid, partial"),
+    direction: Optional[str] = Query(None, description="Filter by direction: outgoing, incoming"),
     search: Optional[str] = Query(None, description="Search AWB, shipper, consignee"),
     from_date: Optional[str] = Query(None, description="From date (YYYY-MM-DD)"),
     to_date: Optional[str] = Query(None, description="To date (YYYY-MM-DD)"),
@@ -2342,6 +2351,10 @@ async def list_shipments(
 ):
     """List all shipments with their costs."""
     query = db.query(Shipment)
+
+    # Filter by direction (outgoing = origin SBH, incoming = dest SBH)
+    if direction:
+        query = query.filter(Shipment.direction == direction)
 
     if search:
         query = query.filter(
@@ -2395,6 +2408,7 @@ async def list_shipments(
             "shipment_date": ship.shipment_date.isoformat() if ship.shipment_date else None,
             "origin": ship.origin,
             "destination": ship.destination,
+            "direction": ship.direction,  # 'outgoing' (from SBH) or 'incoming' (to SBH)
             "shipper_name": ship.shipper_name,
             "notes_count": notes_count,
             "shipper_address": ship.shipper_address,

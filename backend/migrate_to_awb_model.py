@@ -71,6 +71,13 @@ def migrate_existing_data():
                 shipment.shipment_date = awb_entry.shipment_date
                 shipment.origin = awb_entry.origin
                 shipment.destination = awb_entry.destination
+                # Calculate direction: outgoing if origin is SBH, incoming otherwise
+                if awb_entry.origin and awb_entry.origin.upper() == 'SBH':
+                    shipment.direction = 'outgoing'
+                elif awb_entry.destination and awb_entry.destination.upper() == 'SBH':
+                    shipment.direction = 'incoming'
+                else:
+                    shipment.direction = 'unknown'
                 shipment.shipper_name = awb_entry.shipper_name
                 shipment.shipper_address = awb_entry.shipper_address
                 shipment.shipper_city = awb_entry.shipper_city

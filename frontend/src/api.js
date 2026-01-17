@@ -192,6 +192,7 @@ export const fetchShipments = (params = {}) => {
 export const fetchShipmentsV2 = (params = {}) => {
   const searchParams = new URLSearchParams()
   if (params.status) searchParams.set('status', params.status)
+  if (params.direction) searchParams.set('direction', params.direction)
   if (params.search) searchParams.set('search', params.search)
   if (params.skip) searchParams.set('skip', params.skip)
   if (params.limit) searchParams.set('limit', params.limit)
