@@ -43,8 +43,9 @@ RE_ANTELOPE_DUE = re.compile(r"[Dd]ate\s+d['\u2019]?[eé]ch[eé]ance\s*[:\s]+(\d
 RE_ANTELOPE_RATE = re.compile(r"[Tt]aux\s+EUR/USD\s+(?:de\s+)?([\d,\.]+)")
 # Strict amount pattern: 1-3 digits, optional thousands groups (space-separated), decimal, 2 cents
 # This avoids capturing "2026 251,05" as a single number
+# (?<!\d) = negative lookbehind ensures we don't start from middle of a year like "2025"
 # Handles various Unicode spaces: regular space, non-breaking space (\xa0), narrow no-break space (\u202f)
-RE_ANTELOPE_TOTAL = re.compile(r"[Tt]otal\s+(\d{1,3}(?:[\s\xa0\u202f]\d{3})*[,\.]\d{2})\s*€")
+RE_ANTELOPE_TOTAL = re.compile(r"[Tt]otal\s+((?<!\d)\d{1,3}(?:[\s\xa0\u202f]\d{3})*[,\.]\d{2})\s*€")
 
 # General patterns
 RE_10_DIGIT = re.compile(r"\b(\d{10})\b")
@@ -88,8 +89,9 @@ def _extract_last_eur_amount(
     candidates = []
 
     # Use strict pattern: 1-3 digits, optional space+3digit groups, decimal
+    # (?<!\d) = negative lookbehind ensures we don't start from middle of a year like "2025"
     # Handles various Unicode spaces: regular space, non-breaking space (\xa0), narrow no-break space (\u202f)
-    strict_eur_pattern = re.compile(r"(\d{1,3}(?:[\s\xa0\u202f]\d{3})*[,\.]\d{2})\s*€")
+    strict_eur_pattern = re.compile(r"((?<!\d)\d{1,3}(?:[\s\xa0\u202f]\d{3})*[,\.]\d{2})\s*€")
 
     for line in text.splitlines():
         line_lower = line.lower()
@@ -721,8 +723,9 @@ class PdfParser:
                 # Use strict pattern to avoid capturing year+amount (e.g., "2026 251,05")
                 # Pattern matches: "251,05" or "1 234,56" but NOT "2026 251,05"
                 # Format: 1-3 digits, then optional groups of exactly 3 digits, then decimal
+                # (?<!\d) = negative lookbehind ensures we don't start from middle of a year
                 # Handles various Unicode spaces: regular space, non-breaking space (\xa0), narrow no-break space (\u202f)
-                amount_pattern = r"(\d{1,3}(?:[\s\xa0\u202f]\d{3})*[,\.]\d{2})"
+                amount_pattern = r"((?<!\d)\d{1,3}(?:[\s\xa0\u202f]\d{3})*[,\.]\d{2})"
                 total_match = re.search(r"(?:^|\n)\s*Total\s+" + amount_pattern + r"\s*€", text, re.MULTILINE)
                 if total_match:
                     amount = _parse_amount(total_match.group(1))
