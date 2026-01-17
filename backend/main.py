@@ -2955,11 +2955,15 @@ def debug_fret_pdf(invoice_id: int, db: Session = Depends(get_db)):
             "amount_due": parsed.get("amount_due"),
         }
 
-        # Find Total patterns in text
+        # Find Total patterns in text - using the STRICT pattern
         import re
+
+        # Strict pattern: 1-3 digits, then optional groups of space+3digits, then comma/dot+2digits
+        strict_amount_pattern = r"(\d{1,3}(?:[\s\xa0]\d{3})*[,\.]\d{2})"
         total_patterns = [
-            (r"(?:^|\n)\s*Total\s+([\d\s,\.]+)\s*€", "Standalone Total"),
-            (r"[Tt]otal\s+([\d\s,\.]+)\s*€", "Any Total with €"),
+            (r"(?:^|\n)\s*Total\s+" + strict_amount_pattern + r"\s*€", "Standalone Total (strict)"),
+            (r"[Tt]otal\s+" + strict_amount_pattern + r"\s*€", "Any Total with € (strict)"),
+            (r"[Tt]otal\s+([\d\s,\.]+)\s*€", "Any Total with € (loose)"),  # For comparison
         ]
         found_totals = []
         for pattern, desc in total_patterns:
@@ -2967,6 +2971,10 @@ def debug_fret_pdf(invoice_id: int, db: Session = Depends(get_db)):
             if matches:
                 found_totals.append({"pattern": desc, "matches": matches})
         result["found_totals"] = found_totals
+
+        # Show lines containing "Total" for manual inspection
+        total_lines = [line.strip() for line in text.split('\n') if 'Total' in line or 'total' in line]
+        result["lines_with_total"] = total_lines[:10]  # First 10
 
         return result
     except Exception as e:
@@ -3133,21 +3141,62 @@ def reparse_fret_amounts(db: Session = Depends(get_db)):
     start_time = time.time()
     logger.info(f"Starting parallel FRET amount re-parse with {CPU_COUNT} workers")
 
+    # Get diagnostic counts
+    total_fret_count = db.query(FretInvoice).count()
+    fret_with_pdf_count = db.query(FretInvoice).filter(FretInvoice.pdf_path.isnot(None)).count()
+    fret_with_empty_pdf = db.query(FretInvoice).filter(FretInvoice.pdf_path == "").count()
+
     # Get all FRET invoices with PDFs
-    frets = db.query(FretInvoice).filter(FretInvoice.pdf_path.isnot(None)).all()
+    frets = db.query(FretInvoice).filter(
+        FretInvoice.pdf_path.isnot(None),
+        FretInvoice.pdf_path != ""
+    ).all()
+
     if not frets:
-        return {"total_fret": 0, "amounts_updated": 0, "errors": [], "message": "No FRET invoices with PDFs found"}
+        return {
+            "total_fret_in_db": total_fret_count,
+            "fret_with_pdf_path": fret_with_pdf_count,
+            "fret_with_empty_pdf": fret_with_empty_pdf,
+            "amounts_updated": 0,
+            "errors": [],
+            "message": "No FRET invoices with PDF paths found"
+        }
 
-    # Create mapping of path -> fret for quick lookup
-    path_to_fret = {fret.pdf_path: fret for fret in frets}
-    pdf_paths = list(path_to_fret.keys())
+    # Check which files actually exist
+    existing_files = []
+    missing_files = []
+    path_to_fret = {}
 
-    # Parse all PDFs in parallel
-    parse_results = parse_antelope_batch(pdf_paths)
+    for fret in frets:
+        if os.path.exists(fret.pdf_path):
+            existing_files.append(fret.pdf_path)
+            path_to_fret[fret.pdf_path] = fret
+        else:
+            missing_files.append({
+                "invoice": fret.invoice_number,
+                "path": fret.pdf_path
+            })
+
+    if not existing_files:
+        return {
+            "total_fret_in_db": total_fret_count,
+            "fret_with_pdf_path": len(frets),
+            "files_exist": 0,
+            "files_missing": len(missing_files),
+            "missing_files_sample": missing_files[:5],  # Show first 5
+            "amounts_updated": 0,
+            "errors": [],
+            "message": "No PDF files found on disk"
+        }
+
+    # Parse all existing PDFs in parallel
+    parse_results = parse_antelope_batch(existing_files)
 
     # Update database with results
     updated_count = 0
     errors = []
+    no_amount_found = []
+    parsed_amounts = []
 
     for path, result in parse_results.items():
         fret = path_to_fret.get(path)
@@ -3160,13 +3209,22 @@ def reparse_fret_amounts(db: Session = Depends(get_db)):
 
         data = result["data"]
         if not data:
+            errors.append(f"{fret.invoice_number}: No data returned from parser")
             continue
 
         old_amount = float(fret.amount) if fret.amount else None
 
-        # Update fields from parsed data
+        # Track what was parsed
         if data.get("total_eur"):
+            parsed_amounts.append({
+                "invoice": fret.invoice_number,
+                "old": old_amount,
+                "new": data["total_eur"]
+            })
             fret.amount = data["total_eur"]
+        else:
+            no_amount_found.append(fret.invoice_number)
+
         if data.get("exchange_rate"):
             fret.exchange_rate = data["exchange_rate"]
         if data.get("shipment_count"):
@@ -3188,12 +3246,21 @@ def reparse_fret_amounts(db: Session = Depends(get_db)):
     logger.info(f"FRET re-parse complete: {updated_count} amounts updated in {elapsed:.2f}s")
 
     return {
-        "total_fret": len(frets),
+        "total_fret_in_db": total_fret_count,
+        "fret_with_pdf_path": len(frets),
+        "files_exist": len(existing_files),
+        "files_missing": len(missing_files),
+        "missing_files_sample": missing_files[:3] if missing_files else [],
+        "parsed_successfully": len(parsed_amounts),
+        "no_amount_found": len(no_amount_found),
+        "no_amount_invoices": no_amount_found[:5] if no_amount_found else [],
         "amounts_updated": updated_count,
-        "errors": errors,
+        "parsed_amounts_sample": parsed_amounts[:5] if parsed_amounts else [],
+        "errors": errors[:10],  # Limit errors shown
+        "total_errors": len(errors),
         "elapsed_seconds": round(elapsed, 2),
         "workers_used": CPU_COUNT,
-        "message": f"Re-parsed {len(frets)} FRET invoices in {elapsed:.1f}s, updated {updated_count} amounts"
+        "message": f"Re-parsed {len(existing_files)} FRET PDFs in {elapsed:.1f}s, updated {updated_count} amounts"
     }
 
 
