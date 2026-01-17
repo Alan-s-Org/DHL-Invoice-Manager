@@ -3392,17 +3392,18 @@ def reparse_fret_amounts(db: Session = Depends(get_db)):
         if not new_rate:
             continue
 
-        # Find ShipmentCosts linked to this FRET invoice
+        # Find ShipmentCosts linked to this FRET invoice by invoice_number
         costs = db.query(ShipmentCost).filter(
-            ShipmentCost.invoice_type == "fret",
-            ShipmentCost.invoice_id == fret.id
+            ShipmentCost.cost_type == "fret",
+            ShipmentCost.invoice_number == fret.invoice_number
         ).all()
 
         for cost in costs:
-            if cost.exchange_rate != new_rate and cost.amount_usd:
+            # cost.amount contains USD, we need to recalculate amount_eur with new rate
+            if cost.exchange_rate != new_rate and cost.amount:
                 old_eur = cost.amount_eur
                 cost.exchange_rate = new_rate
-                cost.amount_eur = round(float(cost.amount_usd) * new_rate, 2)
+                cost.amount_eur = round(float(cost.amount) * new_rate, 2)
                 shipment_costs_updated += 1
                 logger.info(f"ShipmentCost {cost.id}: rate {cost.exchange_rate}, EUR {old_eur} -> {cost.amount_eur}")
 
