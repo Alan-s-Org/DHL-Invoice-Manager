@@ -338,15 +338,28 @@ async def cancel_sync():
 
 
 @app.post("/api/sync/reset")
-async def reset_sync_state():
+async def reset_sync_state(db: Session = Depends(get_db)):
     """Force reset the sync state when it gets stuck."""
     was_syncing = sync_manager.is_syncing()
     sync_manager._current_sync = None
     sync_manager.clear_cancel()
+
+    # Also mark any "running" SyncTask records in DB as cancelled
+    stale_tasks = db.query(SyncTask).filter(SyncTask.status == "running").all()
+    cancelled_count = 0
+    for task in stale_tasks:
+        task.status = "cancelled"
+        task.phase = "cancelled"
+        task.message = "Synchronisation annulée (reset forcé)"
+        task.completed_at = datetime.utcnow()
+        cancelled_count += 1
+    db.commit()
+
     return {
         "success": True,
         "was_syncing": was_syncing,
-        "message": "État de synchronisation réinitialisé"
+        "db_tasks_cancelled": cancelled_count,
+        "message": f"État réinitialisé, {cancelled_count} tâche(s) DB annulée(s)"
     }
 
 
@@ -2704,9 +2717,9 @@ def get_current_sync(db: Session = Depends(get_db)):
     running_sync = db.query(SyncTask).filter(SyncTask.status == "running").first()
 
     if not running_sync:
-        # Check for recently completed
+        # Check for recently completed/cancelled
         recent = db.query(SyncTask).filter(
-            SyncTask.status.in_(["completed", "error"])
+            SyncTask.status.in_(["completed", "error", "cancelled"])
         ).order_by(desc(SyncTask.completed_at)).first()
 
         if recent and recent.completed_at:
