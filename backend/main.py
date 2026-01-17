@@ -736,9 +736,13 @@ async def create_shipments_from_data(db: Session) -> int:
                 )
                 db.add(fddq_cost)
             else:
-                # Update existing cost
+                # Update existing cost (including amount in case it was re-parsed from PDF)
                 existing_fddq_cost.status = fddq.status or "unpaid"
                 existing_fddq_cost.payment_link = fddq.payment_link
+                # Update amount if it changed (e.g., from PDF re-parsing)
+                if fddq.amount is not None and fddq.amount != existing_fddq_cost.amount_eur:
+                    existing_fddq_cost.amount = fddq.amount
+                    existing_fddq_cost.amount_eur = fddq.amount
 
         # Update shipment totals
         shipment.total_fret_usd = total_fret_usd

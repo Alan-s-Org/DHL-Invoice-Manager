@@ -629,10 +629,16 @@ async def fast_sync_fddq(
 
         db.commit()
 
-    # Phase 4: Parse all FDDQ PDFs in parallel to extract AWB numbers
+    # Phase 4: Parse all FDDQ PDFs in parallel to extract AWB numbers and amounts
+    # Re-parse PDFs where AWB is missing OR amount is missing/zero (in case of earlier parsing issues)
+    from sqlalchemy import or_
     fddqs_with_pdf = db.query(FddqInvoice).filter(
         FddqInvoice.pdf_path.isnot(None),
-        FddqInvoice.awb_number.is_(None)
+        or_(
+            FddqInvoice.awb_number.is_(None),
+            FddqInvoice.amount.is_(None),
+            FddqInvoice.amount == 0
+        )
     ).all()
 
     if fddqs_with_pdf:
