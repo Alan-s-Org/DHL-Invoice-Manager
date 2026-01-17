@@ -595,19 +595,32 @@ function ShipmentList() {
                           <div
                             key={idx}
                             className={`flex items-center justify-between p-3 rounded border ${
-                              cost.is_credit_note ? 'bg-green-50 border-green-200' : 'bg-white'
+                              cost.is_credit_note
+                                ? 'bg-green-50 border-green-200'
+                                : cost.is_refunded
+                                ? 'bg-gray-100 border-gray-200 opacity-60'
+                                : 'bg-white'
                             }`}
                           >
                             <div className="flex items-center gap-3">
-                              <span className="font-mono text-sm">{cost.invoice_number}</span>
+                              <span className={`font-mono text-sm ${cost.is_refunded ? 'line-through text-gray-500' : ''}`}>
+                                {cost.invoice_number}
+                              </span>
                               {cost.is_credit_note && (
                                 <span className="badge badge-sm bg-green-100 text-green-700 border-green-300">
                                   AVOIR
                                 </span>
                               )}
-                              <span className={`badge badge-sm ${cost.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
-                                {cost.status === 'paid' ? 'Paye' : 'Non paye'}
-                              </span>
+                              {cost.is_refunded && (
+                                <span className="badge badge-sm bg-orange-100 text-orange-700 border-orange-300">
+                                  REMBOURSE
+                                </span>
+                              )}
+                              {!cost.is_refunded && !cost.is_credit_note && (
+                                <span className={`badge badge-sm ${cost.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
+                                  {cost.status === 'paid' ? 'Paye' : 'Non paye'}
+                                </span>
+                              )}
                               {cost.invoice_date && (
                                 <span className="text-xs text-gray-500">
                                   {formatDate(cost.invoice_date)}
@@ -616,7 +629,13 @@ function ShipmentList() {
                             </div>
                             <div className="flex items-center gap-3">
                               <div className="text-right">
-                                <span className={`font-medium ${cost.is_credit_note ? 'text-green-600' : ''}`}>
+                                <span className={`font-medium ${
+                                  cost.is_credit_note
+                                    ? 'text-green-600'
+                                    : cost.is_refunded
+                                    ? 'line-through text-gray-400'
+                                    : ''
+                                }`}>
                                   {cost.is_credit_note ? '-' : ''}{formatCurrency(Math.abs(cost.amount_eur))}
                                 </span>
                                 {cost.currency === 'USD' && cost.amount && (

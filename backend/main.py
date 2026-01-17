@@ -122,6 +122,10 @@ def run_migrations():
     # AwbEntry table - EUR conversion
     add_column_if_missing('awb_entries', 'total_amount_eur', 'NUMERIC(10,2)')
 
+    # ShipmentCost table - refund tracking for avoir logic
+    add_column_if_missing('shipment_costs', 'is_refunded', 'BOOLEAN DEFAULT FALSE')
+    add_column_if_missing('shipment_costs', 'refunded_by_invoice', 'VARCHAR(50)')
+
 
 # Run migrations
 run_migrations()
@@ -700,6 +704,44 @@ async def create_shipments_from_data(db: Session) -> int:
             else:
                 # AWB entry without invoice - use fallback rate for total calculation
                 total_fret_eur += usd_to_eur(amount_usd, fallback_exchange_rate)
+
+        # Process avoir/credit note logic for FRET invoices
+        # When an avoir exists with multiple FRET invoices, mark the oldest as refunded
+        db.flush()  # Ensure all costs are saved before querying
+        fret_costs = db.query(ShipmentCost).filter(
+            ShipmentCost.shipment_id == shipment.id,
+            ShipmentCost.cost_type == "fret"
+        ).all()
+
+        # Separate avoirs (RDHL) from regular invoices
+        avoirs = [c for c in fret_costs if c.invoice_number and c.invoice_number.startswith("RDHL")]
+        regular_invoices = [c for c in fret_costs if c.invoice_number and not c.invoice_number.startswith("RDHL")]
+
+        # Reset refund status for all regular invoices first
+        for inv in regular_invoices:
+            inv.is_refunded = False
+            inv.refunded_by_invoice = None
+
+        # If there's an avoir and multiple regular invoices, mark the oldest as refunded
+        for avoir in avoirs:
+            if len(regular_invoices) > 1:
+                # Sort regular invoices by date (oldest first), None dates go to the end
+                sortable_invoices = [inv for inv in regular_invoices if not inv.is_refunded]
+                sortable_invoices.sort(key=lambda x: x.invoice_date or datetime.max.date())
+
+                if sortable_invoices:
+                    # Mark the oldest invoice as refunded by this avoir
+                    oldest_invoice = sortable_invoices[0]
+                    oldest_invoice.is_refunded = True
+                    oldest_invoice.refunded_by_invoice = avoir.invoice_number
+
+        # Recalculate FRET totals excluding refunded invoices and avoirs
+        # (avoirs are not counted as they represent refunds, and refunded invoices are canceled out)
+        active_fret_costs = [c for c in fret_costs
+                            if not (c.invoice_number and c.invoice_number.startswith("RDHL"))
+                            and not c.is_refunded]
+        total_fret_eur = sum(float(c.amount_eur or 0) for c in active_fret_costs)
+        total_fret_usd = sum(float(c.amount or 0) for c in active_fret_costs)
 
         # Get FDDQ invoice for this AWB
         fddq = db.query(FddqInvoice).filter(FddqInvoice.awb_number == awb_number).first()
@@ -2613,6 +2655,8 @@ async def list_shipments(
                     "currency": c.currency,
                     "status": c.status,
                     "is_credit_note": c.invoice_number.startswith("RDHL") if c.invoice_number else False,
+                    "is_refunded": c.is_refunded or False,
+                    "refunded_by_invoice": c.refunded_by_invoice,
                     "pdf_path": c.pdf_path,
                     "fret_invoice_id": db.query(FretInvoice.id).filter(
                         FretInvoice.invoice_number == c.invoice_number

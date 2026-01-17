@@ -333,6 +333,10 @@ class ShipmentCost(Base):
     pdf_path = Column(String(500))
     odoo_id = Column(Integer)
 
+    # Refund tracking (for avoir/credit note logic)
+    is_refunded = Column(Boolean, default=False)  # True if this invoice was refunded by an avoir
+    refunded_by_invoice = Column(String(50))  # Invoice number of the avoir that refunds this
+
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, onupdate=datetime.utcnow)
 
