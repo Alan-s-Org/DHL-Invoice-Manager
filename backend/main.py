@@ -400,23 +400,29 @@ async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get
         elapsed = time.time() - start_time
         logger.info(f"Fast sync completed in {elapsed:.2f}s")
 
+        fret_skipped = fret_stats.get("skipped", 0)
+        fddq_skipped = fddq_stats.get("skipped", 0)
+        total_skipped = fret_skipped + fddq_skipped
+
         return {
             "status": "success",
             "elapsed_seconds": round(elapsed, 2),
             "fret": {
                 "new": fret_stats["new"],
                 "updated": fret_stats["updated"],
+                "skipped": fret_skipped,
                 "pdfs_downloaded": fret_stats["pdfs_downloaded"],
                 "documents_downloaded": fret_stats["documents_downloaded"]
             },
             "fddq": {
                 "new": fddq_stats["new"],
                 "updated": fddq_stats["updated"],
+                "skipped": fddq_skipped,
                 "pdfs_downloaded": fddq_stats["pdfs_downloaded"]
             },
             "matching": match_stats,
             "shipments_created": shipments_created,
-            "message": f"Fast sync completed in {elapsed:.1f}s: {fret_stats['new']} new FRET, {fddq_stats['new']} new FDDQ"
+            "message": f"Sync en {elapsed:.1f}s: {fret_stats['new']} new FRET, {fddq_stats['new']} new FDDQ, {total_skipped} skipped"
         }
 
     except asyncio.CancelledError:

@@ -170,6 +170,7 @@ async def fast_sync_fret(
 ) -> Dict[str, Any]:
     """
     Fast sync for FRET invoices with concurrent downloads and parallel parsing.
+    OPTIMIZED: Skip existing invoices that already have PDFs.
     """
     from .models import FretInvoice, FretDocument
     from .pdf_parser import PdfParser
@@ -179,35 +180,43 @@ async def fast_sync_fret(
     stats = {
         "new": 0,
         "updated": 0,
+        "skipped": 0,
         "pdfs_downloaded": 0,
         "documents_downloaded": 0,
         "errors": [],
         "cancelled": False
     }
 
-    # Phase 1: Create/update invoice records and collect download tasks
+    # Phase 1: Identify new vs existing invoices
     download_tasks = []
-    invoice_map = {}  # odoo_id -> FretInvoice
+    new_invoice_map = {}  # odoo_id -> FretInvoice (only NEW invoices)
+    needs_pdf_map = {}    # odoo_id -> FretInvoice (existing but missing PDF)
 
     for idx, inv_data in enumerate(fret_invoices):
         # Check for cancellation every 10 invoices
         if idx % 10 == 0:
             check_cancel()
+
         existing = db.query(FretInvoice).filter(
             FretInvoice.invoice_number == inv_data["invoice_number"]
         ).first()
 
         if existing:
+            # Update status from Odoo
             existing.odoo_status = inv_data.get("status")
-            if inv_data.get("amount"):
-                existing.amount = inv_data.get("amount")
             if inv_data.get("invoice_date"):
                 existing.invoice_date = inv_data.get("invoice_date")
             if inv_data.get("due_date"):
                 existing.due_date = inv_data.get("due_date")
-            stats["updated"] += 1
-            invoice_map[inv_data.get("odoo_id")] = existing
+
+            # Check if we need to fetch details (missing PDF or amount)
+            if not existing.pdf_path or not existing.amount:
+                needs_pdf_map[inv_data.get("odoo_id")] = existing
+                stats["updated"] += 1
+            else:
+                stats["skipped"] += 1
         else:
+            # New invoice - need full details
             fret = FretInvoice(
                 invoice_number=inv_data["invoice_number"],
                 odoo_id=inv_data.get("odoo_id"),
@@ -219,18 +228,26 @@ async def fast_sync_fret(
             )
             db.add(fret)
             stats["new"] += 1
-            invoice_map[inv_data.get("odoo_id")] = fret
+            new_invoice_map[inv_data.get("odoo_id")] = fret
 
     db.commit()
 
-    # Refresh all new invoices to get IDs
-    for fret in invoice_map.values():
+    # Refresh new invoices to get IDs
+    for fret in new_invoice_map.values():
         db.refresh(fret)
 
-    # Phase 2: Fetch all invoice details concurrently
-    logger.info(f"Fetching details for {len([i for i in fret_invoices if i.get('odoo_id')])} FRET invoices...")
+    # Combine maps for detail fetching (only new + needs PDF)
+    invoices_to_fetch = {**new_invoice_map, **needs_pdf_map}
+
+    if not invoices_to_fetch:
+        logger.info(f"[FRET] Toutes les {stats['skipped']} factures existantes ont deja leurs PDFs - rien a faire")
+        return stats
+
+    # Phase 2: Fetch details ONLY for new invoices and those missing PDFs
+    logger.info(f"[FRET] Fetching details for {len(invoices_to_fetch)} invoices ({stats['new']} new, {len(needs_pdf_map)} need PDF)... Skipping {stats['skipped']} complete invoices.")
 
     async def fetch_details(odoo_id):
+        check_cancel()
         try:
             return odoo_id, await client.get_invoice_details(odoo_id)
         except Exception as e:
@@ -238,19 +255,19 @@ async def fast_sync_fret(
             return odoo_id, None
 
     detail_tasks = [
-        fetch_details(inv_data["odoo_id"])
-        for inv_data in fret_invoices
-        if inv_data.get("odoo_id")
+        fetch_details(odoo_id)
+        for odoo_id in invoices_to_fetch.keys()
+        if odoo_id
     ]
 
     detail_results = await asyncio.gather(*detail_tasks)
 
-    # Phase 3: Collect all PDF download tasks
+    # Phase 3: Collect PDF download tasks (only for invoices that need them)
     for odoo_id, details in detail_results:
         if not details:
             continue
 
-        fret = invoice_map.get(odoo_id)
+        fret = invoices_to_fetch.get(odoo_id)
         if not fret:
             continue
 
@@ -262,30 +279,42 @@ async def fast_sync_fret(
         if details.get("partner_name"):
             fret.partner_name = details["partner_name"]
 
-        # Queue invoice PDF download
-        inv_number = fret.invoice_number
-        download_tasks.append({
-            "key": f"fret:{odoo_id}",
-            "func": client.download_invoice_pdf,
-            "args": [odoo_id, inv_number]
-        })
-
-        # Queue document PDF downloads
-        for doc_data in details.get("documents", []):
-            # Create document record
-            doc = FretDocument(
-                fret_invoice_id=fret.id,
-                document_name=doc_data["name"],
-                document_type=doc_data["type"],
-            )
-            db.add(doc)
-            db.flush()
-
+        # Queue invoice PDF download only if missing
+        if not fret.pdf_path:
+            inv_number = fret.invoice_number
             download_tasks.append({
-                "key": f"doc:{doc.id}",
-                "func": client.download_pdf,
-                "args": [doc_data["url"], doc_data["name"], f"fret/{inv_number}"]
+                "key": f"fret:{odoo_id}",
+                "func": client.download_invoice_pdf,
+                "args": [odoo_id, inv_number]
             })
+
+            # Queue document PDF downloads (only for invoices we're downloading)
+            for doc_data in details.get("documents", []):
+                # Check if document already exists
+                existing_doc = db.query(FretDocument).filter(
+                    FretDocument.fret_invoice_id == fret.id,
+                    FretDocument.document_name == doc_data["name"]
+                ).first()
+
+                if existing_doc and existing_doc.pdf_path:
+                    continue  # Skip existing documents with PDFs
+
+                if not existing_doc:
+                    doc = FretDocument(
+                        fret_invoice_id=fret.id,
+                        document_name=doc_data["name"],
+                        document_type=doc_data["type"],
+                    )
+                    db.add(doc)
+                    db.flush()
+                else:
+                    doc = existing_doc
+
+                download_tasks.append({
+                    "key": f"doc:{doc.id}",
+                    "func": client.download_pdf,
+                    "args": [doc_data["url"], doc_data["name"], f"fret/{fret.invoice_number}"]
+                })
 
     db.commit()
 
@@ -360,6 +389,7 @@ async def fast_sync_fddq(
 ) -> Dict[str, Any]:
     """
     Fast sync for FDDQ invoices with concurrent downloads and parallel parsing.
+    OPTIMIZED: Skip existing invoices that already have PDFs and AWB.
     """
     from .models import FddqInvoice
 
@@ -368,34 +398,42 @@ async def fast_sync_fddq(
     stats = {
         "new": 0,
         "updated": 0,
+        "skipped": 0,
         "pdfs_downloaded": 0,
         "errors": [],
         "cancelled": False
     }
 
-    # Phase 1: Create/update invoice records
+    # Phase 1: Identify new vs existing invoices
     download_tasks = []
-    invoice_map = {}  # odoo_id -> FddqInvoice
+    new_invoice_map = {}  # odoo_id -> FddqInvoice (only NEW invoices)
+    needs_data_map = {}   # odoo_id -> FddqInvoice (existing but missing PDF/AWB)
 
     for idx, inv_data in enumerate(fddq_invoices):
         # Check for cancellation every 10 invoices
         if idx % 10 == 0:
             check_cancel()
+
         existing = db.query(FddqInvoice).filter(
             FddqInvoice.invoice_number == inv_data["invoice_number"]
         ).first()
 
         if existing:
+            # Update status from Odoo
             existing.odoo_status = inv_data.get("status")
-            if inv_data.get("amount"):
-                existing.amount = inv_data.get("amount")
             if inv_data.get("invoice_date"):
                 existing.invoice_date = inv_data.get("invoice_date")
             if inv_data.get("due_date"):
                 existing.due_date = inv_data.get("due_date")
-            stats["updated"] += 1
-            invoice_map[inv_data.get("odoo_id")] = existing
+
+            # Check if we need to fetch details (missing PDF, AWB, or amount)
+            if not existing.pdf_path or not existing.awb_number or not existing.amount:
+                needs_data_map[inv_data.get("odoo_id")] = existing
+                stats["updated"] += 1
+            else:
+                stats["skipped"] += 1
         else:
+            # New invoice - need full details
             fddq = FddqInvoice(
                 invoice_number=inv_data["invoice_number"],
                 odoo_id=inv_data.get("odoo_id"),
@@ -407,16 +445,26 @@ async def fast_sync_fddq(
             )
             db.add(fddq)
             stats["new"] += 1
-            invoice_map[inv_data.get("odoo_id")] = fddq
+            new_invoice_map[inv_data.get("odoo_id")] = fddq
 
     db.commit()
 
-    # Refresh to get IDs
-    for fddq in invoice_map.values():
+    # Refresh new invoices to get IDs
+    for fddq in new_invoice_map.values():
         db.refresh(fddq)
 
-    # Phase 2: Fetch details and queue downloads concurrently
+    # Combine maps for detail fetching (only new + needs data)
+    invoices_to_fetch = {**new_invoice_map, **needs_data_map}
+
+    if not invoices_to_fetch:
+        logger.info(f"[FDDQ] Toutes les {stats['skipped']} factures existantes sont completes - rien a faire")
+        return stats
+
+    # Phase 2: Fetch details ONLY for new invoices and those needing data
+    logger.info(f"[FDDQ] Fetching details for {len(invoices_to_fetch)} invoices ({stats['new']} new, {len(needs_data_map)} need data)... Skipping {stats['skipped']} complete invoices.")
+
     async def fetch_and_queue(odoo_id):
+        check_cancel()
         try:
             details = await client.get_invoice_details(odoo_id)
             return odoo_id, details
@@ -424,19 +472,19 @@ async def fast_sync_fddq(
             return odoo_id, None
 
     detail_tasks = [
-        fetch_and_queue(inv_data["odoo_id"])
-        for inv_data in fddq_invoices
-        if inv_data.get("odoo_id")
+        fetch_and_queue(odoo_id)
+        for odoo_id in invoices_to_fetch.keys()
+        if odoo_id
     ]
 
     detail_results = await asyncio.gather(*detail_tasks)
 
-    # Collect PDF download tasks
+    # Collect PDF download tasks (only for invoices that need them)
     for odoo_id, details in detail_results:
         if not details:
             continue
 
-        fddq = invoice_map.get(odoo_id)
+        fddq = invoices_to_fetch.get(odoo_id)
         if not fddq:
             continue
 
@@ -448,12 +496,13 @@ async def fast_sync_fddq(
         if details.get("payment_link"):
             fddq.payment_link = details["payment_link"]
 
-        # Queue PDF download
-        download_tasks.append({
-            "key": f"fddq:{odoo_id}",
-            "func": client.download_invoice_pdf,
-            "args": [odoo_id, fddq.invoice_number]
-        })
+        # Queue PDF download only if missing
+        if not fddq.pdf_path:
+            download_tasks.append({
+                "key": f"fddq:{odoo_id}",
+                "func": client.download_invoice_pdf,
+                "args": [odoo_id, fddq.invoice_number]
+            })
 
     db.commit()
 
