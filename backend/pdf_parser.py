@@ -709,11 +709,15 @@ class PdfParser:
                     result["total_weight_lb"] = _parse_amount(lb_match.group(1))
 
                 # Exchange rate: Taux EUR/USD de 1,1423
+                # NOTE: PDF shows EUR/USD rate (1 EUR = X USD), but we need USD/EUR (1 USD = X EUR)
+                # So we invert: USD/EUR = 1 / EUR/USD
                 rate_match = RE_ANTELOPE_RATE.search(text)
                 if rate_match:
-                    result["exchange_rate"] = _parse_amount(rate_match.group(1))
-                    if result["exchange_rate"] is not None:
-                        logger.info(f"[ANTELOPE] Exchange rate: {result['exchange_rate']}")
+                    eur_usd_rate = _parse_amount(rate_match.group(1))
+                    if eur_usd_rate is not None and eur_usd_rate > 0:
+                        # Invert to get USD/EUR rate
+                        result["exchange_rate"] = round(1 / eur_usd_rate, 6)
+                        logger.info(f"[ANTELOPE] EUR/USD rate from PDF: {eur_usd_rate}, converted to USD/EUR: {result['exchange_rate']}")
 
                 # Total EUR: Find the invoice total (NOT "Montant dû" which is amount remaining)
                 # The yellow box shows "Total" with the full invoice amount

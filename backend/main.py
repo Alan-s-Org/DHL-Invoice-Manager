@@ -3349,11 +3349,40 @@ def reparse_fret_amounts(db: Session = Depends(get_db)):
             updated_count += 1
             logger.info(f"FRET {fret.invoice_number}: {old_amount} -> {new_amount}")
 
-    # Commit all changes at once
+    # Commit FRET updates
+    db.commit()
+
+    # Also update ShipmentCost records that reference these FRET invoices
+    # This fixes the EUR amounts when exchange_rate was corrected
+    shipment_costs_updated = 0
+    for path, result in parse_results.items():
+        fret = path_to_fret.get(path)
+        if not fret or not result.get("data"):
+            continue
+
+        data = result["data"]
+        new_rate = data.get("exchange_rate")
+        if not new_rate:
+            continue
+
+        # Find ShipmentCosts linked to this FRET invoice
+        costs = db.query(ShipmentCost).filter(
+            ShipmentCost.invoice_type == "fret",
+            ShipmentCost.invoice_id == fret.id
+        ).all()
+
+        for cost in costs:
+            if cost.exchange_rate != new_rate and cost.amount_usd:
+                old_eur = cost.amount_eur
+                cost.exchange_rate = new_rate
+                cost.amount_eur = round(float(cost.amount_usd) * new_rate, 2)
+                shipment_costs_updated += 1
+                logger.info(f"ShipmentCost {cost.id}: rate {cost.exchange_rate}, EUR {old_eur} -> {cost.amount_eur}")
+
     db.commit()
 
     elapsed = time.time() - start_time
-    logger.info(f"FRET re-parse complete: {updated_count} amounts updated in {elapsed:.2f}s")
+    logger.info(f"FRET re-parse complete: {updated_count} amounts updated, {shipment_costs_updated} shipment costs recalculated in {elapsed:.2f}s")
 
     return {
         "total_fret_in_db": total_fret_count,
@@ -3365,12 +3394,13 @@ def reparse_fret_amounts(db: Session = Depends(get_db)):
         "no_amount_found": len(no_amount_found),
         "no_amount_invoices": no_amount_found[:5] if no_amount_found else [],
         "amounts_updated": updated_count,
+        "shipment_costs_updated": shipment_costs_updated,
         "parsed_amounts_sample": parsed_amounts[:5] if parsed_amounts else [],
         "errors": errors[:10],  # Limit errors shown
         "total_errors": len(errors),
         "elapsed_seconds": round(elapsed, 2),
         "workers_used": CPU_COUNT,
-        "message": f"Re-parsed {len(existing_files)} FRET PDFs in {elapsed:.1f}s, updated {updated_count} amounts"
+        "message": f"Re-parsed {len(existing_files)} FRET PDFs in {elapsed:.1f}s, updated {updated_count} amounts, {shipment_costs_updated} shipment costs"
     }
 
 
