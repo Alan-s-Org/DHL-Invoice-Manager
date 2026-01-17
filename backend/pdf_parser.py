@@ -41,7 +41,9 @@ RE_ANTELOPE_SEQUENCE = re.compile(r"[Nn]um[eé]ro\s+de\s+s[eé]quence\s+DHL\s*[:
 RE_ANTELOPE_DATE = re.compile(r"[Dd]ate\s+de\s+la\s+facture\s*[:\s]+(\d{2}/\d{2}/\d{4})")
 RE_ANTELOPE_DUE = re.compile(r"[Dd]ate\s+d['\u2019]?[eé]ch[eé]ance\s*[:\s]+(\d{2}/\d{2}/\d{4})")
 RE_ANTELOPE_RATE = re.compile(r"[Tt]aux\s+EUR/USD\s+(?:de\s+)?([\d,\.]+)")
-RE_ANTELOPE_TOTAL = re.compile(r"[Tt]otal\s+([\d\s,\.]+)\s*€")
+# Strict amount pattern: 1-3 digits, optional thousands groups (space-separated), decimal, 2 cents
+# This avoids capturing "2026 251,05" as a single number
+RE_ANTELOPE_TOTAL = re.compile(r"[Tt]otal\s+(\d{1,3}(?:[\s\xa0]\d{3})*[,\.]\d{2})\s*€")
 
 # General patterns
 RE_10_DIGIT = re.compile(r"\b(\d{10})\b")
@@ -701,11 +703,15 @@ class PdfParser:
                 # Look for standalone "Total" followed by amount (not "Total Excluding Taxes", etc.)
 
                 # First, try to find "Total" at start of line or after whitespace, followed by amount
-                # This excludes "Total Weight Charges", "Total Excluding Taxes", etc.
-                total_match = re.search(r"(?:^|\n)\s*Total\s+([\d\s,\.]+)\s*€", text, re.MULTILINE)
+                # Use strict pattern to avoid capturing year+amount (e.g., "2026 251,05")
+                # Pattern matches: "251,05" or "1 234,56" but NOT "2026 251,05"
+                # Format: 1-3 digits, then optional groups of exactly 3 digits, then decimal
+                amount_pattern = r"(\d{1,3}(?:[\s\xa0]\d{3})*[,\.]\d{2})"
+                total_match = re.search(r"(?:^|\n)\s*Total\s+" + amount_pattern + r"\s*€", text, re.MULTILINE)
                 if total_match:
                     amount = _parse_amount(total_match.group(1))
-                    if amount is not None and amount >= 0:
+                    # Sanity check: FRET invoice totals shouldn't exceed €100,000
+                    if amount is not None and 0 < amount < 100000:
                         result["total_eur"] = amount
                         logger.info(f"[ANTELOPE] Total EUR (standalone Total): {amount}€")
 
@@ -717,7 +723,8 @@ class PdfParser:
                         # Take the LAST total (the invoice total in the yellow box)
                         for amount_str in reversed(total_matches):
                             amount = _parse_amount(amount_str)
-                            if amount is not None and amount >= 0:
+                            # Sanity check: FRET invoice totals shouldn't exceed €100,000
+                            if amount is not None and 0 < amount < 100000:
                                 result["total_eur"] = amount
                                 logger.info(f"[ANTELOPE] Total EUR (last match): {amount}€")
                                 break
