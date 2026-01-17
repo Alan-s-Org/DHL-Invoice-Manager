@@ -137,9 +137,28 @@ class FddqInvoice(Base):
 
     # Relationships
     matches = relationship("InvoiceMatch", back_populates="fddq_invoice", cascade="all, delete-orphan")
+    documents = relationship("FddqDocument", back_populates="fddq_invoice", cascade="all, delete-orphan")
 
     def __repr__(self):
         return f"<FddqInvoice {self.invoice_number}>"
+
+
+class FddqDocument(Base):
+    """Documents attachés aux factures FDDQ (declaration, invoice)."""
+    __tablename__ = "fddq_documents"
+
+    id = Column(Integer, primary_key=True, index=True)
+    fddq_invoice_id = Column(Integer, ForeignKey("fddq_invoices.id"), nullable=False)
+    document_name = Column(String(200))  # declaration_123456.pdf, 123456_invoice.pdf
+    document_type = Column(String(20))  # 'declaration' ou 'invoice'
+    pdf_path = Column(String(500))
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    # Relationships
+    fddq_invoice = relationship("FddqInvoice", back_populates="documents")
+
+    def __repr__(self):
+        return f"<FddqDocument {self.document_name}>"
 
 
 class InvoiceMatch(Base):

@@ -102,6 +102,21 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
         setSyncId(task.id)
         subscribeToProgress(task.id)
       }
+    } else if (currentSync?.status === 'error' && currentSync?.task) {
+      // Show error from persisted task
+      const task = currentSync.task
+      setError(task.error_message || 'Sync failed')
+      setProgress({
+        sync_id: task.id,
+        phase: 'error',
+        message: task.message,
+        error: task.error_message,
+      })
+      // Clear after 10 seconds
+      setTimeout(() => {
+        setError(null)
+        setProgress(null)
+      }, 10000)
     } else if (currentSync?.status === 'idle' && syncId && !progress?.phase?.includes('completed')) {
       // Sync finished while we were away - clear state
       setSyncId(null)
@@ -446,12 +461,26 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
       {/* Error message */}
       {error && (
         <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">
-          <div className="flex items-center gap-2">
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            <span>{error}</span>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <svg className="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <span className="font-medium">Erreur de synchronisation</span>
+            </div>
+            <button
+              onClick={() => setError(null)}
+              className="text-red-500 hover:text-red-700"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
           </div>
+          <p className="mt-2 text-xs text-red-600 break-words">{error}</p>
+          <p className="mt-1 text-xs text-red-500">
+            Les donnees deja synchronisees ont ete conservees. Reessayez la synchronisation.
+          </p>
         </div>
       )}
 

@@ -22,7 +22,7 @@ import shutil
 from .database import get_db, init_db, engine, SessionLocal
 from .models import (
     FretInvoice, FretDocument, AwbEntry,
-    FddqInvoice, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base,
+    FddqInvoice, FddqDocument, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base,
     Shipment, ShipmentCost, ShipmentNote, SyncTask, AppSetting, ParsingError
 )
 from .matcher import InvoiceMatcher
@@ -490,18 +490,26 @@ async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get
         }
 
     except Exception as e:
-        logger.error(f"Fast sync error: {e}")
         import traceback
-        traceback.print_exc()
+        error_trace = traceback.format_exc()
+        error_msg = str(e)
+        logger.error(f"Fast sync error: {error_msg}\n{error_trace}")
 
         sync_log.status = "error"
-        sync_log.error_message = str(e)
+        sync_log.error_message = f"{error_msg}\n{error_trace}"
         sync_log.completed_at = datetime.utcnow()
         db.commit()
+
+        # Update progress with error for UI
+        if sync_manager._current_sync:
+            sync_manager._current_sync.phase = SyncPhase.ERROR
+            sync_manager._current_sync.error = error_msg
+            sync_manager._current_sync.completed_at = datetime.utcnow().isoformat()
+
         sync_manager._current_sync = None
         sync_manager.clear_cancel()
 
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=error_msg)
 
 
 def compute_invoice_status(db: Session, invoice_type: str, invoice_id: int, odoo_status: str) -> str:
@@ -1771,6 +1779,17 @@ def list_fddq_invoices(
             "uploaded_at": p.uploaded_at.isoformat() if p.uploaded_at else None
         } for p in proofs]
 
+        # Get attached documents (declaration, invoice PDFs)
+        docs = db.query(FddqDocument).filter(
+            FddqDocument.fddq_invoice_id == inv.id
+        ).all()
+        documents = [{
+            "id": d.id,
+            "document_name": d.document_name,
+            "document_type": d.document_type,
+            "has_pdf": d.pdf_path is not None
+        } for d in docs]
+
         result.append({
             "id": inv.id,
             "invoice_number": inv.invoice_number,
@@ -1786,7 +1805,8 @@ def list_fddq_invoices(
             "payment_link": inv.payment_link,
             "is_matched": is_matched,
             "matched_fret": matched_fret,
-            "payment_proofs": payment_proofs
+            "payment_proofs": payment_proofs,
+            "documents": documents
         })
 
     return {
@@ -1891,6 +1911,25 @@ def download_fddq_pdf(invoice_id: int, db: Session = Depends(get_db)):
 def download_document_pdf(document_id: int, db: Session = Depends(get_db)):
     """Download OB/IB document PDF."""
     doc = db.query(FretDocument).filter(FretDocument.id == document_id).first()
+
+    if not doc or not doc.pdf_path:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    path = Path(doc.pdf_path)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Document file not found")
+
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"inline; filename=\"{doc.document_name}\""}
+    )
+
+
+@app.get("/api/pdf/fddq-document/{document_id}")
+def download_fddq_document_pdf(document_id: int, db: Session = Depends(get_db)):
+    """Download FDDQ attached document (declaration or invoice PDF)."""
+    doc = db.query(FddqDocument).filter(FddqDocument.id == document_id).first()
 
     if not doc or not doc.pdf_path:
         raise HTTPException(status_code=404, detail="Document not found")

@@ -434,10 +434,23 @@ class OdooClient:
             doc_name = await link.inner_text()
             doc_href = await link.get_attribute("href")
             if doc_name and doc_href:
-                doc_type = "OB" if "OB_" in doc_name or "OB " in doc_name else \
-                           "IB" if "IB_" in doc_name or "IB " in doc_name else "OTHER"
+                doc_name_clean = doc_name.strip()
+                doc_name_lower = doc_name_clean.lower()
+
+                # Determine document type
+                if "OB_" in doc_name_clean or "OB " in doc_name_clean:
+                    doc_type = "OB"
+                elif "IB_" in doc_name_clean or "IB " in doc_name_clean:
+                    doc_type = "IB"
+                elif "declaration" in doc_name_lower:
+                    doc_type = "declaration"  # FDDQ customs declaration
+                elif "_invoice" in doc_name_lower or doc_name_lower.endswith("_invoice.pdf"):
+                    doc_type = "fddq_invoice"  # FDDQ invoice document
+                else:
+                    doc_type = "OTHER"
+
                 details["documents"].append({
-                    "name": doc_name.strip(),
+                    "name": doc_name_clean,
                     "url": doc_href,
                     "type": doc_type
                 })

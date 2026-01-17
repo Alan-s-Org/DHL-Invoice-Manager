@@ -5,6 +5,7 @@ Uses concurrent downloads, parallel PDF parsing, and batch DB operations.
 import asyncio
 import logging
 import time
+import traceback
 from concurrent.futures import ProcessPoolExecutor
 from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime
@@ -17,10 +18,15 @@ logger = logging.getLogger("fast-sync")
 MAX_CONCURRENT_DOWNLOADS = 10  # Limit concurrent PDF downloads to avoid overwhelming server
 MAX_PARSE_WORKERS = None  # None = use all CPUs - 1
 
+# Timeouts
+DOWNLOAD_TIMEOUT = 120  # 2 minutes per download
+DETAIL_FETCH_TIMEOUT = 60  # 1 minute per detail fetch
+
 
 def check_cancel():
     """Check if cancellation was requested and raise if so."""
     if sync_manager.is_cancel_requested():
+        logger.info("[CANCEL] Sync cancellation requested")
         raise asyncio.CancelledError("Sync cancelled by user")
 
 
@@ -31,15 +37,23 @@ async def download_pdf_with_semaphore(
     *args,
     **kwargs
 ) -> Optional[str]:
-    """Download a PDF with semaphore to limit concurrency."""
+    """Download a PDF with semaphore to limit concurrency and timeout."""
     check_cancel()  # Check before starting download
     async with semaphore:
         try:
-            return await download_func(*args, **kwargs)
+            # Add timeout to prevent hanging downloads
+            return await asyncio.wait_for(
+                download_func(*args, **kwargs),
+                timeout=DOWNLOAD_TIMEOUT
+            )
+        except asyncio.TimeoutError:
+            logger.error(f"[TIMEOUT] PDF download timed out after {DOWNLOAD_TIMEOUT}s: {args}")
+            return None
         except asyncio.CancelledError:
+            logger.info("[CANCEL] PDF download cancelled")
             raise  # Re-raise cancellation
         except Exception as e:
-            logger.error(f"PDF download error: {e}")
+            logger.error(f"[ERROR] PDF download failed: {e}\n{traceback.format_exc()}")
             return None
 
 
@@ -249,18 +263,42 @@ async def fast_sync_fret(
     async def fetch_details(odoo_id):
         check_cancel()
         try:
-            return odoo_id, await client.get_invoice_details(odoo_id)
+            result = await asyncio.wait_for(
+                client.get_invoice_details(odoo_id),
+                timeout=DETAIL_FETCH_TIMEOUT
+            )
+            return odoo_id, result
+        except asyncio.TimeoutError:
+            logger.error(f"[TIMEOUT] Fetch details for FRET {odoo_id} timed out after {DETAIL_FETCH_TIMEOUT}s")
+            stats["errors"].append(f"Timeout fetching details for {odoo_id}")
+            return odoo_id, None
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
-            logger.error(f"Error fetching details for {odoo_id}: {e}")
+            logger.error(f"[ERROR] Error fetching details for {odoo_id}: {e}\n{traceback.format_exc()}")
+            stats["errors"].append(f"Error fetching details for {odoo_id}: {str(e)}")
             return odoo_id, None
 
+    logger.info(f"[FRET] Fetching details for {len(invoices_to_fetch)} invoices...")
     detail_tasks = [
         fetch_details(odoo_id)
         for odoo_id in invoices_to_fetch.keys()
         if odoo_id
     ]
 
-    detail_results = await asyncio.gather(*detail_tasks)
+    detail_results = await asyncio.gather(*detail_tasks, return_exceptions=True)
+
+    # Filter out exceptions
+    valid_results = []
+    for result in detail_results:
+        if isinstance(result, Exception):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            logger.error(f"[ERROR] Detail fetch exception: {result}")
+            stats["errors"].append(str(result))
+        else:
+            valid_results.append(result)
+    detail_results = valid_results
 
     # Phase 3: Collect PDF download tasks (only for invoices that need them)
     for odoo_id, details in detail_results:
@@ -390,8 +428,9 @@ async def fast_sync_fddq(
     """
     Fast sync for FDDQ invoices with concurrent downloads and parallel parsing.
     OPTIMIZED: Skip existing invoices that already have PDFs and AWB.
+    Downloads attached documents (declaration, invoice PDFs).
     """
-    from .models import FddqInvoice
+    from .models import FddqInvoice, FddqDocument
 
     check_cancel()  # Check at start
 
@@ -400,6 +439,7 @@ async def fast_sync_fddq(
         "updated": 0,
         "skipped": 0,
         "pdfs_downloaded": 0,
+        "documents_downloaded": 0,
         "errors": [],
         "cancelled": False
     }
@@ -466,9 +506,20 @@ async def fast_sync_fddq(
     async def fetch_and_queue(odoo_id):
         check_cancel()
         try:
-            details = await client.get_invoice_details(odoo_id)
+            details = await asyncio.wait_for(
+                client.get_invoice_details(odoo_id),
+                timeout=DETAIL_FETCH_TIMEOUT
+            )
             return odoo_id, details
+        except asyncio.TimeoutError:
+            logger.error(f"[TIMEOUT] Fetch details for FDDQ {odoo_id} timed out after {DETAIL_FETCH_TIMEOUT}s")
+            stats["errors"].append(f"Timeout fetching FDDQ details for {odoo_id}")
+            return odoo_id, None
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
+            logger.error(f"[ERROR] Error fetching FDDQ details for {odoo_id}: {e}")
+            stats["errors"].append(f"Error fetching FDDQ details for {odoo_id}: {str(e)}")
             return odoo_id, None
 
     detail_tasks = [
@@ -477,7 +528,19 @@ async def fast_sync_fddq(
         if odoo_id
     ]
 
-    detail_results = await asyncio.gather(*detail_tasks)
+    detail_results = await asyncio.gather(*detail_tasks, return_exceptions=True)
+
+    # Filter out exceptions
+    valid_results = []
+    for result in detail_results:
+        if isinstance(result, Exception):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            logger.error(f"[ERROR] FDDQ detail fetch exception: {result}")
+            stats["errors"].append(str(result))
+        else:
+            valid_results.append(result)
+    detail_results = valid_results
 
     # Collect PDF download tasks (only for invoices that need them)
     for odoo_id, details in detail_results:
@@ -496,7 +559,7 @@ async def fast_sync_fddq(
         if details.get("payment_link"):
             fddq.payment_link = details["payment_link"]
 
-        # Queue PDF download only if missing
+        # Queue main invoice PDF download only if missing
         if not fddq.pdf_path:
             download_tasks.append({
                 "key": f"fddq:{odoo_id}",
@@ -504,22 +567,65 @@ async def fast_sync_fddq(
                 "args": [odoo_id, fddq.invoice_number]
             })
 
+        # Queue attached documents (declaration, invoice PDFs)
+        for doc_data in details.get("documents", []):
+            doc_type = doc_data.get("type", "OTHER")
+            # Only process FDDQ-relevant document types
+            if doc_type not in ("declaration", "fddq_invoice"):
+                continue
+
+            # Check if document already exists
+            existing_doc = db.query(FddqDocument).filter(
+                FddqDocument.fddq_invoice_id == fddq.id,
+                FddqDocument.document_name == doc_data["name"]
+            ).first()
+
+            if existing_doc and existing_doc.pdf_path:
+                continue  # Skip existing documents with PDFs
+
+            if not existing_doc:
+                doc = FddqDocument(
+                    fddq_invoice_id=fddq.id,
+                    document_name=doc_data["name"],
+                    document_type=doc_type,
+                )
+                db.add(doc)
+                db.flush()
+            else:
+                doc = existing_doc
+
+            download_tasks.append({
+                "key": f"fddq_doc:{doc.id}",
+                "func": client.download_pdf,
+                "args": [doc_data["url"], doc_data["name"], f"fddq/{fddq.invoice_number}"]
+            })
+
     db.commit()
 
     # Phase 3: Download all PDFs concurrently
     if download_tasks:
-        logger.info(f"Downloading {len(download_tasks)} FDDQ PDFs concurrently...")
+        logger.info(f"Downloading {len(download_tasks)} FDDQ PDFs and documents concurrently...")
         pdf_results = await download_pdfs_concurrent(client, download_tasks, progress_callback)
 
         # Update records with paths
         for key, path in pdf_results.items():
             if not path:
                 continue
-            odoo_id = int(key.split(":")[1])
-            fddq = invoices_to_fetch.get(odoo_id)
-            if fddq:
-                fddq.pdf_path = path
-                stats["pdfs_downloaded"] += 1
+
+            if key.startswith("fddq:"):
+                # Main invoice PDF
+                odoo_id = int(key.split(":")[1])
+                fddq = invoices_to_fetch.get(odoo_id)
+                if fddq:
+                    fddq.pdf_path = path
+                    stats["pdfs_downloaded"] += 1
+            elif key.startswith("fddq_doc:"):
+                # Attached document (declaration or invoice)
+                doc_id = int(key.split(":")[1])
+                doc = db.query(FddqDocument).filter(FddqDocument.id == doc_id).first()
+                if doc:
+                    doc.pdf_path = path
+                    stats["documents_downloaded"] += 1
 
         db.commit()
 

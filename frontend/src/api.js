@@ -122,6 +122,7 @@ export const searchAwb = (awbNumber) => fetchApi(`/awb/${awbNumber}`)
 export const getFretPdfUrl = (id) => `${API_BASE}/pdf/fret/${id}`
 export const getFddqPdfUrl = (id) => `${API_BASE}/pdf/fddq/${id}`
 export const getDocumentPdfUrl = (id) => `${API_BASE}/pdf/document/${id}`
+export const getFddqDocumentUrl = (id) => `${API_BASE}/pdf/fddq-document/${id}`
 
 // Payment Proofs
 export const getPaymentProofUrl = (id) => `${API_BASE}/payment-proof/${id}`

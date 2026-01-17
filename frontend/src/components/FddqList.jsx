@@ -1,7 +1,7 @@
 import { useState, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { fetchFddqInvoices, getFddqPdfUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof } from '../api'
+import { fetchFddqInvoices, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 
 function FddqList() {
@@ -283,8 +283,23 @@ function FddqList() {
                     <span className="ml-2 text-orange-500">Orpheline</span>
                   )}
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2">
                   <span className="font-bold">{formatCurrency(invoice.amount)}</span>
+                  {/* Documents buttons */}
+                  {invoice.documents?.map((doc) => (
+                    <button
+                      key={doc.id}
+                      onClick={() => openPdf(getFddqDocumentUrl(doc.id), doc.document_name)}
+                      className={`text-xs px-1.5 py-0.5 rounded ${
+                        doc.document_type === 'declaration'
+                          ? 'bg-blue-100 text-blue-700'
+                          : 'bg-green-100 text-green-700'
+                      }`}
+                      disabled={!doc.has_pdf}
+                    >
+                      {doc.document_type === 'declaration' ? 'D' : 'F'}
+                    </button>
+                  ))}
                   {invoice.payment_link && invoice.status !== 'paid' && (
                     <a
                       href={invoice.payment_link}
@@ -323,13 +338,14 @@ function FddqList() {
                   <th>Valeur douane</th>
                   <th>Statut</th>
                   <th>Facture FRET</th>
+                  <th>Documents</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-200">
                 {data?.invoices?.length === 0 && (
                   <tr>
-                    <td colSpan="9" className="text-center text-gray-500 py-8">
+                    <td colSpan="10" className="text-center text-gray-500 py-8">
                       Aucune facture trouvee
                     </td>
                   </tr>
@@ -377,6 +393,30 @@ function FddqList() {
                         </div>
                       ) : (
                         <span className="text-orange-500 text-sm">Orpheline</span>
+                      )}
+                    </td>
+                    <td>
+                      {/* FDDQ Documents (declaration, invoice) */}
+                      {invoice.documents?.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {invoice.documents.map((doc) => (
+                            <button
+                              key={doc.id}
+                              onClick={() => openPdf(getFddqDocumentUrl(doc.id), doc.document_name)}
+                              className={`text-xs px-2 py-0.5 rounded ${
+                                doc.document_type === 'declaration'
+                                  ? 'bg-blue-100 text-blue-700 hover:bg-blue-200'
+                                  : 'bg-green-100 text-green-700 hover:bg-green-200'
+                              }`}
+                              title={doc.document_name}
+                              disabled={!doc.has_pdf}
+                            >
+                              {doc.document_type === 'declaration' ? 'Decl' : 'Fact'}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-gray-400 text-xs">-</span>
                       )}
                     </td>
                     <td>
