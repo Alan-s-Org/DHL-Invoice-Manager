@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { fetchStats } from '../api'
 import SyncButton from './SyncButton'
+import InvoiceLink from './InvoiceLink'
 
 const API_BASE = '/api'
 
@@ -183,12 +184,11 @@ function Dashboard() {
                       </span>
                     </td>
                     <td>
-                      <Link
-                        to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq?search=${invoice.invoice_number}`}
-                        className="text-dhl-red hover:underline font-medium"
-                      >
-                        {invoice.invoice_number}
-                      </Link>
+                      <InvoiceLink
+                        invoiceNumber={invoice.invoice_number}
+                        invoiceId={invoice.id}
+                        type={invoice.type}
+                      />
                     </td>
                     <td className="text-gray-600">{formatDate(invoice.invoice_date)}</td>
                     <td>{formatCurrency(invoice.amount_eur || invoice.amount)}</td>

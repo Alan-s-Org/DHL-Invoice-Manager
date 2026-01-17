@@ -4,6 +4,7 @@ import { useParams, Link } from 'react-router-dom'
 import { fetchFretInvoice, fetchFretShipments, getFretPdfUrl, getDocumentPdfUrl, getFddqPdfUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
+import InvoiceLink from './InvoiceLink'
 
 function InvoiceDetail() {
   const { id } = useParams()
@@ -347,12 +348,12 @@ function InvoiceDetail() {
                     {shipment.fddq_invoices.map((fddq, fddqIdx) => (
                       <span key={fddq.id} className="inline-flex items-center gap-1">
                         {fddqIdx > 0 && <span className="text-gray-400">+</span>}
-                        <button
-                          onClick={() => openPdf(getFddqPdfUrl(fddq.id), fddq.invoice_number + '.pdf')}
-                          className="text-yellow-700 hover:underline font-medium"
-                        >
-                          {fddq.invoice_number}
-                        </button>
+                        <InvoiceLink
+                          invoiceNumber={fddq.invoice_number}
+                          invoiceId={fddq.id}
+                          type="fddq"
+                          className="text-yellow-700"
+                        />
                         <span className="font-bold">{formatCurrency(fddq.amount_eur)}</span>
                         <span className={`w-2 h-2 rounded-full ${fddq.status === 'paid' ? 'bg-green-500' : 'bg-red-500'}`}></span>
                       </span>
@@ -412,7 +413,9 @@ function InvoiceDetail() {
               <tbody className="divide-y divide-gray-200">
                 {matched_fddq.map((fddq) => (
                   <tr key={fddq.id}>
-                    <td className="font-medium">{fddq.invoice_number}</td>
+                    <td>
+                      <InvoiceLink invoiceNumber={fddq.invoice_number} invoiceId={fddq.id} type="fddq" />
+                    </td>
                     <td>
                       <span className="font-mono text-sm">{fddq.awb_number}</span>
                     </td>

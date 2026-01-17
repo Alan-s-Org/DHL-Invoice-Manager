@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { fetchShipmentsV2, fetchShipmentDetail, updateShipment, addShipmentNote, deleteShipmentNote, getFretPdfUrl, getFddqPdfUrl, getDocumentPdfUrl } from '../api'
 import PdfViewerModal from './PdfViewerModal'
+import InvoiceLink from './InvoiceLink'
 
 function ShipmentList() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -603,9 +604,12 @@ function ShipmentList() {
                             }`}
                           >
                             <div className="flex items-center gap-3">
-                              <span className={`font-mono text-sm ${cost.is_refunded ? 'line-through text-gray-500' : ''}`}>
-                                {cost.invoice_number}
-                              </span>
+                              <InvoiceLink
+                                invoiceNumber={cost.invoice_number}
+                                invoiceId={cost.fret_invoice_id}
+                                type="fret"
+                                className={`font-mono text-sm ${cost.is_refunded ? 'line-through text-gray-500' : ''}`}
+                              />
                               {cost.is_credit_note && (
                                 <span className="badge badge-sm bg-green-100 text-green-700 border-green-300">
                                   AVOIR
@@ -688,7 +692,12 @@ function ShipmentList() {
                             className="flex items-center justify-between bg-white p-3 rounded border"
                           >
                             <div className="flex items-center gap-3">
-                              <span className="font-mono text-sm">{cost.invoice_number}</span>
+                              <InvoiceLink
+                                invoiceNumber={cost.invoice_number}
+                                invoiceId={cost.fddq_invoice_id}
+                                type="fddq"
+                                className="font-mono text-sm"
+                              />
                               <span className={`badge badge-sm ${cost.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
                                 {cost.status === 'paid' ? 'Paye' : 'Non paye'}
                               </span>

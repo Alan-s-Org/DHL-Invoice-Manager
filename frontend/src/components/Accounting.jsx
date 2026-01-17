@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { fetchAccountingSummary, fetchMonthlyBreakdown, fetchOverdueInvoices, getExportUrl, getFretPdfUrl, getFddqPdfUrl } from '../api'
 import PdfViewerModal from './PdfViewerModal'
+import InvoiceLink from './InvoiceLink'
 
 const MONTHS = [
   'Janvier', 'Fevrier', 'Mars', 'Avril', 'Mai', 'Juin',
@@ -661,7 +662,11 @@ function Accounting() {
                             }`}>
                               {isFddq ? 'FDDQ' : 'FRET'}
                             </span>
-                            <span className="font-medium">{inv.invoice_number}</span>
+                            <InvoiceLink
+                              invoiceNumber={inv.invoice_number}
+                              invoiceId={inv.id}
+                              type={isFddq ? 'fddq' : 'fret'}
+                            />
                           </div>
                           <span className={`text-xs px-2 py-1 rounded ${
                             urgency.color === 'red' ? 'bg-red-100 text-red-700' :
@@ -734,13 +739,12 @@ function Accounting() {
                                 {isFddq ? 'FDDQ' : 'FRET'}
                               </span>
                             </td>
-                            <td className="font-medium">
-                              <Link
-                                to={isFddq ? `/fddq?search=${inv.invoice_number}` : `/fret/${inv.id}`}
-                                className="text-dhl-red hover:underline"
-                              >
-                                {inv.invoice_number}
-                              </Link>
+                            <td>
+                              <InvoiceLink
+                                invoiceNumber={inv.invoice_number}
+                                invoiceId={inv.id}
+                                type={isFddq ? 'fddq' : 'fret'}
+                              />
                             </td>
                             <td>
                               {inv.awb_number ? (

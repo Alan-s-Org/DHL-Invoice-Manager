@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { fetchShipmentsV2, updateShipment, addShipmentNote, deleteShipmentNote, fetchShipmentDetail, getFretPdfUrl, getDocumentPdfUrl } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import SyncButton from './SyncButton'
+import InvoiceLink from './InvoiceLink'
 
 function OutgoingShipments() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -472,7 +473,12 @@ function OutgoingShipments() {
                                   }`}
                                 >
                                   <div className="flex items-center gap-3">
-                                    <span className="font-mono text-sm">{cost.invoice_number}</span>
+                                    <InvoiceLink
+                                      invoiceNumber={cost.invoice_number}
+                                      invoiceId={cost.fret_invoice_id}
+                                      type="fret"
+                                      className="font-mono text-sm"
+                                    />
                                     {cost.is_credit_note && (
                                       <span className="badge badge-sm bg-green-100 text-green-700 border-green-300">
                                         AVOIR

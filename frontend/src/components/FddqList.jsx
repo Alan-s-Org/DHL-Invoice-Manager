@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { fetchFddqInvoices, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone } from '../api'
 import PdfViewerModal from './PdfViewerModal'
+import InvoiceLink from './InvoiceLink'
 
 function FddqList() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -274,7 +275,7 @@ function FddqList() {
             >
               <div className="flex justify-between items-start mb-2">
                 <div>
-                  <span className="font-medium text-dhl-red">{invoice.invoice_number}</span>
+                  <InvoiceLink invoiceNumber={invoice.invoice_number} invoiceId={invoice.id} type="fddq" />
                   {invoice.awb_number && (
                     <Link
                       to={`/search?awb=${invoice.awb_number}`}
@@ -380,7 +381,9 @@ function FddqList() {
                 )}
                 {data?.invoices?.map((invoice) => (
                   <tr key={invoice.id}>
-                    <td className="font-medium">{invoice.invoice_number}</td>
+                    <td>
+                      <InvoiceLink invoiceNumber={invoice.invoice_number} invoiceId={invoice.id} type="fddq" />
+                    </td>
                     <td>
                       {invoice.awb_number ? (
                         <Link
@@ -410,13 +413,13 @@ function FddqList() {
                       {invoice.is_matched ? (
                         <div className="flex flex-col gap-1">
                           {invoice.matched_fret.map((fret) => (
-                            <Link
+                            <InvoiceLink
                               key={fret}
-                              to={`/fret?search=${fret}`}
-                              className="text-dhl-red hover:underline text-sm"
-                            >
-                              {fret}
-                            </Link>
+                              invoiceNumber={fret}
+                              type="fret"
+                              useSearch
+                              className="text-sm"
+                            />
                           ))}
                         </div>
                       ) : invoice.standalone ? (
