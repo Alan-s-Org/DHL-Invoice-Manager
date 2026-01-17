@@ -2449,6 +2449,150 @@ async def resync_fddq_documents(invoice_id: int, db: Session = Depends(get_db)):
             pass
 
 
+@app.post("/api/invoices/fddq/resync-all-documents")
+async def resync_all_fddq_documents(db: Session = Depends(get_db)):
+    """
+    Resync documents for ALL FDDQ invoices that have missing documents.
+
+    This finds all FDDQ invoices where documents have no pdf_path or the file doesn't exist,
+    and downloads them from Odoo.
+    """
+    from .odoo_client import OdooClient
+
+    # Find all FDDQ invoices with odoo_id
+    fddq_invoices = db.query(FddqInvoice).filter(FddqInvoice.odoo_id.isnot(None)).all()
+
+    result = {
+        "total_invoices": len(fddq_invoices),
+        "invoices_processed": 0,
+        "invoices_with_missing_docs": 0,
+        "total_documents_downloaded": 0,
+        "total_documents_failed": 0,
+        "invoice_results": []
+    }
+
+    client = OdooClient()
+    try:
+        await client.ensure_connected()
+
+        for fddq in fddq_invoices:
+            # Check if this invoice has any documents with missing pdf_path or missing files
+            missing_docs = db.query(FddqDocument).filter(
+                FddqDocument.fddq_invoice_id == fddq.id,
+                or_(
+                    FddqDocument.pdf_path.is_(None),
+                    FddqDocument.pdf_path == ""
+                )
+            ).all()
+
+            # Also check for documents where file doesn't exist
+            existing_docs = db.query(FddqDocument).filter(
+                FddqDocument.fddq_invoice_id == fddq.id,
+                FddqDocument.pdf_path.isnot(None),
+                FddqDocument.pdf_path != ""
+            ).all()
+
+            for doc in existing_docs:
+                if not Path(doc.pdf_path).exists():
+                    missing_docs.append(doc)
+
+            if not missing_docs:
+                continue
+
+            result["invoices_with_missing_docs"] += 1
+            invoice_result = {
+                "invoice_id": fddq.id,
+                "invoice_number": fddq.invoice_number,
+                "documents_downloaded": 0,
+                "documents_failed": 0,
+                "details": []
+            }
+
+            try:
+                # Get invoice details from Odoo
+                details = await client.get_invoice_details(fddq.odoo_id)
+                if not details:
+                    invoice_result["error"] = "Failed to fetch from Odoo"
+                    result["invoice_results"].append(invoice_result)
+                    continue
+
+                documents = details.get("documents", [])
+
+                for doc_data in documents:
+                    doc_name = doc_data.get("name", "")
+                    doc_url = doc_data.get("url", "")
+                    doc_type = doc_data.get("type", "OTHER")
+
+                    # Skip OB/IB documents
+                    if doc_type in ("OB", "IB"):
+                        continue
+
+                    # Check if this is one of the missing docs
+                    existing_doc = db.query(FddqDocument).filter(
+                        FddqDocument.fddq_invoice_id == fddq.id,
+                        FddqDocument.document_name == doc_name
+                    ).first()
+
+                    if existing_doc and existing_doc.pdf_path and Path(existing_doc.pdf_path).exists():
+                        continue
+
+                    # Create or get document record
+                    if not existing_doc:
+                        doc = FddqDocument(
+                            fddq_invoice_id=fddq.id,
+                            document_name=doc_name,
+                            document_type=doc_type,
+                        )
+                        db.add(doc)
+                        db.flush()
+                    else:
+                        doc = existing_doc
+
+                    # Download the document
+                    try:
+                        pdf_path = await client.download_pdf(
+                            doc_url,
+                            doc_name,
+                            f"fddq/{fddq.invoice_number}"
+                        )
+                        doc.pdf_path = pdf_path
+                        db.commit()
+                        invoice_result["documents_downloaded"] += 1
+                        result["total_documents_downloaded"] += 1
+                        invoice_result["details"].append({
+                            "name": doc_name,
+                            "status": "downloaded"
+                        })
+                    except Exception as e:
+                        invoice_result["documents_failed"] += 1
+                        result["total_documents_failed"] += 1
+                        invoice_result["details"].append({
+                            "name": doc_name,
+                            "status": "failed",
+                            "error": str(e)
+                        })
+
+                result["invoices_processed"] += 1
+                result["invoice_results"].append(invoice_result)
+
+            except Exception as e:
+                logger.error(f"Error processing FDDQ {fddq.invoice_number}: {e}")
+                invoice_result["error"] = str(e)
+                result["invoice_results"].append(invoice_result)
+
+        db.commit()
+        return result
+
+    except Exception as e:
+        logger.error(f"Error in resync_all_fddq_documents: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        try:
+            await client.close()
+        except Exception:
+            pass
+
+
 # ============== PDF Download Endpoints ==============
 
 @app.get("/api/pdf/fret/{invoice_id}")
