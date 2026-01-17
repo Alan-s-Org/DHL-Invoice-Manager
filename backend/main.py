@@ -3678,13 +3678,13 @@ async def debug_fddq_documents(invoice_id: int, db: Session = Depends(get_db)):
         } for d in existing_docs]
 
         # Connect to Odoo and inspect the page
-        from .odoo_client import OdooClient
+        from .odoo_client import OdooClient, ODOO_URL
         client = OdooClient()
         odoo_result = {"documents_found": [], "all_links": [], "page_url": None, "error": None}
 
         try:
             await client.ensure_connected()
-            url = f"{client.odoo_url}/my/invoices/{fddq.odoo_id}"
+            url = f"{ODOO_URL}/my/invoices/{fddq.odoo_id}"
             odoo_result["page_url"] = url
 
             if not await client._safe_goto(url):
