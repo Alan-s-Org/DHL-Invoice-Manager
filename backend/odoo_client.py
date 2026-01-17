@@ -446,6 +446,8 @@ class OdooClient:
                     doc_type = "declaration"  # FDDQ customs declaration
                 elif "_invoice" in doc_name_lower or doc_name_lower.endswith("_invoice.pdf"):
                     doc_type = "fddq_invoice"  # FDDQ invoice document
+                elif "awb" in doc_name_lower:
+                    doc_type = "awb"  # AWB label document
                 else:
                     doc_type = "OTHER"
 

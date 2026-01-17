@@ -493,8 +493,13 @@ async def fast_sync_fddq(
             if inv_data.get("due_date"):
                 existing.due_date = inv_data.get("due_date")
 
-            # Check if we need to fetch details (missing PDF, AWB, or amount)
-            if not existing.pdf_path or not existing.awb_number or not existing.amount:
+            # Check if we need to fetch details (missing PDF, AWB, amount, or documents)
+            # Also check if there are no attached documents yet (first sync may have missed them)
+            has_documents = db.query(FddqDocument).filter(
+                FddqDocument.fddq_invoice_id == existing.id
+            ).count() > 0
+
+            if not existing.pdf_path or not existing.awb_number or not existing.amount or not has_documents:
                 needs_data_map[inv_data.get("odoo_id")] = existing
                 stats["updated"] += 1
             else:
