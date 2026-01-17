@@ -495,87 +495,135 @@ class PdfParser:
                         logger.debug(f"[OB] AWB {awb} from data line (no Sub Total found)")
 
                 # Step 3: Extract SHPR: and CNEE: blocks for each AWB
-                # The document structure has SHPR: and CNEE: that can be on same line or different lines
-                # Pattern: SHPR: [name] CNEE: [name] or just SHPR: [name]
-                lines = merged_lines
+                # Structure: SHPR: and CNEE: are in parallel columns
+                # SHPR:     NAME1                    CNEE:     NAME2
+                #           ADDRESS1                           ADDRESS2
+                #           CITY1                              CITY2
+                # Sub Total ...
+
+                lines = full_text.split('\n')
                 current_awb = None
-                current_section = None  # 'shpr' or 'cnee'
+                collecting_addresses = False
+                cnee_column_pos = None  # Position where CNEE column starts
                 shipper_lines = []
                 consignee_lines = []
 
-                for line in lines:
-                    line_stripped = line.strip()
+                def save_awb_addresses(awb, shpr_lines, cnee_lines):
+                    """Save collected address lines to the AWB entry."""
+                    if awb and awb in awb_data_map:
+                        # Filter out empty lines
+                        shpr_lines = [l for l in shpr_lines if l.strip()]
+                        cnee_lines = [l for l in cnee_lines if l.strip()]
 
+                        if shpr_lines:
+                            awb_data_map[awb]["shipper_name"] = shpr_lines[0]
+                            awb_data_map[awb]["shipper_address"] = " | ".join(shpr_lines[1:]) if len(shpr_lines) > 1 else None
+                        if cnee_lines:
+                            awb_data_map[awb]["consignee_name"] = cnee_lines[0]
+                            awb_data_map[awb]["consignee_address"] = " | ".join(cnee_lines[1:]) if len(cnee_lines) > 1 else None
+
+                        logger.debug(f"[OB] AWB {awb} addresses: SHPR={shpr_lines}, CNEE={cnee_lines}")
+
+                for line in lines:
                     # Check if this line contains an AWB number (start of new AWB block)
-                    awb_in_line = re.search(r"^\d{2}/\d{2}\s+[A-Z]{3}\s+(\d{10})", line_stripped)
+                    # Format: "19/12  OPO  4724997476  SBH ..."
+                    awb_in_line = re.search(r"^\s*\d{2}/\d{2}\s+[A-Z]{3}\s+(\d{10})", line)
                     if awb_in_line:
                         # Save previous AWB's data
-                        if current_awb and current_awb in awb_data_map:
-                            if shipper_lines:
-                                awb_data_map[current_awb]["shipper_name"] = shipper_lines[0] if shipper_lines else None
-                                awb_data_map[current_awb]["shipper_address"] = " | ".join(shipper_lines[1:]) if len(shipper_lines) > 1 else None
-                            if consignee_lines:
-                                awb_data_map[current_awb]["consignee_name"] = consignee_lines[0] if consignee_lines else None
-                                awb_data_map[current_awb]["consignee_address"] = " | ".join(consignee_lines[1:]) if len(consignee_lines) > 1 else None
+                        save_awb_addresses(current_awb, shipper_lines, consignee_lines)
 
                         current_awb = awb_in_line.group(1)
                         shipper_lines = []
                         consignee_lines = []
-                        current_section = None
+                        collecting_addresses = False
+                        cnee_column_pos = None
                         continue
 
-                    # Check for SHPR: and CNEE: on same line
-                    # Format: "SHPR: Laurent Effel CNEE: Mariel Sholem"
-                    shpr_cnee_match = re.search(r"SHPR[:\s]+(.+?)\s+CNEE[:\s]+(.+)", line_stripped, re.IGNORECASE)
+                    # Stop collecting at Sub Total (end of AWB block)
+                    if 'Sub Total' in line or 'Sub  Total' in line:
+                        save_awb_addresses(current_awb, shipper_lines, consignee_lines)
+                        shipper_lines = []
+                        consignee_lines = []
+                        collecting_addresses = False
+                        cnee_column_pos = None
+                        continue
+
+                    # Check for SHPR: and CNEE: line (start of address block)
+                    # Format: "SHPR:     LIDIA NEVES                    CNEE:     ANNIE EFFEL"
+                    shpr_cnee_match = re.search(r"SHPR[:\s]+(.+?)\s{4,}CNEE[:\s]+(.+)", line, re.IGNORECASE)
                     if shpr_cnee_match:
                         shipper_lines.append(shpr_cnee_match.group(1).strip())
                         consignee_lines.append(shpr_cnee_match.group(2).strip())
-                        current_section = 'both'  # Collecting both in parallel
+                        # Record the position of CNEE: for splitting subsequent lines
+                        cnee_pos = line.upper().find('CNEE')
+                        if cnee_pos > 0:
+                            cnee_column_pos = cnee_pos
+                        collecting_addresses = True
                         continue
 
-                    # Check for SHPR: alone
-                    shpr_match = re.search(r"SHPR[:\s]+(.+)", line_stripped, re.IGNORECASE)
-                    if shpr_match and 'CNEE' not in line_stripped.upper():
-                        shipper_lines.append(shpr_match.group(1).strip())
-                        current_section = 'shpr'
+                    # Check for SHPR: alone on line
+                    shpr_only = re.search(r"SHPR[:\s]+(.+)", line, re.IGNORECASE)
+                    if shpr_only and 'CNEE' not in line.upper():
+                        shipper_lines.append(shpr_only.group(1).strip())
+                        collecting_addresses = True
                         continue
 
-                    # Check for CNEE: alone
-                    cnee_match = re.search(r"CNEE[:\s]+(.+)", line_stripped, re.IGNORECASE)
-                    if cnee_match:
-                        consignee_lines.append(cnee_match.group(1).strip())
-                        current_section = 'cnee'
+                    # Check for CNEE: alone on line
+                    cnee_only = re.search(r"CNEE[:\s]+(.+)", line, re.IGNORECASE)
+                    if cnee_only:
+                        consignee_lines.append(cnee_only.group(1).strip())
+                        collecting_addresses = True
                         continue
 
-                    # Stop collecting at Sub Total or new section
-                    if line_stripped.startswith("Sub Total") or line_stripped.startswith("PROD ") or line_stripped.startswith("REFERENCE"):
-                        current_section = None
-                        continue
+                    # Collect continuation lines when in address collection mode
+                    if collecting_addresses and current_awb:
+                        line_stripped = line.strip()
 
-                    # Collect continuation lines for shipper/consignee
-                    # In OB documents, address might be in two columns (shipper left, consignee right)
-                    if current_section == 'both' and line_stripped and not line_stripped.startswith(("INSURANCE", "PREMIUM", "DEMAND", "FUEL", "GOGREEN")):
-                        # Try to split line into two parts (left=shipper, right=consignee)
-                        # This is tricky - look for large whitespace gap
-                        parts = re.split(r'\s{4,}', line_stripped)
-                        if len(parts) >= 2:
-                            if parts[0].strip():
-                                shipper_lines.append(parts[0].strip())
-                            if parts[1].strip():
-                                consignee_lines.append(parts[1].strip())
-                        elif parts[0].strip():
-                            # Single value - could be either
-                            # Heuristic: if it looks like a city/zip, add to both
-                            shipper_lines.append(parts[0].strip())
+                        # Skip charge lines and other non-address content
+                        skip_prefixes = ("INSURANCE", "PREMIUM", "DEMAND", "FUEL", "GOGREEN",
+                                        "PROD ", "REFERENCE", "___", "---", "DATE:", "TOTAL")
+                        if any(line_stripped.upper().startswith(p) for p in skip_prefixes):
+                            continue
+
+                        # Skip empty lines
+                        if not line_stripped:
+                            continue
+
+                        # Split line into shipper (left) and consignee (right) columns
+                        # Use the recorded CNEE column position or fall back to whitespace detection
+                        if cnee_column_pos and len(line) >= cnee_column_pos:
+                            left_part = line[:cnee_column_pos].strip()
+                            right_part = line[cnee_column_pos:].strip()
+
+                            # Clean up CNEE: prefix if still present
+                            right_part = re.sub(r'^CNEE[:\s]*', '', right_part, flags=re.IGNORECASE).strip()
+
+                            if left_part:
+                                shipper_lines.append(left_part)
+                            if right_part:
+                                consignee_lines.append(right_part)
+                        else:
+                            # Fallback: split by large whitespace gap (10+ spaces)
+                            parts = re.split(r'\s{10,}', line)
+                            if len(parts) >= 2:
+                                left_part = parts[0].strip()
+                                right_part = parts[-1].strip()
+                                if left_part:
+                                    shipper_lines.append(left_part)
+                                if right_part:
+                                    consignee_lines.append(right_part)
+                            elif len(parts) == 1 and parts[0].strip():
+                                # Single column - check if it's indented (likely consignee only)
+                                leading_spaces = len(line) - len(line.lstrip())
+                                if leading_spaces > 40:
+                                    # Heavily indented = consignee column
+                                    consignee_lines.append(parts[0].strip())
+                                else:
+                                    # Less indented = could be shipper
+                                    shipper_lines.append(parts[0].strip())
 
                 # Save last AWB's data
-                if current_awb and current_awb in awb_data_map:
-                    if shipper_lines:
-                        awb_data_map[current_awb]["shipper_name"] = shipper_lines[0] if shipper_lines else None
-                        awb_data_map[current_awb]["shipper_address"] = " | ".join(shipper_lines[1:]) if len(shipper_lines) > 1 else None
-                    if consignee_lines:
-                        awb_data_map[current_awb]["consignee_name"] = consignee_lines[0] if consignee_lines else None
-                        awb_data_map[current_awb]["consignee_address"] = " | ".join(consignee_lines[1:]) if len(consignee_lines) > 1 else None
+                save_awb_addresses(current_awb, shipper_lines, consignee_lines)
 
                 # Map product code to service type
                 product_to_service = {
