@@ -249,9 +249,12 @@ class PdfParser:
                                     continue
                                 row_text = ' '.join([str(cell) if cell else '' for cell in row]).lower()
 
-                                # Skip customs value rows
+                                # Skip customs value rows and payment status rows
                                 if 'douane' in row_text or 'déclaré' in row_text or 'declare' in row_text:
                                     logger.debug(f"[FDDQ] Skipping customs row: {row_text[:50]}")
+                                    continue
+                                if 'montant d' in row_text or 'payé' in row_text or 'paye' in row_text:
+                                    logger.debug(f"[FDDQ] Skipping payment status row: {row_text[:50]}")
                                     continue
 
                                 # Look for "Total" row
@@ -280,7 +283,7 @@ class PdfParser:
                 if not amount_found:
                     fallback_amount = _extract_last_eur_amount(
                         text,
-                        excluded_keywords=["douane", "déclar", "declared", "valeur"]
+                        excluded_keywords=["douane", "déclar", "declared", "valeur", "montant dû", "montant du", "payé"]
                     )
                     if fallback_amount is not None and fallback_amount < MAX_FDDQ_AMOUNT_FALLBACK:
                         result["total_amount"] = fallback_amount
