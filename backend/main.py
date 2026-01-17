@@ -122,6 +122,9 @@ def run_migrations():
     # AwbEntry table - EUR conversion
     add_column_if_missing('awb_entries', 'total_amount_eur', 'NUMERIC(10,2)')
 
+    # FddqInvoice table - standalone option
+    add_column_if_missing('fddq_invoices', 'standalone', 'BOOLEAN DEFAULT FALSE')
+
     # ShipmentCost table - refund tracking for avoir logic
     add_column_if_missing('shipment_costs', 'is_refunded', 'BOOLEAN DEFAULT FALSE')
     add_column_if_missing('shipment_costs', 'refunded_by_invoice', 'VARCHAR(50)')
