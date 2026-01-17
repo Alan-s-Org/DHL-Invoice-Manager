@@ -150,8 +150,14 @@ class OdooClient:
         Returns:
             List of invoice dictionaries with basic info
         """
+        import time
+        start_time = time.time()
+        logger.info(f"[ODOO] ====== START get_invoices_list('{invoice_type}') ======")
+
         if not self.page or not self.logged_in:
+            logger.info(f"[ODOO] Not connected, reconnecting...")
             await self.ensure_connected()
+            logger.info(f"[ODOO] Reconnected in {time.time() - start_time:.2f}s")
 
         invoices = []
         consecutive_empty_pages = 0
@@ -161,24 +167,30 @@ class OdooClient:
         page_num = 1
         while True:
             self._check_cancel()  # Check for cancellation on each page
+            page_start = time.time()
 
             url = f"{ODOO_URL}/my/invoices?page={page_num}"
-            logger.debug(f"[ODOO] Loading invoice list page {page_num}...")
+            logger.info(f"[ODOO] Loading {invoice_type.upper()} list page {page_num}...")
 
             if not await self._safe_goto(url):
                 logger.error(f"[ODOO] Failed to load page {page_num} after retries")
                 break
 
+            logger.info(f"[ODOO] Page {page_num} loaded in {time.time() - page_start:.2f}s")
+
             # Get all invoice rows
             try:
                 invoice_elements = await self.page.query_selector_all("table tbody tr")
+                logger.info(f"[ODOO] Page {page_num}: found {len(invoice_elements)} table rows")
             except Exception as e:
                 logger.error(f"[ODOO] Error querying invoice table: {e}")
                 break
 
             if not invoice_elements:
+                logger.info(f"[ODOO] Page {page_num}: no invoice rows, consecutive_empty={consecutive_empty_pages + 1}")
                 consecutive_empty_pages += 1
                 if consecutive_empty_pages >= max_empty_pages:
+                    logger.info(f"[ODOO] Stopping: {max_empty_pages} consecutive empty pages")
                     break
                 page_num += 1
                 continue
@@ -196,12 +208,15 @@ class OdooClient:
 
             if not page_invoices:
                 # No matching invoices on this page, but might be more on next
+                logger.info(f"[ODOO] Page {page_num}: no {invoice_type.upper()} invoices matched, consecutive_empty={consecutive_empty_pages + 1}")
                 consecutive_empty_pages += 1
                 if consecutive_empty_pages >= max_empty_pages:
+                    logger.info(f"[ODOO] Stopping: {max_empty_pages} consecutive pages without matching invoices")
                     break
             else:
                 consecutive_empty_pages = 0
                 invoices.extend(page_invoices)
+                logger.info(f"[ODOO] Page {page_num}: added {len(page_invoices)} {invoice_type.upper()} invoices (total: {len(invoices)})")
 
             page_num += 1
 
@@ -210,7 +225,9 @@ class OdooClient:
                 logger.warning("[ODOO] Reached page limit (50)")
                 break
 
-        logger.info(f"[ODOO] Found {len(invoices)} {invoice_type} invoices across {page_num - 1} pages")
+        elapsed = time.time() - start_time
+        logger.info(f"[ODOO] ====== END get_invoices_list('{invoice_type}') ======")
+        logger.info(f"[ODOO] Found {len(invoices)} {invoice_type} invoices across {page_num - 1} pages in {elapsed:.2f}s")
         return invoices
 
     async def _parse_invoice_row(self, row, invoice_type: str) -> Optional[dict]:

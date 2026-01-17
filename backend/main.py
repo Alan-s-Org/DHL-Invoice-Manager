@@ -918,23 +918,41 @@ async def run_sync_task_with_progress(sync_log_id: int):
 
     try:
         # Phase 1: Connecting
+        import time
+        sync_start_time = time.time()
+        logger.info(f"[SYNC {sync_task.id}] ====== FULL SYNC STARTED ======")
         await update_progress(SyncPhase.CONNECTING, "Connexion a Odoo...", 5)
 
         async with OdooClient() as client:
             # Set up cancellation callback
             from .fast_sync import check_cancel
             client.set_cancel_check(check_cancel)
+            logger.info(f"[SYNC {sync_task.id}] Connected to Odoo in {time.time() - sync_start_time:.2f}s")
 
             # Phase 2: Fetching FRET list
-            await update_progress(SyncPhase.FETCHING_FRET, "Recuperation des factures FRET...", 10)
+            fret_start_time = time.time()
+            logger.info(f"[SYNC {sync_task.id}] ====== PHASE FRET START (10%) ======")
+            await update_progress(SyncPhase.FETCHING_FRET, "Recuperation liste factures FRET depuis Odoo...", 10)
+            progress.current_action = "Chargement liste Odoo"
+            progress.current_item = "FRET"
+            await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+            logger.info(f"[SYNC {sync_task.id}] Calling get_invoices_list('fret')...")
             fret_invoices = await client.get_invoices_list("fret")
+            fret_list_time = time.time() - fret_start_time
+            logger.info(f"[SYNC {sync_task.id}] get_invoices_list('fret') returned {len(fret_invoices)} invoices in {fret_list_time:.2f}s")
+
             progress.fret_total = len(fret_invoices)
+            progress.message = f"Liste FRET recuperee: {len(fret_invoices)} factures en {fret_list_time:.1f}s"
+            progress.current_action = "Liste chargée"
             await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
             # Phase 3: Processing FRET
             fret_count = 0
             fret_updated = 0
             fret_skipped = 0
+            fret_processing_start = time.time()
+            logger.info(f"[SYNC {sync_task.id}] Starting FRET processing loop for {len(fret_invoices)} invoices...")
 
             for idx, inv_data in enumerate(fret_invoices):
                 # Check for cancellation
@@ -947,7 +965,14 @@ async def run_sync_task_with_progress(sync_log_id: int):
                 progress.progress_percent = 10 + int((idx / max(len(fret_invoices), 1)) * 25)
                 progress.current_item = inv_number
                 progress.phase = SyncPhase.PROCESSING_FRET
-                progress.message = f"FRET {idx + 1}/{len(fret_invoices)}"
+                progress.message = f"FRET {idx + 1}/{len(fret_invoices)}: {inv_number}"
+                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                # Log every 10 invoices or at milestones
+                if idx % 10 == 0 or idx == len(fret_invoices) - 1:
+                    elapsed = time.time() - fret_processing_start
+                    rate = (idx + 1) / elapsed if elapsed > 0 else 0
+                    logger.info(f"[SYNC {sync_task.id}] FRET {idx + 1}/{len(fret_invoices)} ({progress.progress_percent}%) - {rate:.1f} inv/s - new:{fret_count} updated:{fret_updated} skipped:{fret_skipped}")
 
                 existing = db.query(FretInvoice).filter(
                     FretInvoice.invoice_number == inv_number
@@ -1136,15 +1161,35 @@ async def run_sync_task_with_progress(sync_log_id: int):
                             "status": fret.status
                         })
 
+            # End of FRET phase
+            fret_total_time = time.time() - fret_start_time
+            logger.info(f"[SYNC {sync_task.id}] ====== PHASE FRET END ======")
+            logger.info(f"[SYNC {sync_task.id}] FRET completed in {fret_total_time:.2f}s: {fret_count} new, {fret_updated} updated, {fret_skipped} skipped")
+
             # Phase 4: Fetching FDDQ list
-            await update_progress(SyncPhase.FETCHING_FDDQ, "Recuperation des factures FDDQ...", 40)
+            fddq_start_time = time.time()
+            logger.info(f"[SYNC {sync_task.id}] ====== PHASE FDDQ START (40%) ======")
+            await update_progress(SyncPhase.FETCHING_FDDQ, "Recuperation liste factures FDDQ depuis Odoo...", 40)
+            progress.current_action = "Chargement liste Odoo"
+            progress.current_item = "FDDQ"
+            await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+            logger.info(f"[SYNC {sync_task.id}] Calling get_invoices_list('fddq')...")
             fddq_invoices = await client.get_invoices_list("fddq")
+            fddq_list_time = time.time() - fddq_start_time
+            logger.info(f"[SYNC {sync_task.id}] get_invoices_list('fddq') returned {len(fddq_invoices)} invoices in {fddq_list_time:.2f}s")
+
             progress.fddq_total = len(fddq_invoices)
+            progress.message = f"Liste FDDQ recuperee: {len(fddq_invoices)} factures en {fddq_list_time:.1f}s"
+            progress.current_action = "Liste chargée"
             await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
             # Phase 5: Processing FDDQ
             fddq_count = 0
             fddq_updated = 0
+            fddq_skipped = 0
+            fddq_processing_start = time.time()
+            logger.info(f"[SYNC {sync_task.id}] Starting FDDQ processing loop for {len(fddq_invoices)} invoices...")
 
             for idx, inv_data in enumerate(fddq_invoices):
                 # Check for cancellation
@@ -1156,7 +1201,14 @@ async def run_sync_task_with_progress(sync_log_id: int):
                 progress.progress_percent = 40 + int((idx / max(len(fddq_invoices), 1)) * 30)
                 progress.message = f"Traitement FDDQ {idx + 1}/{len(fddq_invoices)}: {inv_data['invoice_number']}"
                 progress.phase = SyncPhase.PROCESSING_FDDQ
+                progress.current_item = inv_data['invoice_number']
                 await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                # Log every 10 invoices or at milestones
+                if idx % 10 == 0 or idx == len(fddq_invoices) - 1:
+                    elapsed = time.time() - fddq_processing_start
+                    rate = (idx + 1) / elapsed if elapsed > 0 else 0
+                    logger.info(f"[SYNC {sync_task.id}] FDDQ {idx + 1}/{len(fddq_invoices)} ({progress.progress_percent}%) - {rate:.1f} inv/s - new:{fddq_count} updated:{fddq_updated} skipped:{fddq_skipped}")
 
                 existing = db.query(FddqInvoice).filter(
                     FddqInvoice.invoice_number == inv_data["invoice_number"]
@@ -1176,19 +1228,32 @@ async def run_sync_task_with_progress(sync_log_id: int):
                     # FIX: If data is missing, try to download and parse PDF
                     needs_data = not existing.pdf_path or not existing.awb_number or existing.amount is None
                     if needs_data and inv_data.get("odoo_id"):
+                        progress.current_action = "Correction donnees manquantes"
+                        await sync_manager.broadcast(sync_log_id, progress.to_dict())
                         logger.info(f"[SYNC] FDDQ {existing.invoice_number} missing data (pdf={bool(existing.pdf_path)}, awb={bool(existing.awb_number)}, amount={existing.amount}), attempting to fix...")
                         try:
                             # Download PDF if not already present
                             if not existing.pdf_path:
+                                progress.current_action = "Telechargement PDF"
+                                progress.fddq_downloading = 1
+                                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+                                logger.info(f"[SYNC {sync_task.id}] Downloading PDF for FDDQ {existing.invoice_number}...")
+                                pdf_start = time.time()
                                 pdf_path = await client.download_invoice_pdf(
                                     inv_data["odoo_id"],
                                     inv_data["invoice_number"]
                                 )
                                 existing.pdf_path = pdf_path
+                                progress.fddq_downloading = 0
+                                logger.info(f"[SYNC {sync_task.id}] PDF downloaded in {time.time() - pdf_start:.2f}s")
 
                             # Parse FDDQ PDF for amounts and AWB
                             if existing.pdf_path and (not existing.awb_number or existing.amount is None):
+                                progress.current_action = "Analyse PDF"
+                                progress.fddq_parsing = 1
+                                await sync_manager.broadcast(sync_log_id, progress.to_dict())
                                 parsed = PdfParser.parse_fddq(existing.pdf_path)
+                                progress.fddq_parsing = 0
                                 if parsed.get("total_amount") is not None and existing.amount is None:
                                     existing.amount = parsed["total_amount"]
                                 if parsed.get("awb_number") and not existing.awb_number:
@@ -1200,10 +1265,18 @@ async def run_sync_task_with_progress(sync_log_id: int):
                                 logger.info(f"[SYNC] FDDQ {existing.invoice_number} fixed: amount={existing.amount}€, AWB={existing.awb_number}")
                         except Exception as e:
                             logger.warning(f"[SYNC] Failed to fix FDDQ {existing.invoice_number}: {e}")
+                            progress.fddq_downloading = 0
+                            progress.fddq_parsing = 0
 
                     db.commit()
                     fddq_updated += 1
+                    progress.fddq_updated = fddq_updated
                 else:
+                    # New FDDQ invoice
+                    logger.info(f"[SYNC {sync_task.id}] New FDDQ: {inv_data['invoice_number']}")
+                    progress.current_action = "Nouvelle facture"
+                    await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
                     fddq = FddqInvoice(
                         invoice_number=inv_data["invoice_number"],
                         odoo_id=inv_data.get("odoo_id"),
@@ -1220,7 +1293,13 @@ async def run_sync_task_with_progress(sync_log_id: int):
                     progress.fddq_new = fddq_count
 
                     if inv_data.get("odoo_id"):
+                        # Fetch invoice details from Odoo
+                        progress.current_action = "Chargement details Odoo"
+                        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+                        details_start = time.time()
+                        logger.info(f"[SYNC {sync_task.id}] Fetching details for FDDQ {fddq.invoice_number}...")
                         details = await client.get_invoice_details(inv_data["odoo_id"])
+                        logger.info(f"[SYNC {sync_task.id}] Details fetched in {time.time() - details_start:.2f}s")
 
                         # Only use Odoo for partner_name, payment_link, status - NOT amounts
                         if details.get("partner_name"):
@@ -1235,15 +1314,28 @@ async def run_sync_task_with_progress(sync_log_id: int):
 
                         # Download PDF and parse for amounts
                         try:
+                            progress.current_action = "Telechargement PDF"
+                            progress.fddq_downloading = 1
+                            await sync_manager.broadcast(sync_log_id, progress.to_dict())
+                            pdf_start = time.time()
+                            logger.info(f"[SYNC {sync_task.id}] Downloading PDF for new FDDQ {fddq.invoice_number}...")
                             pdf_path = await client.download_invoice_pdf(
                                 inv_data["odoo_id"],
                                 inv_data["invoice_number"]
                             )
                             fddq.pdf_path = pdf_path
+                            progress.fddq_downloading = 0
+                            logger.info(f"[SYNC {sync_task.id}] PDF downloaded in {time.time() - pdf_start:.2f}s")
 
                             # Parse FDDQ PDF for amounts and AWB
                             if pdf_path:
+                                progress.current_action = "Analyse PDF"
+                                progress.fddq_parsing = 1
+                                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+                                parse_start = time.time()
                                 parsed = PdfParser.parse_fddq(pdf_path)
+                                progress.fddq_parsing = 0
+                                logger.info(f"[SYNC {sync_task.id}] PDF parsed in {time.time() - parse_start:.2f}s")
                                 if parsed.get("total_amount") is not None:
                                     fddq.amount = parsed["total_amount"]
                                 if parsed.get("awb_number"):
@@ -1257,7 +1349,9 @@ async def run_sync_task_with_progress(sync_log_id: int):
                                 logger.info(f"[SYNC] FDDQ {fddq.invoice_number} parsed: amount={fddq.amount}€, AWB={fddq.awb_number}")
                             db.commit()
                         except Exception as e:
-                            print(f"Error downloading/parsing FDDQ PDF: {e}")
+                            logger.error(f"[SYNC {sync_task.id}] Error downloading/parsing FDDQ PDF: {e}")
+                            progress.fddq_downloading = 0
+                            progress.fddq_parsing = 0
 
                     # Track new unpaid FDDQ (after parsing for correct amount)
                     if fddq.status in ["unpaid", "overdue"]:
@@ -1269,12 +1363,21 @@ async def run_sync_task_with_progress(sync_log_id: int):
                             "status": fddq.status
                         })
 
+            # End of FDDQ phase
+            fddq_total_time = time.time() - fddq_start_time
+            logger.info(f"[SYNC {sync_task.id}] ====== PHASE FDDQ END ======")
+            logger.info(f"[SYNC {sync_task.id}] FDDQ completed in {fddq_total_time:.2f}s: {fddq_count} new, {fddq_updated} updated, {fddq_skipped} skipped")
+            progress.fddq_skipped = fddq_skipped
+
         # Phase 6: Parsing documents
+        docs_start = time.time()
+        logger.info(f"[SYNC {sync_task.id}] ====== PHASE PARSING DOCUMENTS START (75%) ======")
         await update_progress(SyncPhase.PARSING_DOCUMENTS, "Analyse des documents OB/IB...", 75)
         unparsed_docs = db.query(FretDocument).filter(
             FretDocument.parsed == False,
             FretDocument.pdf_path.isnot(None)
         ).all()
+        logger.info(f"[SYNC {sync_task.id}] Found {len(unparsed_docs)} documents to parse")
 
         progress.documents_total = len(unparsed_docs)
         matcher = InvoiceMatcher(db)
@@ -1283,26 +1386,45 @@ async def run_sync_task_with_progress(sync_log_id: int):
             progress.documents_parsed = idx + 1
             progress.message = f"Analyse document {idx + 1}/{len(unparsed_docs)}: {doc.document_name}"
             progress.progress_percent = 75 + int((idx / max(len(unparsed_docs), 1)) * 10)
+            progress.current_item = doc.document_name
+            progress.current_action = "Analyse PDF"
             await sync_manager.broadcast(sync_log_id, progress.to_dict())
             matcher.parse_and_store_document(doc)
+            if idx % 10 == 0 or idx == len(unparsed_docs) - 1:
+                logger.info(f"[SYNC {sync_task.id}] Parsed document {idx + 1}/{len(unparsed_docs)}")
 
         # Update FDDQ AWB numbers
         fddqs_without_awb = db.query(FddqInvoice).filter(
             FddqInvoice.awb_number.is_(None),
             FddqInvoice.pdf_path.isnot(None)
         ).all()
+        logger.info(f"[SYNC {sync_task.id}] Updating AWB for {len(fddqs_without_awb)} FDDQ invoices without AWB")
 
         for fddq in fddqs_without_awb:
             matcher.update_fddq_awb(fddq)
 
+        docs_time = time.time() - docs_start
+        logger.info(f"[SYNC {sync_task.id}] ====== PHASE PARSING DOCUMENTS END ({docs_time:.2f}s) ======")
+
         # Phase 7: Matching
+        matching_start = time.time()
+        logger.info(f"[SYNC {sync_task.id}] ====== PHASE MATCHING START (90%) ======")
         await update_progress(SyncPhase.MATCHING, "Matching FRET/FDDQ via AWB...", 90)
+        progress.current_action = "Matching AWB"
+        progress.current_item = ""
+        await sync_manager.broadcast(sync_log_id, progress.to_dict())
         match_stats = matcher.run_matching()
         progress.matches_new = match_stats["new_matches_created"]
+        logger.info(f"[SYNC {sync_task.id}] Matching completed: {match_stats['new_matches_created']} new matches in {time.time() - matching_start:.2f}s")
 
         # Phase 8: Create/Update Shipments from AWB data
+        shipments_start = time.time()
+        logger.info(f"[SYNC {sync_task.id}] ====== PHASE SHIPMENTS START (95%) ======")
         await update_progress(SyncPhase.MATCHING, "Creation des expeditions...", 95)
+        progress.current_action = "Creation expeditions"
+        await sync_manager.broadcast(sync_log_id, progress.to_dict())
         shipments_created = await create_shipments_from_data(db)
+        logger.info(f"[SYNC {sync_task.id}] Shipments created: {shipments_created} in {time.time() - shipments_start:.2f}s")
 
         # Update sync log
         sync_log.status = "success"
@@ -1332,7 +1454,10 @@ async def run_sync_task_with_progress(sync_log_id: int):
         if new_unpaid_invoices:
             await sync_manager.notify_new_unpaid(new_unpaid_invoices)
 
-        logger.info(f"[SYNC {sync_task.id}] Completed: {fret_count} new FRET, {fret_updated} updated FRET, "
+        total_sync_time = time.time() - sync_start_time
+        logger.info(f"[SYNC {sync_task.id}] ====== FULL SYNC COMPLETED ======")
+        logger.info(f"[SYNC {sync_task.id}] Total time: {total_sync_time:.2f}s ({total_sync_time/60:.1f} minutes)")
+        logger.info(f"[SYNC {sync_task.id}] Results: {fret_count} new FRET, {fret_updated} updated FRET, "
                     f"{fddq_count} new FDDQ, {fddq_updated} updated FDDQ, {shipments_created} shipments")
 
     except asyncio.CancelledError:

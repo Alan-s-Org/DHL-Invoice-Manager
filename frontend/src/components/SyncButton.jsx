@@ -440,14 +440,19 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
             />
           </div>
 
-          {/* Current action and item */}
+          {/* Message and current action */}
           <div className="mb-2">
-            {progress.current_item && (
-              <p className="text-xs font-mono text-dhl-red truncate">{progress.current_item}</p>
+            {progress.message && (
+              <p className="text-xs text-gray-700 mb-1">{progress.message}</p>
             )}
-            {progress.current_action && (
-              <p className="text-xs text-gray-500">{progress.current_action}</p>
-            )}
+            <div className="flex items-center gap-2">
+              {progress.current_item && (
+                <span className="text-xs font-mono text-dhl-red truncate">{progress.current_item}</span>
+              )}
+              {progress.current_action && (
+                <span className="text-xs text-gray-500 bg-gray-100 px-1 rounded">{progress.current_action}</span>
+              )}
+            </div>
           </div>
 
           {/* Detailed stats */}
