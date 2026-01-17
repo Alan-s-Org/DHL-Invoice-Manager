@@ -1612,7 +1612,11 @@ def list_fret_invoices(
     query = db.query(FretInvoice)
 
     if status:
-        query = query.filter(FretInvoice.status == status)
+        # "unpaid" should also include "overdue"
+        if status == "unpaid":
+            query = query.filter(FretInvoice.status.in_(["unpaid", "overdue"]))
+        else:
+            query = query.filter(FretInvoice.status == status)
 
     if from_date:
         try:
@@ -1713,7 +1717,11 @@ def list_fddq_invoices(
     query = db.query(FddqInvoice)
 
     if status:
-        query = query.filter(FddqInvoice.status == status)
+        # "unpaid" should also include "overdue"
+        if status == "unpaid":
+            query = query.filter(FddqInvoice.status.in_(["unpaid", "overdue"]))
+        else:
+            query = query.filter(FddqInvoice.status == status)
 
     if search:
         query = query.filter(
@@ -1751,6 +1759,18 @@ def list_fddq_invoices(
                 if fret:
                     matched_fret.append(fret.invoice_number)
 
+        # Get payment proofs
+        proofs = db.query(PaymentProof).filter(
+            PaymentProof.invoice_type == "fddq",
+            PaymentProof.invoice_id == inv.id
+        ).all()
+        payment_proofs = [{
+            "id": p.id,
+            "filename": p.filename,
+            "file_type": p.file_type,
+            "uploaded_at": p.uploaded_at.isoformat() if p.uploaded_at else None
+        } for p in proofs]
+
         result.append({
             "id": inv.id,
             "invoice_number": inv.invoice_number,
@@ -1765,7 +1785,8 @@ def list_fddq_invoices(
             "shipper_name": inv.shipper_name,
             "payment_link": inv.payment_link,
             "is_matched": is_matched,
-            "matched_fret": matched_fret
+            "matched_fret": matched_fret,
+            "payment_proofs": payment_proofs
         })
 
     return {
@@ -2564,7 +2585,10 @@ async def list_all_invoices(
                 )
             )
         if status:
-            fret_query = fret_query.filter(FretInvoice.status == status)
+            if status == "unpaid":
+                fret_query = fret_query.filter(FretInvoice.status.in_(["unpaid", "overdue"]))
+            else:
+                fret_query = fret_query.filter(FretInvoice.status == status)
         if from_date:
             fret_query = fret_query.filter(FretInvoice.invoice_date >= from_date)
         if to_date:
@@ -2632,7 +2656,10 @@ async def list_all_invoices(
                 )
             )
         if status:
-            fddq_query = fddq_query.filter(FddqInvoice.status == status)
+            if status == "unpaid":
+                fddq_query = fddq_query.filter(FddqInvoice.status.in_(["unpaid", "overdue"]))
+            else:
+                fddq_query = fddq_query.filter(FddqInvoice.status == status)
         if from_date:
             fddq_query = fddq_query.filter(FddqInvoice.invoice_date >= from_date)
         if to_date:

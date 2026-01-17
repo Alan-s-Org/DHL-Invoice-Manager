@@ -1,7 +1,7 @@
-import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useState, useRef } from 'react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { fetchFddqInvoices, getFddqPdfUrl } from '../api'
+import { fetchFddqInvoices, getFddqPdfUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 
 function FddqList() {
@@ -9,6 +9,9 @@ function FddqList() {
   const [search, setSearch] = useState(searchParams.get('search') || '')
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
   const [showFilters, setShowFilters] = useState(false)
+  const [proofModal, setProofModal] = useState({ isOpen: false, invoice: null })
+  const fileInputRef = useRef(null)
+  const queryClient = useQueryClient()
 
   const matched = searchParams.get('matched')
   const status = searchParams.get('status') || ''
@@ -55,6 +58,38 @@ function FddqList() {
     setPdfModal({ isOpen: true, url, title })
   }
 
+  // Payment proof mutations
+  const uploadMutation = useMutation({
+    mutationFn: ({ invoiceId, file }) => uploadPaymentProof('fddq', invoiceId, file),
+    onSuccess: () => {
+      queryClient.invalidateQueries(['fddq-invoices'])
+      setProofModal({ isOpen: false, invoice: null })
+    },
+    onError: (error) => {
+      alert('Erreur lors de l\'upload: ' + error.message)
+    }
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (proofId) => deletePaymentProof(proofId),
+    onSuccess: () => {
+      queryClient.invalidateQueries(['fddq-invoices'])
+    }
+  })
+
+  const handleFileSelect = (e) => {
+    const file = e.target.files?.[0]
+    if (file && proofModal.invoice) {
+      uploadMutation.mutate({ invoiceId: proofModal.invoice.id, file })
+    }
+  }
+
+  const handleDeleteProof = (proofId) => {
+    if (confirm('Supprimer cette preuve de paiement ?')) {
+      deleteMutation.mutate(proofId)
+    }
+  }
+
   const activeFiltersCount = [matched, status].filter(Boolean).length
 
   return (
@@ -66,6 +101,82 @@ function FddqList() {
         pdfUrl={pdfModal.url}
         title={pdfModal.title}
       />
+
+      {/* Payment Proof Modal */}
+      {proofModal.isOpen && proofModal.invoice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-md mx-4 p-6">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-lg font-semibold">Preuve de paiement - {proofModal.invoice.invoice_number}</h3>
+              <button
+                onClick={() => setProofModal({ isOpen: false, invoice: null })}
+                className="text-gray-500 hover:text-gray-700"
+              >
+                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+
+            {/* Existing proofs */}
+            {proofModal.invoice.payment_proofs?.length > 0 && (
+              <div className="mb-4">
+                <p className="text-sm text-gray-600 mb-2">Preuves existantes:</p>
+                <div className="space-y-2">
+                  {proofModal.invoice.payment_proofs.map((proof) => (
+                    <div key={proof.id} className="flex items-center justify-between bg-gray-50 p-2 rounded">
+                      <a
+                        href={getPaymentProofUrl(proof.id)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-sm text-dhl-red hover:underline truncate flex-1"
+                      >
+                        {proof.filename}
+                      </a>
+                      <button
+                        onClick={() => handleDeleteProof(proof.id)}
+                        className="ml-2 text-red-500 hover:text-red-700"
+                      >
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                        </svg>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Upload button */}
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileSelect}
+              accept=".pdf,.jpg,.jpeg,.png"
+              className="hidden"
+            />
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploadMutation.isPending}
+              className="w-full btn-primary flex items-center justify-center gap-2"
+            >
+              {uploadMutation.isPending ? (
+                <>
+                  <div className="spinner w-4 h-4"></div>
+                  Upload...
+                </>
+              ) : (
+                <>
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                  </svg>
+                  Ajouter une preuve
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex items-center justify-between">
         <h2 className="text-lg md:text-xl font-semibold">Factures FDDQ</h2>
@@ -283,6 +394,13 @@ function FddqList() {
                             Payer
                           </a>
                         )}
+                        <button
+                          onClick={() => setProofModal({ isOpen: true, invoice })}
+                          className={`text-sm ${invoice.payment_proofs?.length > 0 ? 'text-green-600' : 'text-gray-500'} hover:underline`}
+                          title={invoice.payment_proofs?.length > 0 ? `${invoice.payment_proofs.length} preuve(s)` : 'Ajouter preuve'}
+                        >
+                          {invoice.payment_proofs?.length > 0 ? `Preuve (${invoice.payment_proofs.length})` : 'Preuve'}
+                        </button>
                         <button
                           onClick={() => openPdf(getFddqPdfUrl(invoice.id), invoice.invoice_number + '.pdf')}
                           className="text-dhl-red hover:underline text-sm"
