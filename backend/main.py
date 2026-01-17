@@ -752,6 +752,38 @@ async def create_shipments_from_data(db: Session) -> int:
         shipment.fret_status = fret_status
         shipment.fddq_status = fddq_status
 
+    # Update ALL FDDQ ShipmentCosts to ensure amounts match their FddqInvoice
+    # This handles cases where ShipmentCosts were created before PDF parsing updated the amount
+    all_fddq_costs = db.query(ShipmentCost).filter(ShipmentCost.cost_type == "fddq").all()
+    for fddq_cost in all_fddq_costs:
+        if fddq_cost.invoice_number:
+            fddq_invoice = db.query(FddqInvoice).filter(
+                FddqInvoice.invoice_number == fddq_cost.invoice_number
+            ).first()
+            if fddq_invoice and fddq_invoice.amount is not None:
+                # Always sync the amount from the source FddqInvoice
+                if fddq_cost.amount_eur != fddq_invoice.amount:
+                    fddq_cost.amount = fddq_invoice.amount
+                    fddq_cost.amount_eur = fddq_invoice.amount
+                # Also sync other fields that might have been updated
+                if fddq_invoice.ddq_reference:
+                    fddq_cost.ddq_reference = fddq_invoice.ddq_reference
+                if fddq_invoice.customs_value:
+                    fddq_cost.customs_value = fddq_invoice.customs_value
+
+    # Recalculate shipment totals to ensure they reflect the updated FDDQ costs
+    for awb_number in all_awbs:
+        shipment = db.query(Shipment).filter(Shipment.awb_number == awb_number).first()
+        if shipment:
+            fddq_costs = db.query(ShipmentCost).filter(
+                ShipmentCost.shipment_id == shipment.id,
+                ShipmentCost.cost_type == "fddq"
+            ).all()
+            total_fddq = sum(float(c.amount_eur or 0) for c in fddq_costs)
+            if shipment.total_fddq_eur != total_fddq:
+                shipment.total_fddq_eur = total_fddq
+                shipment.total_cost_eur = float(shipment.total_fret_eur or 0) + total_fddq
+
     db.commit()
     return shipments_count
 
