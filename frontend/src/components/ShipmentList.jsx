@@ -296,7 +296,7 @@ function ShipmentList() {
                           FRET manquant
                         </span>
                       )}
-                      {!shipment.fddq_costs?.length && (
+                      {!shipment.fddq_costs?.length && shipment.direction !== 'outgoing' && (
                         <span className="text-xs px-2 py-1 rounded bg-orange-50 text-orange-700 border border-orange-100">
                           FDDQ manquant
                         </span>

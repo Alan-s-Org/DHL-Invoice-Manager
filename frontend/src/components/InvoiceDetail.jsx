@@ -165,6 +165,24 @@ function InvoiceDetail() {
               <p className="font-medium">{formatCurrency(total_fddq_amount)}</p>
             </div>
           </div>
+
+          {/* All AWBs */}
+          {awb_entries?.length > 0 && (
+            <div className="mt-4 pt-4 border-t">
+              <p className="text-sm text-gray-500 mb-2">AWB associes ({awb_entries.length})</p>
+              <div className="flex flex-wrap gap-2">
+                {awb_entries.map((entry, idx) => (
+                  <Link
+                    key={idx}
+                    to={`/shipments?search=${entry.awb_number}`}
+                    className="font-mono text-sm bg-gray-100 px-2 py-1 rounded hover:bg-gray-200 hover:text-dhl-red transition-colors"
+                  >
+                    {entry.awb_number}
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
