@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 import pdfplumber
+import fitz  # PyMuPDF - better for column-based layouts
 
 # Setup logger
 logger = logging.getLogger("pdf-parser")
@@ -348,319 +349,328 @@ class PdfParser:
 
         try:
             logger.info(f"[OB] Parsing: {pdf_path}")
-            with pdfplumber.open(pdf_path) as pdf:
-                full_text = ""
-                for page in pdf.pages:
-                    page_text = page.extract_text() or ""
-                    full_text += page_text + "\n"
 
-                logger.debug(f"[OB] Full text:\n{full_text[:2000]}")
+            # Use PyMuPDF (fitz) for text extraction - better for column-based layouts
+            # This preserves the spatial structure of SHPR/CNEE columns
+            full_text = ""
+            try:
+                doc = fitz.open(pdf_path)
+                for page in doc:
+                    full_text += page.get_text() + "\n"
+                doc.close()
+            except Exception as e:
+                logger.warning(f"[OB] PyMuPDF failed, falling back to pdfplumber: {e}")
+                with pdfplumber.open(pdf_path) as pdf:
+                    for page in pdf.pages:
+                        full_text += (page.extract_text() or "") + "\n"
 
-                # ============ HEADER INFO ============
-                # SEQUENCE NO: SBHR000009080 or SBHIR00010130 (4-5 letters + digits)
-                seq_match = RE_OB_SEQUENCE.search(full_text)
-                if seq_match:
-                    result["sequence_number"] = seq_match.group(1)
-                    logger.info(f"[OB] Sequence: {result['sequence_number']}")
+            logger.debug(f"[OB] Full text:\n{full_text[:2000]}")
 
-                # ACCOUNT NO.: 733827170
-                acc_match = RE_OB_ACCOUNT.search(full_text)
-                if acc_match:
-                    result["account_number"] = acc_match.group(1)
-                    logger.info(f"[OB] Account: {result['account_number']}")
+            # ============ HEADER INFO ============
+            # SEQUENCE NO: SBHR000009080 or SBHIR00010130 (4-5 letters + digits)
+            seq_match = RE_OB_SEQUENCE.search(full_text)
+            if seq_match:
+                result["sequence_number"] = seq_match.group(1)
+                logger.info(f"[OB] Sequence: {result['sequence_number']}")
 
-                # INVOICE DATE: 29/12/2025
-                inv_date_match = RE_OB_INV_DATE.search(full_text)
-                if inv_date_match:
-                    try:
-                        result["invoice_date"] = datetime.strptime(inv_date_match.group(1), "%d/%m/%Y")
-                        logger.info(f"[OB] Invoice date: {result['invoice_date']}")
-                    except ValueError:
-                        pass
+            # ACCOUNT NO.: 733827170
+            acc_match = RE_OB_ACCOUNT.search(full_text)
+            if acc_match:
+                result["account_number"] = acc_match.group(1)
+                logger.info(f"[OB] Account: {result['account_number']}")
 
-                # DUE DATE: 13/01/2026
-                due_date_match = RE_OB_DUE_DATE.search(full_text)
-                if due_date_match:
-                    try:
-                        result["due_date"] = datetime.strptime(due_date_match.group(1), "%d/%m/%Y")
-                        logger.info(f"[OB] Due date: {result['due_date']}")
-                    except ValueError:
-                        pass
+            # INVOICE DATE: 29/12/2025
+            inv_date_match = RE_OB_INV_DATE.search(full_text)
+            if inv_date_match:
+                try:
+                    result["invoice_date"] = datetime.strptime(inv_date_match.group(1), "%d/%m/%Y")
+                    logger.info(f"[OB] Invoice date: {result['invoice_date']}")
+                except ValueError:
+                    pass
 
-                # TOTAL USD 419.43
-                total_match = RE_OB_TOTAL_USD.search(full_text)
-                if total_match:
-                    total_usd = _parse_amount(total_match.group(1))
-                    if total_usd is not None:
-                        result["total_usd"] = total_usd
-                        logger.info(f"[OB] Total USD: {result['total_usd']}")
+            # DUE DATE: 13/01/2026
+            due_date_match = RE_OB_DUE_DATE.search(full_text)
+            if due_date_match:
+                try:
+                    result["due_date"] = datetime.strptime(due_date_match.group(1), "%d/%m/%Y")
+                    logger.info(f"[OB] Due date: {result['due_date']}")
+                except ValueError:
+                    pass
 
-                # ============ AWB ENTRIES ============
-                # Step 1: Find all Sub Total lines to get AWB numbers and their subtotals
-                # Format varies:
-                #   With discount: "Sub Total * 2566927860 1 11.00 295.48 -147.69 147.79"
-                #   No discount:   "Sub Total * 6181927054 20 697.00 2718.05 2718.05"
-                # Strategy: Find AWB number, then take the LAST number on the line as subtotal
+            # TOTAL USD 419.43
+            total_match = RE_OB_TOTAL_USD.search(full_text)
+            if total_match:
+                total_usd = _parse_amount(total_match.group(1))
+                if total_usd is not None:
+                    result["total_usd"] = total_usd
+                logger.info(f"[OB] Total USD: {result['total_usd']}")
 
-                awb_data_map = {}  # AWB -> entry dict
+            # ============ AWB ENTRIES ============
+            # Step 1: Find all Sub Total lines to get AWB numbers and their subtotals
+            # Format varies:
+            #   With discount: "Sub Total * 2566927860 1 11.00 295.48 -147.69 147.79"
+            #   No discount:   "Sub Total * 6181927054 20 697.00 2718.05 2718.05"
+            # Strategy: Find AWB number, then take the LAST number on the line as subtotal
 
-                # Find all Sub Total lines
-                merged_lines = _merge_subtotal_lines(full_text.split('\n'))
-                for line in merged_lines:
-                    if 'Sub Total' in line or 'Sub  Total' in line:
-                        # Extract AWB number (10 digits after *)
-                        awb_match = re.search(r'\*?\s*(\d{10})', line)
-                        if not awb_match:
-                            continue
-                        awb = awb_match.group(1)
+            awb_data_map = {}  # AWB -> entry dict
 
-                        # Extract all numbers from the line
-                        numbers = re.findall(r'(-?[\d,]+\.\d+|-?[\d,]+|\d+)', line)
-                        # Filter to get numeric values (exclude AWB which is 10 digits)
-                        numeric_values = []
-                        for n in numbers:
-                            n_clean = n.replace(',', '')
-                            if len(n_clean.replace('.', '').replace('-', '')) < 10:  # Not an AWB
-                                parsed = _parse_amount(n_clean)
-                                if parsed is not None:
-                                    numeric_values.append(parsed)
+            # Find all Sub Total lines
+            merged_lines = _merge_subtotal_lines(full_text.split('\n'))
+            for line in merged_lines:
+                if 'Sub Total' in line or 'Sub  Total' in line:
+                    # Extract AWB number (10 digits after *)
+                    awb_match = re.search(r'\*?\s*(\d{10})', line)
+                    if not awb_match:
+                        continue
+                    awb = awb_match.group(1)
 
-                        # Last number is the subtotal
-                        if numeric_values:
-                            subtotal = numeric_values[-1]
-                            pieces = int(numeric_values[0]) if len(numeric_values) > 1 else None
-                            weight = numeric_values[1] if len(numeric_values) > 2 else None
-                            charges = numeric_values[2] if len(numeric_values) > 3 else None
-                            # Discount is optional - present if we have 5+ numbers
-                            discount = numeric_values[3] if len(numeric_values) > 4 else 0.0
+                    # Extract all numbers from the line
+                    numbers = re.findall(r'(-?[\d,]+\.\d+|-?[\d,]+|\d+)', line)
+                    # Filter to get numeric values (exclude AWB which is 10 digits)
+                    numeric_values = []
+                    for n in numbers:
+                        n_clean = n.replace(',', '')
+                        if len(n_clean.replace('.', '').replace('-', '')) < 10:  # Not an AWB
+                            parsed = _parse_amount(n_clean)
+                            if parsed is not None:
+                                numeric_values.append(parsed)
 
-                            logger.info(f"[OB] Sub Total AWB {awb}: pieces={pieces}, weight={weight}, charges={charges}, discount={discount}, subtotal={subtotal} USD")
+                    # Last number is the subtotal
+                    if numeric_values:
+                        subtotal = numeric_values[-1]
+                        pieces = int(numeric_values[0]) if len(numeric_values) > 1 else None
+                        weight = numeric_values[1] if len(numeric_values) > 2 else None
+                        charges = numeric_values[2] if len(numeric_values) > 3 else None
+                        # Discount is optional - present if we have 5+ numbers
+                        discount = numeric_values[3] if len(numeric_values) > 4 else 0.0
 
-                            awb_data_map[awb] = {
-                                "awb_number": awb,
-                                "pieces": pieces,
-                                "weight": weight,
-                                "charges_usd": charges,
-                                "discount_usd": discount,
-                                "total_amount": subtotal,
-                                "origin": None,
-                                "destination": None,
-                                "product_code": None,
-                                "service_type": None,
-                                "shipper_name": None,
-                                "shipper_address": None,
-                                "consignee_name": None,
-                                "consignee_address": None,
-                            }
+                        logger.info(f"[OB] Sub Total AWB {awb}: pieces={pieces}, weight={weight}, charges={charges}, discount={discount}, subtotal={subtotal} USD")
 
-                # Step 2: Find AWB data lines (DATE ORIG AWB DEST ...)
-                # Format: "19/12 SBH 2566927860 ZYP 1 11.00 B 208.95"
-                awb_line_pattern = re.compile(
-                    r"(\d{2}/\d{2})\s+"    # Date (DD/MM)
-                    r"([A-Z]{3})\s+"        # Origin (3 letters)
-                    r"(\d{10})\s+"          # AWB number (10 digits)
-                    r"([A-Z]{3})\s+"        # Destination (3 letters)
-                    r"(\d+)\s+"             # Pieces
-                    r"([\d,.]+)\s+"         # Weight
-                    r"([A-Z])"              # Product code (P, D, X, B, etc.)
-                )
-
-                for match in awb_line_pattern.finditer(full_text):
-                    awb = match.group(3)
-                    origin = match.group(2)
-                    destination = match.group(4)
-                    product_code = match.group(7)
-
-                    if awb in awb_data_map:
-                        awb_data_map[awb]["origin"] = origin
-                        awb_data_map[awb]["destination"] = destination
-                        awb_data_map[awb]["product_code"] = product_code
-                        logger.debug(f"[OB] AWB {awb}: origin={origin}, dest={destination}, product={product_code}")
-                    else:
-                        # AWB found in data line but not in Sub Total - create entry
                         awb_data_map[awb] = {
                             "awb_number": awb,
-                            "pieces": int(match.group(5)),
-                            "weight": _parse_amount(match.group(6)),
-                            "origin": origin,
-                            "destination": destination,
-                            "product_code": product_code,
-                            "total_amount": None,
+                            "pieces": pieces,
+                            "weight": weight,
+                            "charges_usd": charges,
+                            "discount_usd": discount,
+                            "total_amount": subtotal,
+                            "origin": None,
+                            "destination": None,
+                            "product_code": None,
                             "service_type": None,
                             "shipper_name": None,
                             "shipper_address": None,
                             "consignee_name": None,
                             "consignee_address": None,
                         }
-                        logger.debug(f"[OB] AWB {awb} from data line (no Sub Total found)")
 
-                # Step 3: Extract SHPR: and CNEE: blocks for each AWB
-                # Structure: SHPR: and CNEE: are in parallel columns
-                # SHPR:     NAME1                    CNEE:     NAME2
-                #           ADDRESS1                           ADDRESS2
-                #           CITY1                              CITY2
-                # Sub Total ...
+            # Step 2: Find AWB data lines (DATE ORIG AWB DEST ...)
+            # Format: "19/12 SBH 2566927860 ZYP 1 11.00 B 208.95"
+            awb_line_pattern = re.compile(
+                r"(\d{2}/\d{2})\s+"    # Date (DD/MM)
+                r"([A-Z]{3})\s+"        # Origin (3 letters)
+                r"(\d{10})\s+"          # AWB number (10 digits)
+                r"([A-Z]{3})\s+"        # Destination (3 letters)
+                r"(\d+)\s+"             # Pieces
+                r"([\d,.]+)\s+"         # Weight
+                r"([A-Z])"              # Product code (P, D, X, B, etc.)
+            )
 
-                lines = full_text.split('\n')
-                current_awb = None
-                collecting_addresses = False
-                cnee_column_pos = None  # Position where CNEE column starts
-                shipper_lines = []
-                consignee_lines = []
+            for match in awb_line_pattern.finditer(full_text):
+                awb = match.group(3)
+                origin = match.group(2)
+                destination = match.group(4)
+                product_code = match.group(7)
 
-                def save_awb_addresses(awb, shpr_lines, cnee_lines):
-                    """Save collected address lines to the AWB entry."""
-                    if awb and awb in awb_data_map:
-                        # Filter out empty lines
-                        shpr_lines = [l for l in shpr_lines if l.strip()]
-                        cnee_lines = [l for l in cnee_lines if l.strip()]
+                if awb in awb_data_map:
+                    awb_data_map[awb]["origin"] = origin
+                    awb_data_map[awb]["destination"] = destination
+                    awb_data_map[awb]["product_code"] = product_code
+                    logger.debug(f"[OB] AWB {awb}: origin={origin}, dest={destination}, product={product_code}")
+                else:
+                    # AWB found in data line but not in Sub Total - create entry
+                    awb_data_map[awb] = {
+                        "awb_number": awb,
+                        "pieces": int(match.group(5)),
+                        "weight": _parse_amount(match.group(6)),
+                        "origin": origin,
+                        "destination": destination,
+                        "product_code": product_code,
+                        "total_amount": None,
+                        "service_type": None,
+                        "shipper_name": None,
+                        "shipper_address": None,
+                        "consignee_name": None,
+                        "consignee_address": None,
+                    }
+                    logger.debug(f"[OB] AWB {awb} from data line (no Sub Total found)")
 
-                        if shpr_lines:
-                            awb_data_map[awb]["shipper_name"] = shpr_lines[0]
-                            awb_data_map[awb]["shipper_address"] = " | ".join(shpr_lines[1:]) if len(shpr_lines) > 1 else None
-                        if cnee_lines:
-                            awb_data_map[awb]["consignee_name"] = cnee_lines[0]
-                            awb_data_map[awb]["consignee_address"] = " | ".join(cnee_lines[1:]) if len(cnee_lines) > 1 else None
+            # Step 3: Extract SHPR: and CNEE: blocks for each AWB
+            # Structure: SHPR: and CNEE: are in parallel columns
+            # SHPR:     NAME1                    CNEE:     NAME2
+            #           ADDRESS1                           ADDRESS2
+            #           CITY1                              CITY2
+            # Sub Total ...
 
-                        logger.debug(f"[OB] AWB {awb} addresses: SHPR={shpr_lines}, CNEE={cnee_lines}")
+            lines = full_text.split('\n')
+            current_awb = None
+            collecting_addresses = False
+            cnee_column_pos = None  # Position where CNEE column starts
+            shipper_lines = []
+            consignee_lines = []
 
-                for line in lines:
-                    # Check if this line contains an AWB number (start of new AWB block)
-                    # Format: "19/12  OPO  4724997476  SBH ..."
-                    awb_in_line = re.search(r"^\s*\d{2}/\d{2}\s+[A-Z]{3}\s+(\d{10})", line)
-                    if awb_in_line:
-                        # Save previous AWB's data
-                        save_awb_addresses(current_awb, shipper_lines, consignee_lines)
+            def save_awb_addresses(awb, shpr_lines, cnee_lines):
+                """Save collected address lines to the AWB entry."""
+                if awb and awb in awb_data_map:
+                    # Filter out empty lines
+                    shpr_lines = [l for l in shpr_lines if l.strip()]
+                    cnee_lines = [l for l in cnee_lines if l.strip()]
 
-                        current_awb = awb_in_line.group(1)
-                        shipper_lines = []
-                        consignee_lines = []
-                        collecting_addresses = False
-                        cnee_column_pos = None
+                    if shpr_lines:
+                        awb_data_map[awb]["shipper_name"] = shpr_lines[0]
+                        awb_data_map[awb]["shipper_address"] = " | ".join(shpr_lines[1:]) if len(shpr_lines) > 1 else None
+                    if cnee_lines:
+                        awb_data_map[awb]["consignee_name"] = cnee_lines[0]
+                        awb_data_map[awb]["consignee_address"] = " | ".join(cnee_lines[1:]) if len(cnee_lines) > 1 else None
+
+                    logger.debug(f"[OB] AWB {awb} addresses: SHPR={shpr_lines}, CNEE={cnee_lines}")
+
+            for line in lines:
+                # Check if this line contains an AWB number (start of new AWB block)
+                # Format: "19/12  OPO  4724997476  SBH ..."
+                awb_in_line = re.search(r"^\s*\d{2}/\d{2}\s+[A-Z]{3}\s+(\d{10})", line)
+                if awb_in_line:
+                    # Save previous AWB's data
+                    save_awb_addresses(current_awb, shipper_lines, consignee_lines)
+
+                    current_awb = awb_in_line.group(1)
+                    shipper_lines = []
+                    consignee_lines = []
+                    collecting_addresses = False
+                    cnee_column_pos = None
+                    continue
+
+                # Stop collecting at Sub Total (end of AWB block)
+                if 'Sub Total' in line or 'Sub  Total' in line:
+                    save_awb_addresses(current_awb, shipper_lines, consignee_lines)
+                    shipper_lines = []
+                    consignee_lines = []
+                    collecting_addresses = False
+                    cnee_column_pos = None
+                    continue
+
+                # Check for SHPR: and CNEE: line (start of address block)
+                # Format: "SHPR:     LIDIA NEVES                    CNEE:     ANNIE EFFEL"
+                shpr_cnee_match = re.search(r"SHPR[:\s]+(.+?)\s{4,}CNEE[:\s]+(.+)", line, re.IGNORECASE)
+                if shpr_cnee_match:
+                    shipper_lines.append(shpr_cnee_match.group(1).strip())
+                    consignee_lines.append(shpr_cnee_match.group(2).strip())
+                    # Record the position of CNEE: for splitting subsequent lines
+                    cnee_pos = line.upper().find('CNEE')
+                    if cnee_pos > 0:
+                        cnee_column_pos = cnee_pos
+                    collecting_addresses = True
+                    continue
+
+                # Check for SHPR: alone on line
+                shpr_only = re.search(r"SHPR[:\s]+(.+)", line, re.IGNORECASE)
+                if shpr_only and 'CNEE' not in line.upper():
+                    shipper_lines.append(shpr_only.group(1).strip())
+                    collecting_addresses = True
+                    continue
+
+                # Check for CNEE: alone on line
+                cnee_only = re.search(r"CNEE[:\s]+(.+)", line, re.IGNORECASE)
+                if cnee_only:
+                    consignee_lines.append(cnee_only.group(1).strip())
+                    collecting_addresses = True
+                    continue
+
+                # Collect continuation lines when in address collection mode
+                if collecting_addresses and current_awb:
+                    line_stripped = line.strip()
+
+                    # Skip charge lines and other non-address content
+                    skip_prefixes = ("INSURANCE", "PREMIUM", "DEMAND", "FUEL", "GOGREEN",
+                                    "PROD ", "REFERENCE", "___", "---", "DATE:", "TOTAL")
+                    if any(line_stripped.upper().startswith(p) for p in skip_prefixes):
                         continue
 
-                    # Stop collecting at Sub Total (end of AWB block)
-                    if 'Sub Total' in line or 'Sub  Total' in line:
-                        save_awb_addresses(current_awb, shipper_lines, consignee_lines)
-                        shipper_lines = []
-                        consignee_lines = []
-                        collecting_addresses = False
-                        cnee_column_pos = None
+                    # Skip empty lines
+                    if not line_stripped:
                         continue
 
-                    # Check for SHPR: and CNEE: line (start of address block)
-                    # Format: "SHPR:     LIDIA NEVES                    CNEE:     ANNIE EFFEL"
-                    shpr_cnee_match = re.search(r"SHPR[:\s]+(.+?)\s{4,}CNEE[:\s]+(.+)", line, re.IGNORECASE)
-                    if shpr_cnee_match:
-                        shipper_lines.append(shpr_cnee_match.group(1).strip())
-                        consignee_lines.append(shpr_cnee_match.group(2).strip())
-                        # Record the position of CNEE: for splitting subsequent lines
-                        cnee_pos = line.upper().find('CNEE')
-                        if cnee_pos > 0:
-                            cnee_column_pos = cnee_pos
-                        collecting_addresses = True
-                        continue
+                    # Split line into shipper (left) and consignee (right) columns
+                    # Use the recorded CNEE column position or fall back to whitespace detection
+                    if cnee_column_pos and len(line) >= cnee_column_pos:
+                        left_part = line[:cnee_column_pos].strip()
+                        right_part = line[cnee_column_pos:].strip()
 
-                    # Check for SHPR: alone on line
-                    shpr_only = re.search(r"SHPR[:\s]+(.+)", line, re.IGNORECASE)
-                    if shpr_only and 'CNEE' not in line.upper():
-                        shipper_lines.append(shpr_only.group(1).strip())
-                        collecting_addresses = True
-                        continue
+                        # Clean up CNEE: prefix if still present
+                        right_part = re.sub(r'^CNEE[:\s]*', '', right_part, flags=re.IGNORECASE).strip()
 
-                    # Check for CNEE: alone on line
-                    cnee_only = re.search(r"CNEE[:\s]+(.+)", line, re.IGNORECASE)
-                    if cnee_only:
-                        consignee_lines.append(cnee_only.group(1).strip())
-                        collecting_addresses = True
-                        continue
-
-                    # Collect continuation lines when in address collection mode
-                    if collecting_addresses and current_awb:
-                        line_stripped = line.strip()
-
-                        # Skip charge lines and other non-address content
-                        skip_prefixes = ("INSURANCE", "PREMIUM", "DEMAND", "FUEL", "GOGREEN",
-                                        "PROD ", "REFERENCE", "___", "---", "DATE:", "TOTAL")
-                        if any(line_stripped.upper().startswith(p) for p in skip_prefixes):
-                            continue
-
-                        # Skip empty lines
-                        if not line_stripped:
-                            continue
-
-                        # Split line into shipper (left) and consignee (right) columns
-                        # Use the recorded CNEE column position or fall back to whitespace detection
-                        if cnee_column_pos and len(line) >= cnee_column_pos:
-                            left_part = line[:cnee_column_pos].strip()
-                            right_part = line[cnee_column_pos:].strip()
-
-                            # Clean up CNEE: prefix if still present
-                            right_part = re.sub(r'^CNEE[:\s]*', '', right_part, flags=re.IGNORECASE).strip()
-
+                        if left_part:
+                            shipper_lines.append(left_part)
+                        if right_part:
+                            consignee_lines.append(right_part)
+                    else:
+                        # Fallback: split by large whitespace gap (10+ spaces)
+                        parts = re.split(r'\s{10,}', line)
+                        if len(parts) >= 2:
+                            left_part = parts[0].strip()
+                            right_part = parts[-1].strip()
                             if left_part:
                                 shipper_lines.append(left_part)
                             if right_part:
                                 consignee_lines.append(right_part)
-                        else:
-                            # Fallback: split by large whitespace gap (10+ spaces)
-                            parts = re.split(r'\s{10,}', line)
-                            if len(parts) >= 2:
-                                left_part = parts[0].strip()
-                                right_part = parts[-1].strip()
-                                if left_part:
-                                    shipper_lines.append(left_part)
-                                if right_part:
-                                    consignee_lines.append(right_part)
-                            elif len(parts) == 1 and parts[0].strip():
-                                # Single column - check if it's indented (likely consignee only)
-                                leading_spaces = len(line) - len(line.lstrip())
-                                if leading_spaces > 40:
-                                    # Heavily indented = consignee column
-                                    consignee_lines.append(parts[0].strip())
-                                else:
-                                    # Less indented = could be shipper
-                                    shipper_lines.append(parts[0].strip())
+                        elif len(parts) == 1 and parts[0].strip():
+                            # Single column - check if it's indented (likely consignee only)
+                            leading_spaces = len(line) - len(line.lstrip())
+                            if leading_spaces > 40:
+                                # Heavily indented = consignee column
+                                consignee_lines.append(parts[0].strip())
+                            else:
+                                # Less indented = could be shipper
+                                shipper_lines.append(parts[0].strip())
 
-                # Save last AWB's data
-                save_awb_addresses(current_awb, shipper_lines, consignee_lines)
+            # Save last AWB's data
+            save_awb_addresses(current_awb, shipper_lines, consignee_lines)
 
-                # Map product code to service type
-                product_to_service = {
-                    'P': 'EXPRESS WORLDWIDE',
-                    'D': 'EXPRESS WORLDWIDE DOC',
-                    'X': 'EXPRESS ENVELOPE',
-                    'B': 'BREAKBULK EXPRESS',
-                    'K': 'EXPRESS 9:00',
-                    'E': 'EXPRESS 12:00',
-                    'Y': 'EXPRESS 12:00 DOC',
-                    'T': 'EXPRESS 10:30',
-                    'N': 'DOMESTIC EXPRESS',
-                    'G': 'ECONOMY SELECT',
-                    'W': 'ECONOMY SELECT DOC',
-                }
-                for awb, entry in awb_data_map.items():
-                    if entry.get("product_code") and entry["product_code"] in product_to_service:
-                        entry["service_type"] = product_to_service[entry["product_code"]]
+            # Map product code to service type
+            product_to_service = {
+                'P': 'EXPRESS WORLDWIDE',
+                'D': 'EXPRESS WORLDWIDE DOC',
+                'X': 'EXPRESS ENVELOPE',
+                'B': 'BREAKBULK EXPRESS',
+                'K': 'EXPRESS 9:00',
+                'E': 'EXPRESS 12:00',
+                'Y': 'EXPRESS 12:00 DOC',
+                'T': 'EXPRESS 10:30',
+                'N': 'DOMESTIC EXPRESS',
+                'G': 'ECONOMY SELECT',
+                'W': 'ECONOMY SELECT DOC',
+            }
+            for awb, entry in awb_data_map.items():
+                if entry.get("product_code") and entry["product_code"] in product_to_service:
+                    entry["service_type"] = product_to_service[entry["product_code"]]
 
-                # Convert to list and log results
-                result["awb_entries"] = list(awb_data_map.values())
+            # Convert to list and log results
+            result["awb_entries"] = list(awb_data_map.values())
 
-                if result["total_usd"] is not None:
-                    subtotal_sum = sum(
-                        entry.get("total_amount") or 0 for entry in result["awb_entries"]
+            if result["total_usd"] is not None:
+                subtotal_sum = sum(
+                    entry.get("total_amount") or 0 for entry in result["awb_entries"]
+                )
+                if subtotal_sum and abs(subtotal_sum - result["total_usd"]) > 1.0:
+                    logger.warning(
+                        "[OB] Total USD mismatch: header=%s vs sum=%s",
+                        result["total_usd"],
+                        round(subtotal_sum, 2)
                     )
-                    if subtotal_sum and abs(subtotal_sum - result["total_usd"]) > 1.0:
-                        logger.warning(
-                            "[OB] Total USD mismatch: header=%s vs sum=%s",
-                            result["total_usd"],
-                            round(subtotal_sum, 2)
-                        )
 
-                logger.info(f"[OB] Parsed {len(result['awb_entries'])} AWB entries:")
-                for entry in result["awb_entries"]:
-                    logger.info(f"  - AWB {entry['awb_number']}: {entry.get('total_amount')} USD, "
-                               f"SHPR: {entry.get('shipper_name')}, CNEE: {entry.get('consignee_name')}")
+            logger.info(f"[OB] Parsed {len(result['awb_entries'])} AWB entries:")
+            for entry in result["awb_entries"]:
+                logger.info(f"  - AWB {entry['awb_number']}: {entry.get('total_amount')} USD, "
+                           f"SHPR: {entry.get('shipper_name')}, CNEE: {entry.get('consignee_name')}")
 
         except Exception as e:
             logger.error(f"[OB] Error parsing {pdf_path}: {e}")
@@ -974,7 +984,7 @@ def test_parser():
         print(f"Found {len(entries)} AWB entries:")
         for entry in entries:
             print(f"  AWB {entry['awb_number']}: {entry['origin']} -> {entry['destination']}, "
-                  f"{entry['weight']}kg, Total: {entry['total_amount']}")
+              f"{entry['weight']}kg, Total: {entry['total_amount']}")
     else:
         print("Unknown document type, extracting AWBs...")
         with pdfplumber.open(pdf_path) as pdf:
