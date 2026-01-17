@@ -226,8 +226,8 @@ class OdooClient:
         invoice_number = await invoice_link.inner_text()
         invoice_number = invoice_number.strip()
 
-        # Filter by type if specified
-        if invoice_type == "fret" and not invoice_number.startswith("DHL"):
+        # Filter by type if specified (DHL and RDHL are both FRET invoices)
+        if invoice_type == "fret" and not (invoice_number.startswith("DHL") or invoice_number.startswith("RDHL")):
             return None
         if invoice_type == "fddq" and not invoice_number.startswith("FDDQ"):
             return None

@@ -567,11 +567,11 @@ async def fast_sync_fddq(
                 "args": [odoo_id, fddq.invoice_number]
             })
 
-        # Queue attached documents (declaration, invoice PDFs)
+        # Queue attached documents (all FDDQ documents except OB/IB which are FRET-specific)
         for doc_data in details.get("documents", []):
             doc_type = doc_data.get("type", "OTHER")
-            # Only process FDDQ-relevant document types
-            if doc_type not in ("declaration", "fddq_invoice"):
+            # Skip OB/IB documents which are FRET-specific
+            if doc_type in ("OB", "IB"):
                 continue
 
             # Check if document already exists
