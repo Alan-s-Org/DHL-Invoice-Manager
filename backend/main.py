@@ -2736,10 +2736,16 @@ async def list_all_invoices(
         fret_query = db.query(FretInvoice)
 
         if search:
+            # Search in invoice number, partner name, or AWB numbers (via documents)
+            awb_subquery = db.query(FretDocument.fret_invoice_id).join(
+                AwbEntry, AwbEntry.fret_document_id == FretDocument.id
+            ).filter(AwbEntry.awb_number.contains(search)).distinct()
+
             fret_query = fret_query.filter(
                 or_(
                     FretInvoice.invoice_number.contains(search),
-                    FretInvoice.partner_name.contains(search)
+                    FretInvoice.partner_name.contains(search),
+                    FretInvoice.id.in_(awb_subquery)
                 )
             )
         if status:
