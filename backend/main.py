@@ -804,9 +804,10 @@ async def run_sync_task_with_progress(sync_log_id: int):
                     if inv_data.get("due_date"):
                         existing.due_date = inv_data.get("due_date")
 
-                    # FIX: If amount is missing, try to download and parse PDF
-                    if existing.amount is None and inv_data.get("odoo_id"):
-                        logger.info(f"[SYNC] FRET {existing.invoice_number} has no amount, attempting to parse PDF...")
+                    # FIX: If data is missing (PDF or amount), try to download and parse
+                    needs_data = not existing.pdf_path or existing.amount is None
+                    if needs_data and inv_data.get("odoo_id"):
+                        logger.info(f"[SYNC] FRET {existing.invoice_number} missing data (pdf={bool(existing.pdf_path)}, amount={existing.amount}), attempting to fix...")
                         try:
                             # Download PDF if not already present
                             if not existing.pdf_path:
@@ -817,7 +818,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
                                 existing.pdf_path = pdf_path
 
                             # Parse Antelope invoice PDF for amounts
-                            if existing.pdf_path:
+                            if existing.pdf_path and existing.amount is None:
                                 parsed = PdfParser.parse_antelope_invoice(existing.pdf_path)
                                 if parsed.get("total_eur"):
                                     existing.amount = parsed["total_eur"]
@@ -827,7 +828,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
                                 if parsed.get("sequence_number") and not existing.sequence_number:
                                     existing.sequence_number = parsed["sequence_number"]
                         except Exception as e:
-                            logger.warning(f"[SYNC] Failed to parse PDF for {existing.invoice_number}: {e}")
+                            logger.warning(f"[SYNC] Failed to fix FRET {existing.invoice_number}: {e}")
 
                     db.commit()
                     fret_updated += 1
@@ -951,6 +952,35 @@ async def run_sync_task_with_progress(sync_log_id: int):
                         existing.invoice_date = inv_data.get("invoice_date")
                     if inv_data.get("due_date"):
                         existing.due_date = inv_data.get("due_date")
+
+                    # FIX: If data is missing, try to download and parse PDF
+                    needs_data = not existing.pdf_path or not existing.awb_number or existing.amount is None
+                    if needs_data and inv_data.get("odoo_id"):
+                        logger.info(f"[SYNC] FDDQ {existing.invoice_number} missing data (pdf={bool(existing.pdf_path)}, awb={bool(existing.awb_number)}, amount={existing.amount}), attempting to fix...")
+                        try:
+                            # Download PDF if not already present
+                            if not existing.pdf_path:
+                                pdf_path = await client.download_invoice_pdf(
+                                    inv_data["odoo_id"],
+                                    inv_data["invoice_number"]
+                                )
+                                existing.pdf_path = pdf_path
+
+                            # Parse FDDQ PDF for amounts and AWB
+                            if existing.pdf_path and (not existing.awb_number or existing.amount is None):
+                                parsed = PdfParser.parse_fddq(existing.pdf_path)
+                                if parsed.get("total_amount") is not None and existing.amount is None:
+                                    existing.amount = parsed["total_amount"]
+                                if parsed.get("awb_number") and not existing.awb_number:
+                                    existing.awb_number = parsed["awb_number"]
+                                if parsed.get("ddq_reference") and not existing.ddq_reference:
+                                    existing.ddq_reference = parsed["ddq_reference"]
+                                if parsed.get("customs_value") and not existing.customs_value:
+                                    existing.customs_value = parsed["customs_value"]
+                                logger.info(f"[SYNC] FDDQ {existing.invoice_number} fixed: amount={existing.amount}€, AWB={existing.awb_number}")
+                        except Exception as e:
+                            logger.warning(f"[SYNC] Failed to fix FDDQ {existing.invoice_number}: {e}")
+
                     db.commit()
                     fddq_updated += 1
                 else:
@@ -1201,22 +1231,17 @@ async def run_fetch_only_task(sync_log_id: int):
                 if existing:
                     existing.odoo_status = inv_data.get("status")
                     existing.status = compute_invoice_status(db, "fret", existing.id, inv_data.get("status"))
-                    # Don't update amount from Odoo - use parsed PDF amounts only
 
-                    # FIX: If amount is missing, try to download and parse PDF
-                    if existing.amount is None and inv_data.get("odoo_id"):
-                        logger.info(f"[FETCH] FRET {existing.invoice_number} has no amount, attempting to parse PDF...")
+                    # FIX: If data is missing (PDF or amount), try to download and parse
+                    needs_data = not existing.pdf_path or existing.amount is None
+                    if needs_data and inv_data.get("odoo_id"):
+                        logger.info(f"[FETCH] FRET {existing.invoice_number} missing data (pdf={bool(existing.pdf_path)}, amount={existing.amount}), attempting to fix...")
                         try:
-                            # Download PDF if not already present
                             if not existing.pdf_path:
-                                pdf_path = await client.download_invoice_pdf(
-                                    inv_data["odoo_id"],
-                                    inv_data["invoice_number"]
-                                )
+                                pdf_path = await client.download_invoice_pdf(inv_data["odoo_id"], inv_data["invoice_number"])
                                 existing.pdf_path = pdf_path
 
-                            # Parse Antelope invoice PDF for amounts
-                            if existing.pdf_path:
+                            if existing.pdf_path and existing.amount is None:
                                 parsed = PdfParser.parse_antelope_invoice(existing.pdf_path)
                                 if parsed.get("total_eur"):
                                     existing.amount = parsed["total_eur"]
@@ -1226,7 +1251,7 @@ async def run_fetch_only_task(sync_log_id: int):
                                 if parsed.get("sequence_number") and not existing.sequence_number:
                                     existing.sequence_number = parsed["sequence_number"]
                         except Exception as e:
-                            logger.warning(f"[FETCH] Failed to parse PDF for {existing.invoice_number}: {e}")
+                            logger.warning(f"[FETCH] Failed to fix FRET {existing.invoice_number}: {e}")
 
                     db.commit()
                 else:
@@ -1307,7 +1332,30 @@ async def run_fetch_only_task(sync_log_id: int):
                 if existing:
                     existing.odoo_status = inv_data.get("status")
                     existing.status = compute_invoice_status(db, "fddq", existing.id, inv_data.get("status"))
-                    # Don't update amount from Odoo - use parsed PDF amounts only
+
+                    # FIX: If data is missing, try to download and parse PDF
+                    needs_data = not existing.pdf_path or not existing.awb_number or existing.amount is None
+                    if needs_data and inv_data.get("odoo_id"):
+                        logger.info(f"[FETCH] FDDQ {existing.invoice_number} missing data, attempting to fix...")
+                        try:
+                            if not existing.pdf_path:
+                                pdf_path = await client.download_invoice_pdf(inv_data["odoo_id"], inv_data["invoice_number"])
+                                existing.pdf_path = pdf_path
+
+                            if existing.pdf_path and (not existing.awb_number or existing.amount is None):
+                                parsed = PdfParser.parse_fddq(existing.pdf_path)
+                                if parsed.get("total_amount") is not None and existing.amount is None:
+                                    existing.amount = parsed["total_amount"]
+                                if parsed.get("awb_number") and not existing.awb_number:
+                                    existing.awb_number = parsed["awb_number"]
+                                if parsed.get("ddq_reference") and not existing.ddq_reference:
+                                    existing.ddq_reference = parsed["ddq_reference"]
+                                if parsed.get("customs_value") and not existing.customs_value:
+                                    existing.customs_value = parsed["customs_value"]
+                                logger.info(f"[FETCH] FDDQ {existing.invoice_number} fixed: amount={existing.amount}€, AWB={existing.awb_number}")
+                        except Exception as e:
+                            logger.warning(f"[FETCH] Failed to fix FDDQ {existing.invoice_number}: {e}")
+
                     db.commit()
                 else:
                     fddq = FddqInvoice(
