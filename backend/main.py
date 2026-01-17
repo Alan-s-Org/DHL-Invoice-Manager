@@ -1521,9 +1521,9 @@ def list_fret_invoices(
         total_fddq_amount = sum(f.amount or 0 for f in matched_fddq)
 
         # FretInvoice.amount contains EUR (from Antelope PDF total_eur)
-        # If amount is NULL but PDF exists, re-parse it
+        # If amount is NULL or 0 but PDF exists, re-parse it
         amount_eur = float(inv.amount) if inv.amount else None
-        if amount_eur is None and inv.pdf_path:
+        if (amount_eur is None or amount_eur == 0) and inv.pdf_path:
             try:
                 parsed = PdfParser.parse_antelope_invoice(inv.pdf_path)
                 if parsed.get("total_eur"):
@@ -2453,9 +2453,9 @@ async def list_all_invoices(
                         awb_numbers.append(awb.awb_number)
 
             # FretInvoice.amount contains EUR (from Antelope PDF total_eur)
-            # If amount is NULL but PDF exists, re-parse it
+            # If amount is NULL or 0 but PDF exists, re-parse it
             amount_eur = float(inv.amount) if inv.amount else None
-            if amount_eur is None and inv.pdf_path:
+            if (amount_eur is None or amount_eur == 0) and inv.pdf_path:
                 try:
                     parsed = PdfParser.parse_antelope_invoice(inv.pdf_path)
                     if parsed.get("total_eur"):
@@ -2889,6 +2889,95 @@ def debug_fddq_pdf(invoice_id: int, db: Session = Depends(get_db)):
         }
     except Exception as e:
         return {"error": str(e), "path": str(pdf_path)}
+
+
+@app.get("/api/debug/fret/{invoice_id}")
+def debug_fret_pdf(invoice_id: int, db: Session = Depends(get_db)):
+    """Debug: View raw text extracted from a FRET (Antelope) PDF and test parsing."""
+    import pdfplumber
+
+    fret = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
+    if not fret:
+        raise HTTPException(status_code=404, detail="FRET invoice not found")
+
+    result = {
+        "invoice_number": fret.invoice_number,
+        "current_amount": float(fret.amount) if fret.amount else None,
+        "pdf_path": fret.pdf_path,
+        "exchange_rate": float(fret.exchange_rate) if fret.exchange_rate else None,
+    }
+
+    if not fret.pdf_path:
+        result["error"] = "No PDF path set for this invoice"
+        return result
+
+    pdf_path = Path(fret.pdf_path)
+    if not pdf_path.exists():
+        result["error"] = f"PDF file not found at: {pdf_path}"
+        return result
+
+    try:
+        with pdfplumber.open(pdf_path) as pdf:
+            text = ""
+            for i, page in enumerate(pdf.pages):
+                page_text = page.extract_text() or ""
+                text += f"\n=== PAGE {i+1} ===\n{page_text}"
+
+        result["raw_text"] = text
+        result["text_length"] = len(text)
+
+        # Test the Antelope parser
+        parsed = PdfParser.parse_antelope_invoice(str(pdf_path))
+        result["parsed_data"] = {
+            "total_eur": parsed.get("total_eur"),
+            "exchange_rate": parsed.get("exchange_rate"),
+            "sequence_number": parsed.get("sequence_number"),
+            "shipment_count": parsed.get("shipment_count"),
+            "payment_date": parsed.get("payment_date").isoformat() if parsed.get("payment_date") else None,
+            "amount_due": parsed.get("amount_due"),
+        }
+
+        # Find Total patterns in text
+        import re
+        total_patterns = [
+            (r"(?:^|\n)\s*Total\s+([\d\s,\.]+)\s*€", "Standalone Total"),
+            (r"[Tt]otal\s+([\d\s,\.]+)\s*€", "Any Total with €"),
+        ]
+        found_totals = []
+        for pattern, desc in total_patterns:
+            matches = re.findall(pattern, text, re.MULTILINE)
+            if matches:
+                found_totals.append({"pattern": desc, "matches": matches})
+        result["found_totals"] = found_totals
+
+        return result
+    except Exception as e:
+        result["error"] = str(e)
+        return result
+
+
+@app.get("/api/debug/fret-list")
+def debug_fret_list(limit: int = 10, db: Session = Depends(get_db)):
+    """Debug: List FRET invoices with their PDF and amount status."""
+    frets = db.query(FretInvoice).order_by(FretInvoice.invoice_date.desc()).limit(limit).all()
+
+    result = []
+    for fret in frets:
+        result.append({
+            "id": fret.id,
+            "invoice_number": fret.invoice_number,
+            "amount": float(fret.amount) if fret.amount else None,
+            "pdf_path": fret.pdf_path,
+            "has_pdf": bool(fret.pdf_path),
+            "pdf_exists": Path(fret.pdf_path).exists() if fret.pdf_path else False,
+        })
+
+    return {
+        "total_fret": db.query(FretInvoice).count(),
+        "with_pdf_path": db.query(FretInvoice).filter(FretInvoice.pdf_path.isnot(None)).count(),
+        "with_amount": db.query(FretInvoice).filter(FretInvoice.amount.isnot(None), FretInvoice.amount > 0).count(),
+        "invoices": result
+    }
 
 
 @app.post("/api/reparse")
