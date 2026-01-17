@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { startSync, startFetchOnly, startMatchParse, startFastSync, cancelSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync, subscribeReparseProgress } from '../api'
+import { startSync, startFetchOnly, startMatchParse, startFastSync, cancelSync, resetSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync, subscribeReparseProgress } from '../api'
 
 function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const [syncId, setSyncId] = useState(null)
@@ -209,11 +209,25 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     (syncId && progress?.phase !== 'completed' && progress?.phase !== 'error' && progress?.phase !== 'cancelled')
   const progressPercent = progress?.progress_percent || 0
 
-  // Cancel sync mutation
+  // Cancel sync mutation - tries cancel first, then force reset if needed
   const cancelMutation = useMutation({
-    mutationFn: cancelSync,
-    onSuccess: () => {
-      // The SSE will handle the UI update when cancelled phase is received
+    mutationFn: async () => {
+      const result = await cancelSync()
+      // If cancel says no sync running, force reset to clear stale state
+      if (!result.success) {
+        console.log('Cancel returned false, forcing reset...')
+        return resetSync()
+      }
+      return result
+    },
+    onSuccess: (result) => {
+      // If we did a reset, clear UI immediately
+      if (result.db_tasks_cancelled !== undefined) {
+        queryClient.invalidateQueries()
+        setSyncId(null)
+        setProgress(null)
+      }
+      // Otherwise SSE will handle the UI update when cancelled phase is received
     },
     onError: (err) => {
       console.error('Cancel error:', err)
