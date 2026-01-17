@@ -2323,6 +2323,130 @@ def toggle_fddq_standalone(invoice_id: int, standalone: bool, db: Session = Depe
     }
 
 
+@app.post("/api/invoices/fddq/{invoice_id}/resync-documents")
+async def resync_fddq_documents(invoice_id: int, db: Session = Depends(get_db)):
+    """
+    Manually resync documents for a specific FDDQ invoice.
+
+    This fetches document links from Odoo and downloads any missing documents.
+    Useful when:
+    - Documents were added to Odoo after initial sync
+    - The initial sync missed documents
+    - You want to refresh documents without running a full sync
+    """
+    from .odoo_client import OdooClient, ODOO_URL
+
+    fddq = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+    if not fddq:
+        raise HTTPException(status_code=404, detail="FDDQ invoice not found")
+
+    if not fddq.odoo_id:
+        raise HTTPException(status_code=400, detail="Invoice has no Odoo ID")
+
+    result = {
+        "invoice_id": invoice_id,
+        "invoice_number": fddq.invoice_number,
+        "odoo_id": fddq.odoo_id,
+        "documents_found": 0,
+        "documents_already_exist": 0,
+        "documents_downloaded": 0,
+        "documents_failed": 0,
+        "details": []
+    }
+
+    client = OdooClient()
+    try:
+        await client.ensure_connected()
+
+        # Get invoice details from Odoo (includes document links)
+        details = await client.get_invoice_details(fddq.odoo_id)
+
+        if not details:
+            raise HTTPException(status_code=500, detail="Failed to fetch invoice details from Odoo")
+
+        documents = details.get("documents", [])
+        result["documents_found"] = len(documents)
+
+        for doc_data in documents:
+            doc_name = doc_data.get("name", "")
+            doc_url = doc_data.get("url", "")
+            doc_type = doc_data.get("type", "OTHER")
+
+            # Skip OB/IB documents (FRET-specific)
+            if doc_type in ("OB", "IB"):
+                result["details"].append({
+                    "name": doc_name,
+                    "status": "skipped",
+                    "reason": "FRET-specific document type"
+                })
+                continue
+
+            # Check if document already exists in DB
+            existing_doc = db.query(FddqDocument).filter(
+                FddqDocument.fddq_invoice_id == fddq.id,
+                FddqDocument.document_name == doc_name
+            ).first()
+
+            if existing_doc and existing_doc.pdf_path and Path(existing_doc.pdf_path).exists():
+                result["documents_already_exist"] += 1
+                result["details"].append({
+                    "name": doc_name,
+                    "status": "exists",
+                    "path": existing_doc.pdf_path
+                })
+                continue
+
+            # Create or get document record
+            if not existing_doc:
+                doc = FddqDocument(
+                    fddq_invoice_id=fddq.id,
+                    document_name=doc_name,
+                    document_type=doc_type,
+                )
+                db.add(doc)
+                db.flush()
+            else:
+                doc = existing_doc
+
+            # Download the document
+            try:
+                pdf_path = await client.download_pdf(
+                    doc_url,
+                    doc_name,
+                    f"fddq/{fddq.invoice_number}"
+                )
+                doc.pdf_path = pdf_path
+                db.commit()
+                result["documents_downloaded"] += 1
+                result["details"].append({
+                    "name": doc_name,
+                    "status": "downloaded",
+                    "path": pdf_path
+                })
+            except Exception as e:
+                result["documents_failed"] += 1
+                result["details"].append({
+                    "name": doc_name,
+                    "status": "failed",
+                    "error": str(e)
+                })
+                logger.error(f"Failed to download document {doc_name} for FDDQ {fddq.invoice_number}: {e}")
+
+        db.commit()
+        return result
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error resyncing documents for FDDQ {fddq.invoice_number}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        try:
+            await client.close()
+        except Exception:
+            pass
+
+
 # ============== PDF Download Endpoints ==============
 
 @app.get("/api/pdf/fret/{invoice_id}")
