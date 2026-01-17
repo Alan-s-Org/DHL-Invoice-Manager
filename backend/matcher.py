@@ -243,7 +243,33 @@ class InvoiceMatcher:
             ).first()
 
             if existing:
-                continue  # Skip existing entries in fast sync
+                # Update existing entry with address data if available
+                # This ensures addresses are preserved even after container restarts
+                if data.get("shipper_name"):
+                    existing.shipper_name = data["shipper_name"]
+                if data.get("shipper_address"):
+                    existing.shipper_address = data["shipper_address"]
+                if data.get("shipper_city"):
+                    existing.shipper_city = data["shipper_city"]
+                if data.get("shipper_country"):
+                    existing.shipper_country = data["shipper_country"]
+                if data.get("consignee_name"):
+                    existing.consignee_name = data["consignee_name"]
+                if data.get("consignee_address"):
+                    existing.consignee_address = data["consignee_address"]
+                if data.get("consignee_city"):
+                    existing.consignee_city = data["consignee_city"]
+                if data.get("consignee_country"):
+                    existing.consignee_country = data["consignee_country"]
+                if data.get("description"):
+                    existing.description = data["description"]
+                if data.get("reference"):
+                    existing.reference = data["reference"]
+                if data.get("service_type"):
+                    existing.service_type = data["service_type"]
+                if data.get("product_code"):
+                    existing.product_code = data["product_code"]
+                continue
 
             # Parse date (DD/MM format with intelligent year selection)
             # Uses invoice date as reference when available for accurate year

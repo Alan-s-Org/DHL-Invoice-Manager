@@ -101,14 +101,23 @@ def migrate_existing_data():
                     awb_entry.shipper_name, awb_entry.shipper_address,
                     awb_entry.consignee_name, awb_entry.consignee_address
                 )
-                shipment.shipper_name = awb_entry.shipper_name
-                shipment.shipper_address = awb_entry.shipper_address
-                shipment.shipper_city = awb_entry.shipper_city
-                shipment.shipper_country = awb_entry.shipper_country
-                shipment.consignee_name = awb_entry.consignee_name
-                shipment.consignee_address = awb_entry.consignee_address
-                shipment.consignee_city = awb_entry.consignee_city
-                shipment.consignee_country = awb_entry.consignee_country
+                # Only update address fields if they have values (preserve existing data)
+                if awb_entry.shipper_name:
+                    shipment.shipper_name = awb_entry.shipper_name
+                if awb_entry.shipper_address:
+                    shipment.shipper_address = awb_entry.shipper_address
+                if awb_entry.shipper_city:
+                    shipment.shipper_city = awb_entry.shipper_city
+                if awb_entry.shipper_country:
+                    shipment.shipper_country = awb_entry.shipper_country
+                if awb_entry.consignee_name:
+                    shipment.consignee_name = awb_entry.consignee_name
+                if awb_entry.consignee_address:
+                    shipment.consignee_address = awb_entry.consignee_address
+                if awb_entry.consignee_city:
+                    shipment.consignee_city = awb_entry.consignee_city
+                if awb_entry.consignee_country:
+                    shipment.consignee_country = awb_entry.consignee_country
                 shipment.pieces = awb_entry.pieces
                 shipment.weight_kg = awb_entry.weight
                 shipment.service_type = awb_entry.service_type

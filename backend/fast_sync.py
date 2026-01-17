@@ -416,6 +416,33 @@ async def fast_sync_fret(
         db.commit()
         logger.info(f"[PARSE] {parsed_count}/{len(ob_docs)} documents OB/IB parsés avec succès")
 
+    # Phase 7: Update addresses for ALL parsed OB documents
+    # This ensures addresses are always up-to-date even after parser improvements
+    all_ob_docs = db.query(FretDocument).filter(
+        FretDocument.pdf_path.isnot(None),
+        FretDocument.parsed == True
+    ).all()
+
+    if all_ob_docs:
+        logger.info(f"[ADDR] Updating addresses for {len(all_ob_docs)} parsed OB/IB documents...")
+        all_ob_paths = [doc.pdf_path for doc in all_ob_docs]
+        addr_parse_results = parse_pdfs_parallel(all_ob_paths, "ob")
+
+        from .matcher import InvoiceMatcher
+        matcher = InvoiceMatcher(db)
+
+        addr_updated = 0
+        for doc in all_ob_docs:
+            result = addr_parse_results.get(doc.pdf_path)
+            if result and result.get("data"):
+                data = result["data"]
+                # store_ob_awb_entries now updates addresses for existing entries
+                matcher.store_ob_awb_entries(doc, data)
+                addr_updated += 1
+
+        db.commit()
+        logger.info(f"[ADDR] Updated addresses for {addr_updated}/{len(all_ob_docs)} documents")
+
     return stats
 
 
