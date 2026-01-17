@@ -4,10 +4,12 @@ import re
 import asyncio
 import json
 import logging
+import mimetypes
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 from contextlib import asynccontextmanager
+from urllib.parse import quote
 
 from fastapi import FastAPI, Depends, HTTPException, Query, BackgroundTasks, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
@@ -2499,30 +2501,62 @@ def download_document_pdf(document_id: int, db: Session = Depends(get_db)):
     if not path.exists():
         raise HTTPException(status_code=404, detail="Document file not found")
 
+    # Detect media type from file extension
+    media_type, _ = mimetypes.guess_type(str(path))
+    if not media_type:
+        media_type = "application/octet-stream"
+
+    # Properly encode filename for Content-Disposition header
+    filename = doc.document_name or path.name
+    encoded_filename = quote(filename)
+
     return FileResponse(
         path,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f"inline; filename=\"{doc.document_name}\""}
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f"inline; filename=\"{encoded_filename}\"; filename*=UTF-8''{encoded_filename}"
+        }
     )
 
 
 @app.get("/api/pdf/fddq-document/{document_id}")
 def download_fddq_document_pdf(document_id: int, db: Session = Depends(get_db)):
     """Download FDDQ attached document (declaration or invoice PDF)."""
-    doc = db.query(FddqDocument).filter(FddqDocument.id == document_id).first()
+    try:
+        doc = db.query(FddqDocument).filter(FddqDocument.id == document_id).first()
 
-    if not doc or not doc.pdf_path:
-        raise HTTPException(status_code=404, detail="Document not found")
+        if not doc:
+            raise HTTPException(status_code=404, detail=f"Document with id {document_id} not found in database")
 
-    path = Path(doc.pdf_path)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Document file not found")
+        if not doc.pdf_path:
+            raise HTTPException(status_code=404, detail=f"Document {doc.document_name} has no pdf_path set (file not downloaded)")
 
-    return FileResponse(
-        path,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f"inline; filename=\"{doc.document_name}\""}
-    )
+        path = Path(doc.pdf_path)
+        if not path.exists():
+            raise HTTPException(status_code=404, detail=f"Document file not found at: {doc.pdf_path}")
+
+        # Detect media type from file extension
+        media_type, _ = mimetypes.guess_type(str(path))
+        if not media_type:
+            media_type = "application/octet-stream"
+
+        # Properly encode filename for Content-Disposition header
+        filename = doc.document_name or path.name
+        # Use RFC 5987 encoding for non-ASCII characters
+        encoded_filename = quote(filename)
+
+        return FileResponse(
+            path,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f"inline; filename=\"{encoded_filename}\"; filename*=UTF-8''{encoded_filename}"
+            }
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error serving FDDQ document {document_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Error serving document: {str(e)}")
 
 
 # ============== AWB Endpoints ==============
