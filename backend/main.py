@@ -2244,6 +2244,29 @@ def get_fddq_invoice(invoice_id: int, db: Session = Depends(get_db)):
                 "invoice_date": fret.invoice_date.isoformat() if fret.invoice_date else None
             })
 
+    # Get payment proofs
+    proofs = db.query(PaymentProof).filter(
+        PaymentProof.invoice_type == "fddq",
+        PaymentProof.invoice_id == inv.id
+    ).all()
+    payment_proofs = [{
+        "id": p.id,
+        "filename": p.filename,
+        "file_type": p.file_type,
+        "uploaded_at": p.uploaded_at.isoformat() if p.uploaded_at else None
+    } for p in proofs]
+
+    # Get attached documents (declaration, invoice PDFs, AWB)
+    docs = db.query(FddqDocument).filter(
+        FddqDocument.fddq_invoice_id == inv.id
+    ).all()
+    documents = [{
+        "id": d.id,
+        "document_name": d.document_name,
+        "document_type": d.document_type,
+        "has_pdf": d.pdf_path is not None
+    } for d in docs]
+
     return {
         "invoice": {
             "id": inv.id,
@@ -2264,7 +2287,9 @@ def get_fddq_invoice(invoice_id: int, db: Session = Depends(get_db)):
             "consignee_address": inv.consignee_address,
             "payment_link": inv.payment_link
         },
-        "matched_fret": matched_fret
+        "matched_fret": matched_fret,
+        "documents": documents,
+        "payment_proofs": payment_proofs
     }
 
 
