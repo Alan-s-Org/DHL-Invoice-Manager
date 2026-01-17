@@ -337,6 +337,19 @@ async def cancel_sync():
     return {"success": False, "message": "Aucune synchronisation en cours"}
 
 
+@app.post("/api/sync/reset")
+async def reset_sync_state():
+    """Force reset the sync state when it gets stuck."""
+    was_syncing = sync_manager.is_syncing()
+    sync_manager._current_sync = None
+    sync_manager.clear_cancel()
+    return {
+        "success": True,
+        "was_syncing": was_syncing,
+        "message": "État de synchronisation réinitialisé"
+    }
+
+
 @app.post("/api/sync/fast")
 async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     """
@@ -352,6 +365,16 @@ async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get
         fast_sync_fddq
     )
     from .odoo_client import OdooClient
+    from .sync_manager import SyncProgress, SyncPhase
+
+    # Check if already syncing
+    if sync_manager.is_syncing():
+        current = sync_manager.get_current_sync()
+        return {
+            "status": "already_running",
+            "sync_id": current.sync_id if current else None,
+            "message": "Sync already in progress"
+        }
 
     start_time = time.time()
     logger.info("Starting fast parallel sync...")
@@ -364,6 +387,16 @@ async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get
     db.add(sync_log)
     db.commit()
     db.refresh(sync_log)
+
+    # Initialize sync progress for cancel support
+    progress = SyncProgress(
+        sync_id=sync_log.id,
+        phase=SyncPhase.CONNECTING,
+        message="Démarrage de la synchronisation rapide...",
+        started_at=datetime.utcnow().isoformat()
+    )
+    sync_manager._current_sync = progress
+    sync_manager.clear_cancel()
 
     try:
         async with OdooClient() as client:
@@ -404,6 +437,9 @@ async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get
         fddq_skipped = fddq_stats.get("skipped", 0)
         total_skipped = fret_skipped + fddq_skipped
 
+        # Clear sync state on success
+        sync_manager._current_sync = None
+
         return {
             "status": "success",
             "elapsed_seconds": round(elapsed, 2),
@@ -430,6 +466,7 @@ async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get
         sync_log.status = "cancelled"
         sync_log.completed_at = datetime.utcnow()
         db.commit()
+        sync_manager._current_sync = None
         sync_manager.clear_cancel()
         return {
             "status": "cancelled",
@@ -445,6 +482,7 @@ async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get
         sync_log.error_message = str(e)
         sync_log.completed_at = datetime.utcnow()
         db.commit()
+        sync_manager._current_sync = None
         sync_manager.clear_cancel()
 
         raise HTTPException(status_code=500, detail=str(e))
