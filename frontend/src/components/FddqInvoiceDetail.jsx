@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link } from 'react-router-dom'
-import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof } from '../api'
+import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
 
@@ -36,6 +36,18 @@ function FddqInvoiceDetail() {
     mutationFn: (proofId) => deletePaymentProof(proofId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['fddq-invoice', id] })
+    }
+  })
+
+  // Mutation for toggling standalone status (DDQ seule, sans FRET attendu)
+  const standaloneMutation = useMutation({
+    mutationFn: (standalone) => toggleFddqStandalone(id, standalone),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['fddq-invoice', id] })
+      queryClient.invalidateQueries({ queryKey: ['fddq-invoices'] })
+    },
+    onError: (error) => {
+      alert('Erreur: ' + error.message)
     }
   })
 
@@ -157,6 +169,30 @@ function FddqInvoiceDetail() {
               <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
                 {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
               </span>
+            </div>
+            <div>
+              <p className="text-sm text-gray-500">Facture FRET</p>
+              {invoice.is_matched ? (
+                <span className="text-green-600 font-medium">Matchee</span>
+              ) : invoice.standalone ? (
+                <button
+                  onClick={() => standaloneMutation.mutate(false)}
+                  disabled={standaloneMutation.isPending}
+                  className="text-blue-600 hover:underline font-medium disabled:opacity-50"
+                  title="Cliquez pour remettre en orpheline"
+                >
+                  {standaloneMutation.isPending ? 'En cours...' : 'DDQ seule'}
+                </button>
+              ) : (
+                <button
+                  onClick={() => standaloneMutation.mutate(true)}
+                  disabled={standaloneMutation.isPending}
+                  className="text-orange-500 hover:underline font-medium disabled:opacity-50"
+                  title="Cliquez pour marquer comme DDQ seule (sans FRET)"
+                >
+                  {standaloneMutation.isPending ? 'En cours...' : 'Orpheline - Marquer DDQ seule'}
+                </button>
+              )}
             </div>
             {invoice.payment_link && invoice.status !== 'paid' && (
               <div>

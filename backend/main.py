@@ -2058,8 +2058,10 @@ def get_fddq_invoice(invoice_id: int, db: Session = Depends(get_db)):
             "currency": inv.currency,
             "status": inv.status,
             "standalone": inv.standalone or False,
+            "is_matched": len(matched_fret) > 0,
             "shipper_name": inv.shipper_name,
-            "shipper_address": inv.shipper_address
+            "shipper_address": inv.shipper_address,
+            "payment_link": inv.payment_link
         },
         "matched_fret": matched_fret
     }
