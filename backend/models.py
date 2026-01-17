@@ -130,6 +130,8 @@ class FddqInvoice(Base):
     payment_link = Column(String(500))  # Payzen payment link from Odoo
     shipper_name = Column(String(200))
     shipper_address = Column(Text)
+    consignee_name = Column(String(200))  # Destinataire (from FDDQ PDF)
+    consignee_address = Column(Text)
     partner_name = Column(String(200))  # Client name
     odoo_id = Column(Integer)
     pdf_path = Column(String(500))

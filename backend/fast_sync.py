@@ -686,7 +686,16 @@ async def fast_sync_fddq(
                     fddq.amount = data["total_amount"]
                 if data.get("customs_value"):
                     fddq.customs_value = data["customs_value"]
-                logger.info(f"[PARSE] FDDQ {fddq.invoice_number}: AWB={data.get('awb_number')}, Montant={data.get('total_amount')}€")
+                # Shipper/consignee from FDDQ PDF (used when no FRET invoice)
+                if data.get("shipper_name"):
+                    fddq.shipper_name = data["shipper_name"]
+                if data.get("shipper_address"):
+                    fddq.shipper_address = data["shipper_address"]
+                if data.get("consignee_name"):
+                    fddq.consignee_name = data["consignee_name"]
+                if data.get("consignee_address"):
+                    fddq.consignee_address = data["consignee_address"]
+                logger.info(f"[PARSE] FDDQ {fddq.invoice_number}: AWB={data.get('awb_number')}, Montant={data.get('total_amount')}€, Exp={data.get('shipper_name')}")
                 parsed_count += 1
             else:
                 logger.warning(f"[PARSE] FDDQ {fddq.invoice_number}: Pas de données extraites")

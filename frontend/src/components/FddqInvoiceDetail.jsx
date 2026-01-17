@@ -211,6 +211,35 @@ function FddqInvoiceDetail() {
               </div>
             )}
           </div>
+
+          {/* Shipper/Consignee info - from FDDQ PDF */}
+          {(invoice.shipper_name || invoice.consignee_name) && (
+            <div className="mt-6 pt-6 border-t border-gray-200">
+              <h4 className="font-medium text-gray-700 mb-4">Adresses (extraites du PDF)</h4>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {/* Expediteur */}
+                {invoice.shipper_name && (
+                  <div className="bg-gray-50 rounded-lg p-4">
+                    <p className="text-sm font-medium text-gray-600 mb-2">Expediteur</p>
+                    <p className="font-medium">{invoice.shipper_name}</p>
+                    {invoice.shipper_address && (
+                      <p className="text-sm text-gray-600 mt-1">{invoice.shipper_address.replace(/ \| /g, ', ')}</p>
+                    )}
+                  </div>
+                )}
+                {/* Destinataire */}
+                {invoice.consignee_name && (
+                  <div className="bg-blue-50 rounded-lg p-4">
+                    <p className="text-sm font-medium text-blue-600 mb-2">Destinataire</p>
+                    <p className="font-medium">{invoice.consignee_name}</p>
+                    {invoice.consignee_address && (
+                      <p className="text-sm text-gray-600 mt-1">{invoice.consignee_address.replace(/ \| /g, ', ')}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

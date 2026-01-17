@@ -154,6 +154,8 @@ class PdfParser:
             "customs_value": None,
             "shipper_name": None,
             "shipper_address": None,
+            "consignee_name": None,
+            "consignee_address": None,
             "invoice_date": None,
         }
 
@@ -297,13 +299,45 @@ class PdfParser:
                 if customs_match:
                     result["customs_value"] = _parse_amount(customs_match.group(1))
 
-                # Extract shipper info - usually after "Expéditeur" or similar
-                shipper_match = re.search(
-                    r"[Ee]xp[eé]diteur[:\s]*([^\n]+)",
-                    text
+                # Extract shipper info - multi-line address after "Expéditeur:"
+                # Format on FDDQ invoices:
+                # Expéditeur:
+                # LIDIA PAULA DA COSTA NEVES LIDIA NEVES R ANTONIO
+                # SERGIO NR 26 PINDELO 3720-446 PT
+                shipper_block_match = re.search(
+                    r"[Ee]xp[eé]diteur[:\s]*\n?(.+?)(?=\n\s*\n|\n\s*Facture|\n\s*DDQ:|$)",
+                    text,
+                    re.DOTALL
                 )
-                if shipper_match:
-                    result["shipper_name"] = shipper_match.group(1).strip()
+                if shipper_block_match:
+                    shipper_lines = shipper_block_match.group(1).strip().split('\n')
+                    shipper_lines = [line.strip() for line in shipper_lines if line.strip()]
+                    if shipper_lines:
+                        result["shipper_name"] = shipper_lines[0]
+                        if len(shipper_lines) > 1:
+                            result["shipper_address"] = " | ".join(shipper_lines[1:])
+                        logger.debug(f"[FDDQ] Shipper: {result['shipper_name']}, Address: {result['shipper_address']}")
+
+                # Extract consignee (destinataire) - the block at top-right before "Expéditeur"
+                # Format:
+                # SAS SEAM - LAURENT EFFEL
+                # Rue du General de Gaulle
+                # Saint Barthélémy Gustavia 97133
+                # Saint Barthélémy
+                # This block appears before "Expéditeur:" in the text
+                consignee_match = re.search(
+                    r"(?:Saint-Barthélemy|97133\s+Saint-Barth[eé]lemy)\n\n(.+?)\n[Ee]xp[eé]diteur",
+                    text,
+                    re.DOTALL
+                )
+                if consignee_match:
+                    consignee_lines = consignee_match.group(1).strip().split('\n')
+                    consignee_lines = [line.strip() for line in consignee_lines if line.strip()]
+                    if consignee_lines:
+                        result["consignee_name"] = consignee_lines[0]
+                        if len(consignee_lines) > 1:
+                            result["consignee_address"] = " | ".join(consignee_lines[1:])
+                        logger.debug(f"[FDDQ] Consignee: {result['consignee_name']}, Address: {result['consignee_address']}")
 
                 # Extract invoice date
                 date_match = RE_FDDQ_DATE.search(text)

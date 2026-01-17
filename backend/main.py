@@ -125,6 +125,10 @@ def run_migrations():
     # FddqInvoice table - standalone option
     add_column_if_missing('fddq_invoices', 'standalone', 'BOOLEAN DEFAULT FALSE')
 
+    # FddqInvoice table - consignee (destinataire) from FDDQ PDF
+    add_column_if_missing('fddq_invoices', 'consignee_name', 'VARCHAR(200)')
+    add_column_if_missing('fddq_invoices', 'consignee_address', 'TEXT')
+
     # ShipmentCost table - refund tracking for avoir logic
     add_column_if_missing('shipment_costs', 'is_refunded', 'BOOLEAN DEFAULT FALSE')
     add_column_if_missing('shipment_costs', 'refunded_by_invoice', 'VARCHAR(50)')
@@ -761,6 +765,17 @@ async def create_shipments_from_data(db: Session) -> int:
         fddq_status = "unpaid"
 
         if fddq:
+            # If no FRET invoice (no awb_entry), use shipper/consignee from FDDQ PDF
+            # FDDQ contains: shipper (expediteur) and consignee (destinataire/recipient)
+            if not awb_entry or not shipment.shipper_name:
+                if fddq.shipper_name:
+                    shipment.shipper_name = fddq.shipper_name
+                if fddq.shipper_address:
+                    shipment.shipper_address = fddq.shipper_address
+                if fddq.consignee_name:
+                    shipment.consignee_name = fddq.consignee_name
+                if fddq.consignee_address:
+                    shipment.consignee_address = fddq.consignee_address
             total_fddq_eur = float(fddq.amount or 0)
             fddq_status = fddq.status or "unpaid"
 
@@ -2070,6 +2085,8 @@ def get_fddq_invoice(invoice_id: int, db: Session = Depends(get_db)):
             "is_matched": len(matched_fret) > 0,
             "shipper_name": inv.shipper_name,
             "shipper_address": inv.shipper_address,
+            "consignee_name": inv.consignee_name,
+            "consignee_address": inv.consignee_address,
             "payment_link": inv.payment_link
         },
         "matched_fret": matched_fret
