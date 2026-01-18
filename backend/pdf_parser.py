@@ -299,23 +299,24 @@ class PdfParser:
                 if customs_match:
                     result["customs_value"] = _parse_amount(customs_match.group(1))
 
-                # Extract shipper info - multi-line address after "Expéditeur:"
-                # Format on FDDQ invoices:
-                # Expéditeur:
-                # LIDIA PAULA DA COSTA NEVES LIDIA NEVES R ANTONIO
-                # SERGIO NR 26 PINDELO 3720-446 PT
-                # The block ends at: empty line, Destinataire, Facture, DDQ:, Date, or AWB:
+                # Extract shipper info - multi-line address after "Expéditeur:" or "EXPEDITEUR"
+                # Format on FDDQ invoices varies:
+                # Pattern 1: "Expéditeur:" followed by address on next lines
+                # Pattern 2: "EXPEDITEUR" in header, address in same column below
+                # The block ends at: empty line, Destinataire, Facture, DDQ:, Date, AWB, or next section
                 shipper_block_match = re.search(
-                    r"[Ee]xp[eé]diteur[:\s]*\n?(.+?)(?=\n\s*\n|\n\s*[Dd]estinataire|\n\s*Facture|\n\s*DDQ:|\n\s*Date|\n\s*AWB|$)",
+                    r"(?:EXP[EÉ]DITEUR|Exp[eé]diteur)[:\s]*\n?(.+?)(?=\n\s*\n|\n\s*(?:DESTINATAIRE|Destinataire)|\n\s*Facture|\n\s*DDQ:|\n\s*Date|\n\s*AWB|$)",
                     text,
-                    re.DOTALL
+                    re.DOTALL | re.IGNORECASE
                 )
                 if shipper_block_match:
                     shipper_lines = shipper_block_match.group(1).strip().split('\n')
-                    # Filter empty lines and lines that look like they belong to next section
+                    # Filter empty lines, dashes only, and lines that look like they belong to next section
                     shipper_lines = [
                         line.strip() for line in shipper_lines
-                        if line.strip() and not re.match(r'^(Destinataire|Facture|DDQ|Date|AWB)', line.strip(), re.IGNORECASE)
+                        if line.strip()
+                        and line.strip() not in ['-', '--', '---']
+                        and not re.match(r'^(Destinataire|DESTINATAIRE|Facture|DDQ|Date|AWB|Vers|De)', line.strip(), re.IGNORECASE)
                     ]
                     if shipper_lines:
                         result["shipper_name"] = shipper_lines[0]
@@ -323,10 +324,11 @@ class PdfParser:
                             # Join all address lines with " | " separator
                             result["shipper_address"] = " | ".join(shipper_lines[1:])
                         else:
-                            # If only one line, it contains both name and address on same line
-                            # Try to extract country code at end (like "3720-446 PT")
+                            # If only one line, it might contain both name and address
                             result["shipper_address"] = None
                         logger.info(f"[FDDQ] Shipper: {result['shipper_name']}, Address: {result['shipper_address']}")
+                else:
+                    logger.warning(f"[FDDQ] No shipper block found in text")
 
                 # Extract consignee (destinataire) - the block at top-right before "Expéditeur"
                 # Format:
