@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { fetchShipmentsV2, fetchShipmentDetail, updateShipment, addShipmentNote, deleteShipmentNote, getFretPdfUrl, getFddqPdfUrl, getDocumentPdfUrl, getFddqDocumentUrl } from '../api'
+import { fetchShipmentsV2, fetchShipmentDetail, updateShipment, addShipmentNote, deleteShipmentNote, getFretPdfUrl, getFddqPdfUrl, getDocumentPdfUrl, getFddqDocumentUrl, updateFddqInvoice } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import InvoiceLink from './InvoiceLink'
 
@@ -15,6 +15,8 @@ function ShipmentList() {
   const [editName, setEditName] = useState('')
   const [showNotesId, setShowNotesId] = useState(null)
   const [newNote, setNewNote] = useState('')
+  const [editingFddqId, setEditingFddqId] = useState(null)
+  const [editFddqData, setEditFddqData] = useState({ external_fret_amount: '', origin_override: '', destination_override: '' })
 
   const queryClient = useQueryClient()
   const status = searchParams.get('status') || ''
@@ -74,6 +76,47 @@ function ShipmentList() {
       queryClient.invalidateQueries(['shipments-v2'])
     },
   })
+
+  // Update FDDQ invoice mutation (external FRET, origin/dest overrides)
+  const updateFddqMutation = useMutation({
+    mutationFn: ({ invoiceId, data }) => updateFddqInvoice(invoiceId, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries(['shipments-v2'])
+      queryClient.invalidateQueries(['fddq-invoices'])
+      setEditingFddqId(null)
+    },
+    onError: (error) => {
+      alert('Erreur: ' + error.message)
+    }
+  })
+
+  const startFddqEdit = (e, fddqCost) => {
+    e.stopPropagation()
+    setEditingFddqId(fddqCost.fddq_invoice_id)
+    setEditFddqData({
+      external_fret_amount: fddqCost.external_fret_amount || '',
+      origin_override: fddqCost.origin_override || '',
+      destination_override: fddqCost.destination_override || ''
+    })
+  }
+
+  const saveFddqEdit = (e) => {
+    e.stopPropagation()
+    updateFddqMutation.mutate({
+      invoiceId: editingFddqId,
+      data: {
+        external_fret_amount: editFddqData.external_fret_amount ? parseFloat(editFddqData.external_fret_amount) : 0,
+        origin_override: editFddqData.origin_override || '',
+        destination_override: editFddqData.destination_override || ''
+      }
+    })
+  }
+
+  const cancelFddqEdit = (e) => {
+    e.stopPropagation()
+    setEditingFddqId(null)
+    setEditFddqData({ external_fret_amount: '', origin_override: '', destination_override: '' })
+  }
 
   const formatCurrency = (amount, currency = 'EUR') => {
     if (amount === null || amount === undefined) return '-'
@@ -752,76 +795,149 @@ function ShipmentList() {
                       <h4 className="font-medium text-sm mb-2">Factures FDDQ (Droit de Quai)</h4>
                       <div className="space-y-2">
                         {shipment.fddq_costs.map((cost, idx) => (
-                          <div
-                            key={idx}
-                            className="flex items-center justify-between bg-white p-3 rounded border"
-                          >
-                            <div className="flex items-center gap-3">
-                              <InvoiceLink
-                                invoiceNumber={cost.invoice_number}
-                                invoiceId={cost.fddq_invoice_id}
-                                type="fddq"
-                                className="font-mono text-sm"
-                              />
-                              <span className={`badge badge-sm ${cost.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
-                                {cost.status === 'paid' ? 'Paye' : 'Non paye'}
-                              </span>
-                              {cost.ddq_reference && (
-                                <span className="text-xs text-gray-500">
-                                  {cost.ddq_reference}
+                          <div key={idx} className="bg-white rounded border">
+                            <div className="flex items-center justify-between p-3">
+                              <div className="flex items-center gap-3">
+                                <InvoiceLink
+                                  invoiceNumber={cost.invoice_number}
+                                  invoiceId={cost.fddq_invoice_id}
+                                  type="fddq"
+                                  className="font-mono text-sm"
+                                />
+                                <span className={`badge badge-sm ${cost.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
+                                  {cost.status === 'paid' ? 'Paye' : 'Non paye'}
                                 </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-3">
-                              <span className="font-medium">
-                                {formatCurrency(cost.amount_eur)}
-                              </span>
-                              {cost.payment_link && cost.status !== 'paid' && (
-                                <a
-                                  href={cost.payment_link}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="btn-pay text-xs"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  Payer
-                                </a>
-                              )}
-                              {/* Document buttons (Decl/Fact) */}
-                              {cost.documents?.length > 0 && (
-                                <div className="flex flex-wrap gap-1">
-                                  {cost.documents.map((doc) => (
-                                    <button
-                                      key={doc.id}
-                                      onClick={(e) => {
-                                        e.stopPropagation()
-                                        openPdf(getFddqDocumentUrl(doc.id), doc.document_name)
-                                      }}
-                                      className={`text-xs px-2 py-0.5 rounded ${
-                                        doc.document_type === 'declaration'
-                                          ? 'bg-blue-100 text-blue-700 hover:bg-blue-200'
-                                          : 'bg-green-100 text-green-700 hover:bg-green-200'
-                                      }`}
-                                      title={doc.document_name}
-                                      disabled={!doc.has_pdf}
-                                    >
-                                      {doc.document_type === 'declaration' ? 'Decl' : 'Fact'}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                              {cost.fddq_invoice_id && (
+                                {cost.ddq_reference && (
+                                  <span className="text-xs text-gray-500">
+                                    {cost.ddq_reference}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-3">
+                                <span className="font-medium">
+                                  {formatCurrency(cost.amount_eur)}
+                                </span>
+                                {cost.payment_link && cost.status !== 'paid' && (
+                                  <a
+                                    href={cost.payment_link}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="btn-pay text-xs"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    Payer
+                                  </a>
+                                )}
+                                {/* Document buttons (Decl/Fact) */}
+                                {cost.documents?.length > 0 && (
+                                  <div className="flex flex-wrap gap-1">
+                                    {cost.documents.map((doc) => (
+                                      <button
+                                        key={doc.id}
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          openPdf(getFddqDocumentUrl(doc.id), doc.document_name)
+                                        }}
+                                        className={`text-xs px-2 py-0.5 rounded ${
+                                          doc.document_type === 'declaration'
+                                            ? 'bg-blue-100 text-blue-700 hover:bg-blue-200'
+                                            : 'bg-green-100 text-green-700 hover:bg-green-200'
+                                        }`}
+                                        title={doc.document_name}
+                                        disabled={!doc.has_pdf}
+                                      >
+                                        {doc.document_type === 'declaration' ? 'Decl' : 'Fact'}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                                {cost.fddq_invoice_id && (
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      openPdf(getFddqPdfUrl(cost.fddq_invoice_id), cost.invoice_number + '.pdf')
+                                    }}
+                                    className="text-dhl-red hover:underline text-sm"
+                                  >
+                                    PDF
+                                  </button>
+                                )}
                                 <button
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    openPdf(getFddqPdfUrl(cost.fddq_invoice_id), cost.invoice_number + '.pdf')
-                                  }}
-                                  className="text-dhl-red hover:underline text-sm"
+                                  onClick={(e) => startFddqEdit(e, cost)}
+                                  className="text-gray-500 hover:text-gray-700"
+                                  title="Modifier FRET externe et route"
                                 >
-                                  PDF
+                                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                  </svg>
                                 </button>
-                              )}
+                              </div>
                             </div>
+                            {/* External FRET indicator */}
+                            {cost.external_fret_amount > 0 && (
+                              <div className="px-3 pb-2 text-xs text-purple-600">
+                                FRET ext: {formatCurrency(cost.external_fret_amount)}
+                                {(cost.origin_override || cost.destination_override) && (
+                                  <span className="ml-1">
+                                    ({cost.origin_override || '?'} → {cost.destination_override || '?'})
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {/* Inline edit form */}
+                            {editingFddqId === cost.fddq_invoice_id && (
+                              <div className="bg-purple-50 p-3 border-t" onClick={(e) => e.stopPropagation()}>
+                                <div className="flex flex-wrap items-center gap-4">
+                                  <div className="flex items-center gap-2">
+                                    <label className="text-sm font-medium text-gray-700">FRET externe:</label>
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      value={editFddqData.external_fret_amount}
+                                      onChange={(e) => setEditFddqData({ ...editFddqData, external_fret_amount: e.target.value })}
+                                      placeholder="0.00"
+                                      className="input input-sm w-28"
+                                    />
+                                    <span className="text-sm text-gray-500">EUR</span>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <label className="text-sm font-medium text-gray-700">Route:</label>
+                                    <input
+                                      type="text"
+                                      value={editFddqData.origin_override}
+                                      onChange={(e) => setEditFddqData({ ...editFddqData, origin_override: e.target.value.toUpperCase() })}
+                                      placeholder="MIL"
+                                      className="input input-sm w-16 uppercase"
+                                      maxLength={10}
+                                    />
+                                    <span className="text-gray-400">→</span>
+                                    <input
+                                      type="text"
+                                      value={editFddqData.destination_override}
+                                      onChange={(e) => setEditFddqData({ ...editFddqData, destination_override: e.target.value.toUpperCase() })}
+                                      placeholder="SBH"
+                                      className="input input-sm w-16 uppercase"
+                                      maxLength={10}
+                                    />
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      onClick={saveFddqEdit}
+                                      disabled={updateFddqMutation.isPending}
+                                      className="btn-primary text-sm px-3 py-1"
+                                    >
+                                      {updateFddqMutation.isPending ? '...' : 'Sauver'}
+                                    </button>
+                                    <button
+                                      onClick={cancelFddqEdit}
+                                      className="btn-secondary text-sm px-3 py-1"
+                                    >
+                                      Annuler
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>
