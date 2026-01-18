@@ -4326,6 +4326,12 @@ def reparse_fddq_amounts(db: Session = Depends(get_db)):
             fddq.customs_value = data["customs_value"]
         if data.get("shipper_name"):
             fddq.shipper_name = data["shipper_name"]
+        if data.get("shipper_address"):
+            fddq.shipper_address = data["shipper_address"]
+        if data.get("consignee_name"):
+            fddq.consignee_name = data["consignee_name"]
+        if data.get("consignee_address"):
+            fddq.consignee_address = data["consignee_address"]
         # Accept 0.00 as valid amount (non-taxable items)
         if data.get("total_amount") is not None:
             fddq.amount = data["total_amount"]
