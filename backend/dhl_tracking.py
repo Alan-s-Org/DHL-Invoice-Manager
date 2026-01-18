@@ -116,6 +116,12 @@ class DHLTrackingClient:
                 "DHL_API_KEY not configured. Please add it to your .env file."
             )
 
+        if not self.api_secret:
+            raise DHLTrackingError(
+                "DHL_API_SECRET not configured. Please add it to your .env file. "
+                "Both DHL_API_KEY and DHL_API_SECRET are required for tracking."
+            )
+
         # Validate AWB format (10 digits)
         clean_awb = awb_number.strip().replace(" ", "").replace("-", "")
         if not clean_awb.isdigit() or len(clean_awb) != 10:
@@ -151,6 +157,12 @@ class DHLTrackingClient:
 
                 if response.status_code == 429:
                     raise DHLRateLimitError("DHL API rate limit exceeded. Please wait.")
+
+                if response.status_code == 401:
+                    raise DHLTrackingError(
+                        "DHL API authentication failed. Please verify your DHL_API_KEY "
+                        "and DHL_API_SECRET are correct in your .env file."
+                    )
 
                 if response.status_code == 404:
                     return {
