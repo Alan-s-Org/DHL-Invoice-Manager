@@ -16,6 +16,7 @@ services:
       - DHL_API_KEY=${DHL_API_KEY}
       - DHL_API_SECRET=${DHL_API_SECRET}
       - SHIP24_API_KEY=${SHIP24_API_KEY}
+      - TRACKING_PROVIDER=${TRACKING_PROVIDER}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]

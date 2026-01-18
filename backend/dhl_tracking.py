@@ -23,6 +23,9 @@ DHL_API_SECRET = os.getenv("DHL_API_SECRET", "")
 SHIP24_API_BASE_URL = "https://api.ship24.com/public/v1"
 SHIP24_API_KEY = os.getenv("SHIP24_API_KEY", "")
 
+# Force tracking provider: "dhl", "ship24", or "" (auto-detect)
+TRACKING_PROVIDER = os.getenv("TRACKING_PROVIDER", "").lower()
+
 # Rate limiting: max 1 call per 5 seconds, 250 calls per day
 MIN_REQUEST_INTERVAL = 5  # seconds
 MAX_DAILY_REQUESTS = 250
@@ -468,9 +471,27 @@ class Ship24TrackingClient:
 def get_tracking_client():
     """
     Get the appropriate tracking client based on configuration.
-    Prefers DHL if configured, falls back to Ship24.
+
+    Use TRACKING_PROVIDER env var to force a specific provider:
+    - "ship24": Force Ship24 API
+    - "dhl": Force DHL API
+    - "" (empty): Auto-detect (DHL if configured, else Ship24)
     """
-    # Check if DHL is fully configured
+    # Check if provider is forced
+    if TRACKING_PROVIDER == "ship24":
+        if SHIP24_API_KEY:
+            logger.info("Using Ship24 Tracking API (forced by TRACKING_PROVIDER)")
+            return Ship24TrackingClient()
+        else:
+            raise DHLTrackingError(
+                "TRACKING_PROVIDER is set to 'ship24' but SHIP24_API_KEY is not configured."
+            )
+
+    if TRACKING_PROVIDER == "dhl":
+        logger.info("Using DHL Tracking API (forced by TRACKING_PROVIDER)")
+        return DHLTrackingClient()
+
+    # Auto-detect: prefer DHL if fully configured
     if DHL_API_KEY and DHL_API_SECRET:
         logger.info("Using DHL Tracking API")
         return DHLTrackingClient()
