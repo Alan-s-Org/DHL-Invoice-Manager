@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { fetchFddqInvoices, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, updateFddqInvoice } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import InvoiceLink from './InvoiceLink'
+import AWBLink from './AWBLink'
 
 function FddqList() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -319,12 +320,9 @@ function FddqList() {
                 <div>
                   <InvoiceLink invoiceNumber={invoice.invoice_number} invoiceId={invoice.id} type="fddq" />
                   {invoice.awb_number && (
-                    <Link
-                      to={`/search?awb=${invoice.awb_number}`}
-                      className="block text-xs font-mono text-gray-600 hover:underline"
-                    >
-                      AWB: {invoice.awb_number}
-                    </Link>
+                    <span className="block text-xs text-gray-600">
+                      AWB: <AWBLink awbNumber={invoice.awb_number} size="sm" />
+                    </span>
                   )}
                 </div>
                 <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
@@ -506,12 +504,7 @@ function FddqList() {
                     </td>
                     <td>
                       {invoice.awb_number ? (
-                        <Link
-                          to={`/search?awb=${invoice.awb_number}`}
-                          className="font-mono text-dhl-red hover:underline"
-                        >
-                          {invoice.awb_number}
-                        </Link>
+                        <AWBLink awbNumber={invoice.awb_number} size="sm" />
                       ) : (
                         <span className="text-gray-400">-</span>
                       )}

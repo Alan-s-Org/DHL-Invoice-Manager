@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams, Link } from 'react-router-dom'
+import AWBLink from './AWBLink'
 import {
   fetchTrackedShipments,
   fetchTrackedShipment,
@@ -433,9 +434,7 @@ function Tracking() {
                       <span className="text-xl" title={getTypeLabel(item.shipment_type)}>
                         {getTypeIcon(item.shipment_type)}
                       </span>
-                      <span className="font-mono text-lg font-bold text-dhl-red">
-                        {item.awb_number}
-                      </span>
+                      <AWBLink awbNumber={item.awb_number} size="lg" />
                       <span className={`text-xs px-2 py-1 rounded font-medium ${getStatusColor(item.tracking_status)}`}>
                         {getStatusLabel(item.tracking_status)}
                       </span>

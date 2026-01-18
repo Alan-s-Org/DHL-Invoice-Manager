@@ -5,6 +5,7 @@ import { fetchShipmentsV2, updateShipment, addShipmentNote, deleteShipmentNote, 
 import PdfViewerModal from './PdfViewerModal'
 import SyncButton from './SyncButton'
 import InvoiceLink from './InvoiceLink'
+import AWBLink from './AWBLink'
 
 function OutgoingShipments() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -293,9 +294,7 @@ function OutgoingShipments() {
                       <div className="flex items-start justify-between mb-2">
                         <div className="flex-1">
                           <div className="flex items-center gap-3 flex-wrap">
-                            <span className="font-mono text-lg font-bold text-dhl-red">
-                              {shipment.awb_number}
-                            </span>
+                            <AWBLink awbNumber={shipment.awb_number} size="lg" />
                             <span className="text-sm px-2 py-1 bg-gray-100 rounded font-medium">
                               → {shipment.destination || '?'}
                             </span>

@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { fetchAccountingSummary, fetchMonthlyBreakdown, fetchOverdueInvoices, getExportUrl, getFretPdfUrl, getFddqPdfUrl } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import InvoiceLink from './InvoiceLink'
+import AWBLink from './AWBLink'
 
 const MONTHS = [
   'Janvier', 'Fevrier', 'Mars', 'Avril', 'Mai', 'Juin',
@@ -678,12 +679,9 @@ function Accounting() {
                         </div>
 
                         {inv.awb_number && (
-                          <Link
-                            to={`/shipments?search=${inv.awb_number}`}
-                            className="text-xs text-gray-500 hover:underline block"
-                          >
-                            AWB: {inv.awb_number}
-                          </Link>
+                          <span className="text-xs text-gray-500 block">
+                            AWB: <AWBLink awbNumber={inv.awb_number} size="sm" />
+                          </span>
                         )}
 
                         <div className="flex justify-between items-center">
@@ -748,12 +746,7 @@ function Accounting() {
                             </td>
                             <td>
                               {inv.awb_number ? (
-                                <Link
-                                  to={`/shipments?search=${inv.awb_number}`}
-                                  className="font-mono text-sm text-gray-600 hover:underline"
-                                >
-                                  {inv.awb_number}
-                                </Link>
+                                <AWBLink awbNumber={inv.awb_number} size="sm" />
                               ) : '-'}
                             </td>
                             <td className="font-medium">{formatCurrency(inv.amount)}</td>

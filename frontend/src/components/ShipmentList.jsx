@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { fetchShipmentsV2, fetchShipmentDetail, updateShipment, addShipmentNote, deleteShipmentNote, getFretPdfUrl, getFddqPdfUrl, getDocumentPdfUrl, getFddqDocumentUrl, updateFddqInvoice } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import InvoiceLink from './InvoiceLink'
+import AWBLink from './AWBLink'
 
 function ShipmentList() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -342,9 +343,7 @@ function ShipmentList() {
                 <div className="flex items-start justify-between mb-3">
                   <div className="flex-1">
                     <div className="flex items-center gap-3 flex-wrap">
-                      <span className="font-mono text-lg font-bold text-dhl-red">
-                        {shipment.awb_number}
-                      </span>
+                      <AWBLink awbNumber={shipment.awb_number} size="lg" />
                       <span className="text-sm px-2 py-1 bg-gray-100 rounded font-medium">
                         {shipment.origin || '?'} → {shipment.destination || '?'}
                       </span>

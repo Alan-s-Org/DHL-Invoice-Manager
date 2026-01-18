@@ -5,6 +5,7 @@ import { fetchFretInvoice, fetchFretShipments, getFretPdfUrl, getDocumentPdfUrl,
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
 import InvoiceLink from './InvoiceLink'
+import AWBLink from './AWBLink'
 
 function InvoiceDetail() {
   const { id } = useParams()
@@ -173,13 +174,12 @@ function InvoiceDetail() {
               <p className="text-sm text-gray-500 mb-2">AWB associes ({awb_entries.length})</p>
               <div className="flex flex-wrap gap-2">
                 {awb_entries.map((entry, idx) => (
-                  <Link
+                  <AWBLink
                     key={idx}
-                    to={`/shipments?search=${entry.awb_number}`}
-                    className="font-mono text-sm bg-gray-100 px-2 py-1 rounded hover:bg-gray-200 hover:text-dhl-red transition-colors"
-                  >
-                    {entry.awb_number}
-                  </Link>
+                    awbNumber={entry.awb_number}
+                    size="sm"
+                    className="bg-gray-100 px-2 py-1 rounded hover:bg-gray-200 transition-colors"
+                  />
                 ))}
               </div>
             </div>
@@ -313,12 +313,7 @@ function InvoiceDetail() {
               <div key={idx} className="p-4 space-y-3">
                 {/* Line 1: AWB - Shipper - Origin/Destination */}
                 <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <Link
-                    to={`/search?awb=${shipment.awb_number}`}
-                    className="font-mono font-bold text-dhl-red hover:underline"
-                  >
-                    {shipment.awb_number}
-                  </Link>
+                  <AWBLink awbNumber={shipment.awb_number} size="sm" />
                   <span className="text-gray-400">-</span>
                   <span className="font-medium">{shipment.shipper || 'N/A'}</span>
                   <span className="text-gray-400">-</span>
@@ -417,7 +412,7 @@ function InvoiceDetail() {
                       <InvoiceLink invoiceNumber={fddq.invoice_number} invoiceId={fddq.id} type="fddq" />
                     </td>
                     <td>
-                      <span className="font-mono text-sm">{fddq.awb_number}</span>
+                      <AWBLink awbNumber={fddq.awb_number} size="sm" />
                     </td>
                     <td className="text-gray-600 text-sm">{fddq.ddq_reference || '-'}</td>
                     <td className="text-gray-600">{formatDate(fddq.invoice_date)}</td>

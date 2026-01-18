@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { getFretPdfUrl, getFddqPdfUrl } from '../api'
 import PdfViewerModal from './PdfViewerModal'
+import AWBLink from './AWBLink'
 
 const API_BASE = '/api'
 
@@ -242,25 +243,14 @@ function AllInvoices() {
                   {invoice.awb_numbers && invoice.awb_numbers.length > 0 ? (
                     <div className="flex flex-wrap gap-1">
                       {invoice.awb_numbers.slice(0, 3).map((awb, idx) => (
-                        <Link
-                          key={idx}
-                          to={`/shipments?search=${awb}`}
-                          className="text-xs font-mono text-gray-600 hover:underline"
-                        >
-                          {awb}
-                        </Link>
+                        <AWBLink key={idx} awbNumber={awb} size="sm" className="text-gray-600" />
                       ))}
                       {invoice.awb_numbers.length > 3 && (
                         <span className="text-xs text-gray-400">+{invoice.awb_numbers.length - 3}</span>
                       )}
                     </div>
                   ) : invoice.awb_number ? (
-                    <Link
-                      to={`/shipments?search=${invoice.awb_number}`}
-                      className="text-xs font-mono text-gray-600 hover:underline"
-                    >
-                      {invoice.awb_number}
-                    </Link>
+                    <AWBLink awbNumber={invoice.awb_number} size="sm" className="text-gray-600" />
                   ) : null}
                 </div>
                 <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
@@ -355,13 +345,12 @@ function AllInvoices() {
                       {invoice.awb_numbers && invoice.awb_numbers.length > 0 ? (
                         <div className="flex flex-wrap gap-1 max-w-[200px]">
                           {invoice.awb_numbers.slice(0, 3).map((awb, idx) => (
-                            <Link
+                            <AWBLink
                               key={idx}
-                              to={`/shipments?search=${awb}`}
-                              className="font-mono text-xs text-gray-600 hover:underline bg-gray-100 px-1 rounded"
-                            >
-                              {awb}
-                            </Link>
+                              awbNumber={awb}
+                              size="sm"
+                              className="bg-gray-100 px-1 rounded"
+                            />
                           ))}
                           {invoice.awb_numbers.length > 3 && (
                             <span className="text-xs text-gray-400" title={invoice.awb_numbers.slice(3).join(', ')}>
@@ -370,12 +359,7 @@ function AllInvoices() {
                           )}
                         </div>
                       ) : invoice.awb_number ? (
-                        <Link
-                          to={`/shipments?search=${invoice.awb_number}`}
-                          className="font-mono text-sm text-gray-600 hover:underline"
-                        >
-                          {invoice.awb_number}
-                        </Link>
+                        <AWBLink awbNumber={invoice.awb_number} size="sm" />
                       ) : (
                         <span className="text-gray-400">-</span>
                       )}

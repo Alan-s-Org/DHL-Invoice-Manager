@@ -4,6 +4,7 @@ import { useParams, Link } from 'react-router-dom'
 import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
+import AWBLink from './AWBLink'
 
 function FddqInvoiceDetail() {
   const { id } = useParams()
@@ -153,12 +154,11 @@ function FddqInvoiceDetail() {
             </div>
             <div>
               <p className="text-sm text-gray-500">AWB</p>
-              <Link
-                to={`/shipments?search=${invoice.awb_number}`}
-                className="font-mono text-dhl-red hover:underline"
-              >
-                {invoice.awb_number || '-'}
-              </Link>
+              {invoice.awb_number ? (
+                <AWBLink awbNumber={invoice.awb_number} />
+              ) : (
+                <span className="font-mono text-gray-400">-</span>
+              )}
             </div>
             <div>
               <p className="text-sm text-gray-500">Montant</p>
