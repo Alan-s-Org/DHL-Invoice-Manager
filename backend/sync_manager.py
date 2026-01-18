@@ -66,6 +66,10 @@ class SyncProgress:
     error: Optional[str] = None
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
+    # Time estimation
+    elapsed_seconds: float = 0.0
+    estimated_remaining_seconds: Optional[float] = None
+    items_per_second: float = 0.0
 
     def to_dict(self) -> Dict:
         return {
@@ -108,7 +112,47 @@ class SyncProgress:
             "error": self.error,
             "started_at": self.started_at,
             "completed_at": self.completed_at,
+            "time": {
+                "elapsed_seconds": round(self.elapsed_seconds, 1),
+                "estimated_remaining_seconds": round(self.estimated_remaining_seconds, 1) if self.estimated_remaining_seconds else None,
+                "items_per_second": round(self.items_per_second, 2),
+                "elapsed_formatted": self._format_duration(self.elapsed_seconds),
+                "remaining_formatted": self._format_duration(self.estimated_remaining_seconds) if self.estimated_remaining_seconds else None,
+            },
         }
+
+    def _format_duration(self, seconds: float) -> str:
+        """Format duration in human-readable format."""
+        if seconds < 60:
+            return f"{int(seconds)}s"
+        elif seconds < 3600:
+            minutes = int(seconds // 60)
+            secs = int(seconds % 60)
+            return f"{minutes}m {secs}s"
+        else:
+            hours = int(seconds // 3600)
+            minutes = int((seconds % 3600) // 60)
+            return f"{hours}h {minutes}m"
+
+    def update_time_estimate(self, start_time: datetime):
+        """Update elapsed time and estimate remaining time based on progress."""
+        now = datetime.utcnow()
+        self.elapsed_seconds = (now - start_time).total_seconds()
+
+        # Calculate items per second and estimate remaining time
+        total_items = self.fret_total + self.fddq_total + self.documents_total
+        processed_items = self.fret_processed + self.fddq_processed + self.documents_parsed
+
+        if processed_items > 0 and self.elapsed_seconds > 0:
+            self.items_per_second = processed_items / self.elapsed_seconds
+            remaining_items = total_items - processed_items
+            if self.items_per_second > 0:
+                self.estimated_remaining_seconds = remaining_items / self.items_per_second
+            else:
+                self.estimated_remaining_seconds = None
+        else:
+            self.items_per_second = 0.0
+            self.estimated_remaining_seconds = None
 
 
 class SyncManager:

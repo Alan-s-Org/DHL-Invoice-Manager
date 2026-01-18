@@ -904,11 +904,17 @@ async def run_sync_task_with_progress(sync_log_id: int):
 
     new_unpaid_invoices = []
 
+    # Track sync start time for time estimates
+    sync_started_at = datetime.utcnow()
+
     async def update_progress(phase: SyncPhase, message: str, percent: int):
         """Helper to update and broadcast progress."""
         progress.phase = phase
         progress.message = message
         progress.progress_percent = percent
+
+        # Update time estimates
+        progress.update_time_estimate(sync_started_at)
 
         # Save to SyncTask for persistence
         sync_task.phase = phase.value
@@ -924,7 +930,8 @@ async def run_sync_task_with_progress(sync_log_id: int):
         sync_task.documents_parsed = progress.documents_parsed
         db.commit()
 
-        logger.info(f"[SYNC {sync_task.id}] {phase.value}: {message} ({percent}%)")
+        remaining = progress.time["remaining_formatted"] if progress.estimated_remaining_seconds else "..."
+        logger.info(f"[SYNC {sync_task.id}] {phase.value}: {message} ({percent}%) - ETA: {remaining}")
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
     try:
@@ -1589,10 +1596,16 @@ async def run_fetch_only_task(sync_log_id: int):
     sync_manager._current_sync = progress
     sync_manager._last_sync_time = datetime.utcnow()
 
+    # Track sync start time for time estimates
+    sync_started_at = datetime.utcnow()
+
     async def update_progress(phase: SyncPhase, message: str, percent: int):
         progress.phase = phase
         progress.message = message
         progress.progress_percent = percent
+
+        # Update time estimates
+        progress.update_time_estimate(sync_started_at)
 
         # Save to SyncTask for persistence
         sync_task.phase = phase.value
@@ -1606,7 +1619,8 @@ async def run_fetch_only_task(sync_log_id: int):
         sync_task.fddq_new = progress.fddq_new
         db.commit()
 
-        logger.info(f"[FETCH {sync_task.id}] {phase.value}: {message} ({percent}%)")
+        remaining = progress.time["remaining_formatted"] if progress.estimated_remaining_seconds else "..."
+        logger.info(f"[FETCH {sync_task.id}] {phase.value}: {message} ({percent}%) - ETA: {remaining}")
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
     try:
@@ -1880,10 +1894,16 @@ async def run_match_parse_task(sync_log_id: int):
     sync_manager._current_sync = progress
     sync_manager._last_sync_time = datetime.utcnow()
 
+    # Track sync start time for time estimates
+    sync_started_at = datetime.utcnow()
+
     async def update_progress(phase: SyncPhase, message: str, percent: int):
         progress.phase = phase
         progress.message = message
         progress.progress_percent = percent
+
+        # Update time estimates
+        progress.update_time_estimate(sync_started_at)
 
         # Save to SyncTask for persistence
         sync_task.phase = phase.value
@@ -1893,7 +1913,8 @@ async def run_match_parse_task(sync_log_id: int):
         sync_task.documents_parsed = progress.documents_parsed
         db.commit()
 
-        logger.info(f"[MATCH {sync_task.id}] {phase.value}: {message} ({percent}%)")
+        remaining = progress.time["remaining_formatted"] if progress.estimated_remaining_seconds else "..."
+        logger.info(f"[MATCH {sync_task.id}] {phase.value}: {message} ({percent}%) - ETA: {remaining}")
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
     try:
@@ -1976,6 +1997,22 @@ async def run_match_parse_task(sync_log_id: int):
     finally:
         sync_manager._current_sync = None
         db.close()
+
+
+@app.get("/api/sync/current")
+def get_current_sync_status():
+    """Get status of the currently running sync operation with time estimates."""
+    current = sync_manager.get_current_sync()
+    if not current:
+        return {
+            "running": False,
+            "message": "No sync currently running"
+        }
+
+    return {
+        "running": sync_manager.is_syncing(),
+        **current.to_dict()
+    }
 
 
 @app.get("/api/sync/status/{sync_id}")
