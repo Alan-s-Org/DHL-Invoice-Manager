@@ -17,6 +17,7 @@ logger = logging.getLogger("dhl-tracking")
 # DHL API Configuration
 DHL_API_BASE_URL = "https://api-eu.dhl.com/track/shipments"
 DHL_API_KEY = os.getenv("DHL_API_KEY", "")
+DHL_API_SECRET = os.getenv("DHL_API_SECRET", "")
 
 # Rate limiting: max 1 call per 5 seconds, 250 calls per day
 MIN_REQUEST_INTERVAL = 5  # seconds
@@ -68,8 +69,9 @@ class DHLRateLimitError(DHLTrackingError):
 class DHLTrackingClient:
     """Client for DHL Shipment Tracking API."""
 
-    def __init__(self, api_key: str = None):
+    def __init__(self, api_key: str = None, api_secret: str = None):
         self.api_key = api_key or DHL_API_KEY
+        self.api_secret = api_secret or DHL_API_SECRET
         self.base_url = DHL_API_BASE_URL
         self._last_request_time = None
         self._daily_request_count = 0
@@ -128,6 +130,8 @@ class DHLTrackingClient:
             "DHL-API-Key": self.api_key,
             "Accept": "application/json",
         }
+        if self.api_secret:
+            headers["DHL-API-Secret"] = self.api_secret
 
         params = {
             "trackingNumber": clean_awb,

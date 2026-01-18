@@ -13,6 +13,8 @@ services:
       - ODOO_URL=https://dhl.antelopesbh.fr
       - ODOO_USER=${ODOO_USER}
       - ODOO_PASSWORD=${ODOO_PASSWORD}
+      - DHL_API_KEY=${DHL_API_KEY}
+      - DHL_API_SECRET=${DHL_API_SECRET}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
