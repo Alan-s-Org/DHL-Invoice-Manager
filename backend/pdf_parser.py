@@ -63,48 +63,46 @@ def _fix_doubled_text(text: str) -> str:
     Some PDFs render bold/special text by duplicating each character:
     "EExxppééddiitteeuurr::" -> "Expéditeur:"
 
-    Detection: If we see many consecutive doubled characters, deduplicate them.
+    Strategy: Fix individual lines that look doubled, even if not all lines are affected.
     """
-    # Check if text has the doubled character pattern
-    # Look for sequences like "EExx" or "aabb" (at least 3 pairs in a row)
+    # Pattern to detect lines that are fully doubled (3+ consecutive pairs)
     doubled_pattern = re.compile(r'((.)\2){3,}')  # 3+ consecutive doubled chars
 
     if not doubled_pattern.search(text):
         return text  # Text is normal, return as-is
 
-    # Count how many lines have doubled characters
+    logger.info("[PDF] Detected doubled-character text, attempting to fix...")
+
     lines = text.split('\n')
-    doubled_lines = 0
+    fixed_lines = []
+    fixed_count = 0
+
     for line in lines:
+        if not line.strip():
+            fixed_lines.append(line)
+            continue
+
+        # Check if this line has doubled pattern
         if doubled_pattern.search(line):
-            doubled_lines += 1
+            # Count consecutive doubled pairs
+            pairs = RE_DOUBLED_CHARS.findall(line)
+            line_len = len(line.replace(' ', ''))  # Ignore spaces in count
 
-    # If more than 30% of non-empty lines have doubled chars, fix them
-    non_empty_lines = len([l for l in lines if l.strip()])
-    if non_empty_lines > 0 and doubled_lines / non_empty_lines > 0.3:
-        logger.info("[PDF] Detected doubled-character text, deduplicating...")
-
-        # Deduplicate: replace each pair of identical chars with single char
-        # But be careful with legitimate doubles like "ee" in "cheese"
-        # Strategy: only dedupe if the ENTIRE line looks doubled
-        fixed_lines = []
-        for line in lines:
-            if doubled_pattern.search(line):
-                # Check if line is consistently doubled (most chars are doubled)
-                # Count doubled pairs vs total chars
-                pairs = RE_DOUBLED_CHARS.findall(line)
-                if len(pairs) * 2 > len(line) * 0.6:  # >60% are doubled pairs
-                    # Dedupe this line
-                    fixed_line = RE_DOUBLED_CHARS.sub(r'\1', line)
-                    fixed_lines.append(fixed_line)
-                else:
-                    fixed_lines.append(line)
+            # If >50% of non-space chars are part of doubled pairs, dedupe
+            if line_len > 0 and len(pairs) * 2 > line_len * 0.5:
+                fixed_line = RE_DOUBLED_CHARS.sub(r'\1', line)
+                fixed_lines.append(fixed_line)
+                fixed_count += 1
+                logger.debug(f"[PDF] Fixed doubled line: '{line[:30]}...' -> '{fixed_line[:30]}...'")
             else:
                 fixed_lines.append(line)
+        else:
+            fixed_lines.append(line)
 
-        return '\n'.join(fixed_lines)
+    if fixed_count > 0:
+        logger.info(f"[PDF] Fixed {fixed_count} doubled-text lines")
 
-    return text
+    return '\n'.join(fixed_lines)
 
 
 def _parse_amount(raw_value: str) -> Optional[float]:
