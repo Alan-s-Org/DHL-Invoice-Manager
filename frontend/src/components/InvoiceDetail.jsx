@@ -304,7 +304,7 @@ function InvoiceDetail() {
           <div className="card-header flex items-center justify-between">
             <span>Expeditions ({shipmentsData.shipments.length})</span>
             <span className="text-xs text-gray-500">
-              Taux: 1 USD = {shipmentsData.exchange_rate?.usd_to_eur?.toFixed(4)} EUR
+              Taux EUR/USD: {shipmentsData.exchange_rate?.usd_to_eur ? (1 / shipmentsData.exchange_rate.usd_to_eur).toFixed(4) : '-'}
             </span>
           </div>
 

@@ -3196,7 +3196,12 @@ async def get_fret_shipments(fret_id: int, db: Session = Depends(get_db)):
     if not fret:
         raise HTTPException(status_code=404, detail="FRET invoice not found")
 
-    rate = await get_usd_eur_rate()
+    # Use invoice exchange rate if available, otherwise fallback to current rate
+    if fret.exchange_rate:
+        # fret.exchange_rate is stored as USD/EUR (how many EUR for 1 USD)
+        rate = float(fret.exchange_rate)
+    else:
+        rate = await get_usd_eur_rate()
 
     # Collect all AWB entries from all documents
     shipments = []
