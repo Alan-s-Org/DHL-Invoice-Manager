@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react'
+import { useState, useRef, Fragment } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { fetchFddqInvoices, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, updateFddqInvoice } from '../api'
@@ -499,7 +499,8 @@ function FddqList() {
                   </tr>
                 )}
                 {data?.invoices?.map((invoice) => (
-                  <tr key={invoice.id}>
+                  <Fragment key={invoice.id}>
+                  <tr>
                     <td>
                       <InvoiceLink invoiceNumber={invoice.invoice_number} invoiceId={invoice.id} type="fddq" />
                     </td>
@@ -690,6 +691,7 @@ function FddqList() {
                       </td>
                     </tr>
                   )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
