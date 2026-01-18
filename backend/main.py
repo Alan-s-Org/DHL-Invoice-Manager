@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
-from sqlalchemy import or_, func, desc, text
+from sqlalchemy import or_, and_, func, desc, text
 from dotenv import load_dotenv
 import uuid
 import shutil
@@ -677,7 +677,6 @@ async def create_shipments_from_data(db: Session) -> int:
         total_fret_eur = 0.0
 
         # Create/update FRET costs for each AWB entry with an invoice
-        fret_status = "unpaid"
         for entry in awb_entries:
             amount_usd = float(entry.total_amount or 0)
             total_fret_usd += amount_usd
@@ -723,8 +722,6 @@ async def create_shipments_from_data(db: Session) -> int:
                         existing_cost.exchange_rate = invoice_exchange_rate
                         existing_cost.amount_eur = amount_eur
 
-                if fret_inv.status == "paid":
-                    fret_status = "paid"
             else:
                 # AWB entry without invoice - use fallback rate for total calculation
                 total_fret_eur += usd_to_eur(amount_usd, fallback_exchange_rate)
@@ -766,6 +763,15 @@ async def create_shipments_from_data(db: Session) -> int:
                             and not c.is_refunded]
         total_fret_eur = sum(float(c.amount_eur or 0) for c in active_fret_costs)
         total_fret_usd = sum(float(c.amount or 0) for c in active_fret_costs)
+
+        # Calculate FRET status: "paid" only if ALL active invoices are paid
+        # If no active invoices exist, consider it "paid" (nothing to pay)
+        if not active_fret_costs:
+            fret_status = "paid"
+        elif all(c.status == "paid" for c in active_fret_costs):
+            fret_status = "paid"
+        else:
+            fret_status = "unpaid"
 
         # Get FDDQ invoice for this AWB
         fddq = db.query(FddqInvoice).filter(FddqInvoice.awb_number == awb_number).first()
@@ -3190,15 +3196,17 @@ async def list_shipments(
 
     if status:
         if status == "paid":
+            # "Paid" = FRET paid (or DDQ seule) AND FDDQ paid (or outgoing)
             query = query.filter(
-                Shipment.fret_status == "paid",
-                Shipment.fddq_status == "paid"
+                or_(Shipment.fret_status == "paid", Shipment.is_ddq_only == True),
+                or_(Shipment.fddq_status == "paid", Shipment.direction == "outgoing")
             )
         elif status == "unpaid":
+            # "Unpaid" = FRET unpaid (and not DDQ seule) OR FDDQ unpaid (and not outgoing)
             query = query.filter(
                 or_(
-                    Shipment.fret_status == "unpaid",
-                    Shipment.fddq_status == "unpaid"
+                    and_(Shipment.fret_status != "paid", Shipment.is_ddq_only != True),
+                    and_(Shipment.fddq_status != "paid", Shipment.direction != "outgoing")
                 )
             )
 

@@ -142,11 +142,13 @@ function OutgoingShipments() {
   // Calculate summary for outgoing (no FDDQ)
   const summary = data?.shipments?.reduce(
     (acc, s) => {
-      acc.fret += parseFloat(s.total_fret_eur || 0)
-      if (s.fret_status === 'paid') {
-        acc.paid += parseFloat(s.total_fret_eur || 0)
+      const fretAmount = parseFloat(s.total_fret_eur || 0)
+      acc.fret += fretAmount
+      // DDQ seule shipments have no FRET to pay
+      if (s.fret_status === 'paid' || s.is_ddq_only) {
+        acc.paid += fretAmount
       } else {
-        acc.unpaid += parseFloat(s.total_fret_eur || 0)
+        acc.unpaid += fretAmount
       }
       return acc
     },

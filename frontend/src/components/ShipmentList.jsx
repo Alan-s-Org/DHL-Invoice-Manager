@@ -149,17 +149,30 @@ function ShipmentList() {
     }
   }
 
-  // Calculate summary
+  // Calculate summary - calculate FRET and FDDQ unpaid amounts separately
   const summary = data?.shipments?.reduce(
     (acc, s) => {
-      acc.total += parseFloat(s.total_cost_eur || 0)
-      acc.fret += parseFloat(s.total_fret_eur || 0)
-      acc.fddq += parseFloat(s.total_fddq_eur || 0)
-      if (s.fret_status === 'paid' && s.fddq_status === 'paid') {
-        acc.paid += parseFloat(s.total_cost_eur || 0)
+      const fretAmount = parseFloat(s.total_fret_eur || 0)
+      const fddqAmount = parseFloat(s.total_fddq_eur || 0)
+
+      acc.total += fretAmount + fddqAmount
+      acc.fret += fretAmount
+      acc.fddq += fddqAmount
+
+      // Calculate FRET paid/unpaid (DDQ seule shipments have no FRET to pay)
+      if (s.fret_status === 'paid' || s.is_ddq_only) {
+        acc.paid += fretAmount
       } else {
-        acc.unpaid += parseFloat(s.total_cost_eur || 0)
+        acc.unpaid += fretAmount
       }
+
+      // Calculate FDDQ paid/unpaid (outgoing shipments have no FDDQ to pay)
+      if (s.fddq_status === 'paid' || s.direction === 'outgoing') {
+        acc.paid += fddqAmount
+      } else {
+        acc.unpaid += fddqAmount
+      }
+
       return acc
     },
     { total: 0, fret: 0, fddq: 0, paid: 0, unpaid: 0 }
