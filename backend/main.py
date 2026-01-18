@@ -3224,16 +3224,13 @@ async def list_shipments(
         fret_costs = [c for c in costs if c.cost_type == "fret"]
         fddq_costs = [c for c in costs if c.cost_type == "fddq"]
 
-        # Determine if this is a DDQ-only shipment (has FDDQ but no FRET - intentionally standalone)
-        is_ddq_only = len(fddq_costs) > 0 and len(fret_costs) == 0
-
         # Get note count
         notes_count = db.query(ShipmentNote).filter(ShipmentNote.shipment_id == ship.id).count()
 
         result.append({
             "id": ship.id,
             "awb_number": ship.awb_number,
-            "is_ddq_only": is_ddq_only,
+            "is_ddq_only": ship.is_ddq_only or False,
             "custom_name": ship.custom_name,
             "shipment_date": ship.shipment_date.isoformat() if ship.shipment_date else None,
             "origin": ship.origin,
@@ -3377,11 +3374,12 @@ async def get_shipment_detail(shipment_id: int, db: Session = Depends(get_db)):
 
 class ShipmentUpdateRequest(BaseModel):
     custom_name: Optional[str] = None
+    is_ddq_only: Optional[bool] = None
 
 
 @app.patch("/api/v2/shipments/{shipment_id}")
 async def update_shipment(shipment_id: int, data: ShipmentUpdateRequest, db: Session = Depends(get_db)):
-    """Update shipment custom name."""
+    """Update shipment properties (custom name, DDQ-only flag)."""
     ship = db.query(Shipment).filter(Shipment.id == shipment_id).first()
     if not ship:
         raise HTTPException(status_code=404, detail="Shipment not found")
@@ -3389,13 +3387,17 @@ async def update_shipment(shipment_id: int, data: ShipmentUpdateRequest, db: Ses
     if data.custom_name is not None:
         ship.custom_name = data.custom_name if data.custom_name.strip() else None
 
+    if data.is_ddq_only is not None:
+        ship.is_ddq_only = data.is_ddq_only
+
     db.commit()
     db.refresh(ship)
 
     return {
         "id": ship.id,
         "awb_number": ship.awb_number,
-        "custom_name": ship.custom_name
+        "custom_name": ship.custom_name,
+        "is_ddq_only": ship.is_ddq_only
     }
 
 

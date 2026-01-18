@@ -288,6 +288,9 @@ class Shipment(Base):
     fret_status = Column(String(20), default="unpaid")
     fddq_status = Column(String(20), default="unpaid")
 
+    # DDQ-only flag (user-declared: this shipment intentionally has no FRET)
+    is_ddq_only = Column(Boolean, default=False)
+
     # Metadata
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, onupdate=datetime.utcnow)

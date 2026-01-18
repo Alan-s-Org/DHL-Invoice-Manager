@@ -46,6 +46,14 @@ function ShipmentList() {
     },
   })
 
+  // Toggle DDQ-only mutation
+  const toggleDdqOnlyMutation = useMutation({
+    mutationFn: ({ id, is_ddq_only }) => updateShipment(id, { is_ddq_only }),
+    onSuccess: () => {
+      queryClient.invalidateQueries(['shipments-v2'])
+    },
+  })
+
   // Add note mutation
   const addNoteMutation = useMutation({
     mutationFn: ({ shipmentId, content }) => addShipmentNote(shipmentId, content),
@@ -293,14 +301,28 @@ function ShipmentList() {
                         </span>
                       )}
                       {shipment.is_ddq_only && (
-                        <span className="text-xs px-2 py-1 rounded bg-purple-50 text-purple-700 border border-purple-100">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            toggleDdqOnlyMutation.mutate({ id: shipment.id, is_ddq_only: false })
+                          }}
+                          className="text-xs px-2 py-1 rounded bg-purple-50 text-purple-700 border border-purple-100 hover:bg-purple-100 cursor-pointer"
+                          title="Cliquer pour retirer le statut DDQ seule"
+                        >
                           DDQ seule
-                        </span>
+                        </button>
                       )}
                       {!shipment.fret_costs?.length && !shipment.is_ddq_only && (
-                        <span className="text-xs px-2 py-1 rounded bg-red-50 text-red-700 border border-red-100">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            toggleDdqOnlyMutation.mutate({ id: shipment.id, is_ddq_only: true })
+                          }}
+                          className="text-xs px-2 py-1 rounded bg-red-50 text-red-700 border border-red-100 hover:bg-red-100 cursor-pointer"
+                          title="Cliquer pour marquer comme DDQ seule (pas de FRET attendu)"
+                        >
                           FRET manquant
-                        </span>
+                        </button>
                       )}
                       {!shipment.fddq_costs?.length && shipment.direction !== 'outgoing' && (
                         <span className="text-xs px-2 py-1 rounded bg-orange-50 text-orange-700 border border-orange-100">
