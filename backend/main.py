@@ -3309,9 +3309,17 @@ async def list_shipments(
                     "status": c.status,
                     "payment_link": c.payment_link,
                     "pdf_path": c.pdf_path,
-                    "fddq_invoice_id": db.query(FddqInvoice.id).filter(
+                    "fddq_invoice_id": (fddq_inv_id := db.query(FddqInvoice.id).filter(
                         FddqInvoice.invoice_number == c.invoice_number
-                    ).scalar()
+                    ).scalar()),
+                    "documents": [{
+                        "id": d.id,
+                        "document_name": d.document_name,
+                        "document_type": d.document_type,
+                        "has_pdf": d.pdf_path is not None
+                    } for d in db.query(FddqDocument).filter(
+                        FddqDocument.fddq_invoice_id == fddq_inv_id
+                    ).all()] if fddq_inv_id else []
                 } for c in fddq_costs
             ],
         })

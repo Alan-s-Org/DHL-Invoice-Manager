@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { fetchShipmentsV2, fetchShipmentDetail, updateShipment, addShipmentNote, deleteShipmentNote, getFretPdfUrl, getFddqPdfUrl, getDocumentPdfUrl } from '../api'
+import { fetchShipmentsV2, fetchShipmentDetail, updateShipment, addShipmentNote, deleteShipmentNote, getFretPdfUrl, getFddqPdfUrl, getDocumentPdfUrl, getFddqDocumentUrl } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import InvoiceLink from './InvoiceLink'
 
@@ -763,6 +763,29 @@ function ShipmentList() {
                                 >
                                   Payer
                                 </a>
+                              )}
+                              {/* Document buttons (Decl/Fact) */}
+                              {cost.documents?.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {cost.documents.map((doc) => (
+                                    <button
+                                      key={doc.id}
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        openPdf(getFddqDocumentUrl(doc.id), doc.document_name)
+                                      }}
+                                      className={`text-xs px-2 py-0.5 rounded ${
+                                        doc.document_type === 'declaration'
+                                          ? 'bg-blue-100 text-blue-700 hover:bg-blue-200'
+                                          : 'bg-green-100 text-green-700 hover:bg-green-200'
+                                      }`}
+                                      title={doc.document_name}
+                                      disabled={!doc.has_pdf}
+                                    >
+                                      {doc.document_type === 'declaration' ? 'Decl' : 'Fact'}
+                                    </button>
+                                  ))}
+                                </div>
                               )}
                               {cost.fddq_invoice_id && (
                                 <button
