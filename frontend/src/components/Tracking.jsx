@@ -1,0 +1,728 @@
+import { useState } from 'react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useSearchParams, Link } from 'react-router-dom'
+import {
+  fetchTrackedShipments,
+  fetchTrackedShipment,
+  createTrackedShipment,
+  updateTrackedShipment,
+  deleteTrackedShipment,
+  refreshTrackedShipment,
+  refreshAllTracking,
+  matchTrackedWithInvoices,
+  fetchTrackingStats
+} from '../api'
+
+function Tracking() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [search, setSearch] = useState(searchParams.get('search') || '')
+  const [showAddForm, setShowAddForm] = useState(false)
+  const [expandedId, setExpandedId] = useState(null)
+  const [editingId, setEditingId] = useState(null)
+  const [editLabel, setEditLabel] = useState('')
+  const queryClient = useQueryClient()
+
+  // Form state for new tracking
+  const [newTracking, setNewTracking] = useState({
+    awb_number: '',
+    shipment_type: 'incoming',
+    label: '',
+    counterpart_name: '',
+    quote_amount_usd: ''
+  })
+
+  const shipmentType = searchParams.get('type') || ''
+  const status = searchParams.get('status') || ''
+  const isActive = searchParams.get('active')
+
+  // Fetch tracked shipments
+  const { data, isLoading } = useQuery({
+    queryKey: ['tracked-shipments', shipmentType, status, isActive, searchParams.get('search')],
+    queryFn: () =>
+      fetchTrackedShipments({
+        shipment_type: shipmentType || undefined,
+        status: status || undefined,
+        is_active: isActive === 'true' ? true : isActive === 'false' ? false : undefined,
+        search: searchParams.get('search') || undefined,
+      }),
+  })
+
+  // Fetch stats
+  const { data: stats } = useQuery({
+    queryKey: ['tracking-stats'],
+    queryFn: fetchTrackingStats,
+  })
+
+  // Fetch details for expanded item
+  const { data: expandedDetail } = useQuery({
+    queryKey: ['tracked-detail', expandedId],
+    queryFn: () => fetchTrackedShipment(expandedId),
+    enabled: !!expandedId,
+  })
+
+  // Create mutation
+  const createMutation = useMutation({
+    mutationFn: createTrackedShipment,
+    onSuccess: () => {
+      queryClient.invalidateQueries(['tracked-shipments'])
+      queryClient.invalidateQueries(['tracking-stats'])
+      setShowAddForm(false)
+      setNewTracking({
+        awb_number: '',
+        shipment_type: 'incoming',
+        label: '',
+        counterpart_name: '',
+        quote_amount_usd: ''
+      })
+    },
+  })
+
+  // Update mutation
+  const updateMutation = useMutation({
+    mutationFn: ({ id, data }) => updateTrackedShipment(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries(['tracked-shipments'])
+      queryClient.invalidateQueries(['tracked-detail'])
+      setEditingId(null)
+    },
+  })
+
+  // Delete mutation
+  const deleteMutation = useMutation({
+    mutationFn: deleteTrackedShipment,
+    onSuccess: () => {
+      queryClient.invalidateQueries(['tracked-shipments'])
+      queryClient.invalidateQueries(['tracking-stats'])
+      setExpandedId(null)
+    },
+  })
+
+  // Refresh single mutation
+  const refreshMutation = useMutation({
+    mutationFn: refreshTrackedShipment,
+    onSuccess: () => {
+      queryClient.invalidateQueries(['tracked-shipments'])
+      queryClient.invalidateQueries(['tracked-detail'])
+      queryClient.invalidateQueries(['tracking-stats'])
+    },
+  })
+
+  // Refresh all mutation
+  const refreshAllMutation = useMutation({
+    mutationFn: refreshAllTracking,
+    onSuccess: (data) => {
+      queryClient.invalidateQueries(['tracked-shipments'])
+      queryClient.invalidateQueries(['tracking-stats'])
+      alert(`Actualisation programmee pour ${data.count} colis`)
+    },
+  })
+
+  // Match invoices mutation
+  const matchMutation = useMutation({
+    mutationFn: matchTrackedWithInvoices,
+    onSuccess: (data) => {
+      queryClient.invalidateQueries(['tracked-shipments'])
+      queryClient.invalidateQueries(['tracked-detail'])
+      queryClient.invalidateQueries(['tracking-stats'])
+      alert(`Matching termine: ${data.fddq_matched} FDDQ, ${data.fret_matched} FRET associees`)
+    },
+  })
+
+  const formatDate = (dateStr) => {
+    if (!dateStr) return '-'
+    return new Date(dateStr).toLocaleDateString('fr-FR')
+  }
+
+  const formatDateTime = (dateStr) => {
+    if (!dateStr) return '-'
+    return new Date(dateStr).toLocaleString('fr-FR')
+  }
+
+  const formatCurrency = (amount, currency = 'USD') => {
+    if (amount === null || amount === undefined) return '-'
+    return new Intl.NumberFormat('fr-FR', {
+      style: 'currency',
+      currency,
+    }).format(amount)
+  }
+
+  const handleFilterChange = (key, value) => {
+    const newParams = new URLSearchParams(searchParams)
+    if (value) {
+      newParams.set(key, value)
+    } else {
+      newParams.delete(key)
+    }
+    setSearchParams(newParams)
+  }
+
+  const handleSearch = (e) => {
+    e.preventDefault()
+    handleFilterChange('search', search)
+  }
+
+  const handleCreateSubmit = (e) => {
+    e.preventDefault()
+    const data = {
+      awb_number: newTracking.awb_number.trim(),
+      shipment_type: newTracking.shipment_type,
+      label: newTracking.label.trim() || null,
+      counterpart_name: newTracking.counterpart_name.trim() || null,
+    }
+    if (newTracking.shipment_type === 'outgoing' && newTracking.quote_amount_usd) {
+      data.quote_amount_usd = parseFloat(newTracking.quote_amount_usd)
+    }
+    createMutation.mutate(data)
+  }
+
+  const getStatusColor = (status) => {
+    switch (status) {
+      case 'pending': return 'bg-gray-100 text-gray-700'
+      case 'in_transit': return 'bg-blue-100 text-blue-700'
+      case 'out_for_delivery': return 'bg-yellow-100 text-yellow-700'
+      case 'delivered': return 'bg-green-100 text-green-700'
+      case 'exception': return 'bg-red-100 text-red-700'
+      default: return 'bg-gray-100 text-gray-700'
+    }
+  }
+
+  const getStatusLabel = (status) => {
+    switch (status) {
+      case 'pending': return 'En attente'
+      case 'in_transit': return 'En transit'
+      case 'out_for_delivery': return 'En livraison'
+      case 'delivered': return 'Livre'
+      case 'exception': return 'Probleme'
+      default: return status
+    }
+  }
+
+  const getTypeIcon = (type) => {
+    return type === 'incoming' ? '📥' : '📤'
+  }
+
+  const getTypeLabel = (type) => {
+    return type === 'incoming' ? 'Reception' : 'Envoi'
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-xl font-semibold flex items-center gap-2">
+            <span className="text-2xl">📍</span>
+            Suivi Colis DHL
+          </h2>
+          <p className="text-sm text-gray-500 mt-1">
+            Suivez vos colis avant reception des factures
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            onClick={() => refreshAllMutation.mutate()}
+            disabled={refreshAllMutation.isLoading}
+            className="btn-secondary text-sm"
+            title="Actualiser tous les trackings"
+          >
+            {refreshAllMutation.isLoading ? '...' : 'Actualiser tout'}
+          </button>
+          <button
+            onClick={() => matchMutation.mutate()}
+            disabled={matchMutation.isLoading}
+            className="btn-secondary text-sm"
+            title="Associer avec les factures"
+          >
+            {matchMutation.isLoading ? '...' : 'Matcher factures'}
+          </button>
+          <button
+            onClick={() => setShowAddForm(!showAddForm)}
+            className="btn-primary"
+          >
+            + Ajouter AWB
+          </button>
+        </div>
+      </div>
+
+      {/* Stats Cards */}
+      {stats && (
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <div className="card p-4 text-center">
+            <p className="text-xs text-gray-500">Total</p>
+            <p className="text-2xl font-bold">{stats.total}</p>
+          </div>
+          <div className="card p-4 text-center bg-blue-50 border-blue-200">
+            <p className="text-xs text-blue-600 font-medium">EN TRANSIT</p>
+            <p className="text-2xl font-bold text-blue-700">{stats.by_status?.in_transit || 0}</p>
+          </div>
+          <div className="card p-4 text-center bg-green-50 border-green-200">
+            <p className="text-xs text-green-600 font-medium">LIVRES</p>
+            <p className="text-2xl font-bold text-green-700">{stats.by_status?.delivered || 0}</p>
+          </div>
+          <div className="card p-4 text-center">
+            <p className="text-xs text-gray-500">Avec FDDQ</p>
+            <p className="text-2xl font-bold">{stats.invoice_matches?.with_fddq || 0}</p>
+          </div>
+          <div className="card p-4 text-center">
+            <p className="text-xs text-gray-500">Avec FRET</p>
+            <p className="text-2xl font-bold">{stats.invoice_matches?.with_fret || 0}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Add Form */}
+      {showAddForm && (
+        <div className="card bg-yellow-50 border-yellow-200">
+          <div className="card-body">
+            <h3 className="font-semibold mb-4">Ajouter un colis a suivre</h3>
+            <form onSubmit={handleCreateSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium mb-1">Numero AWB *</label>
+                  <input
+                    type="text"
+                    value={newTracking.awb_number}
+                    onChange={(e) => setNewTracking({ ...newTracking, awb_number: e.target.value })}
+                    placeholder="1234567890"
+                    className="input w-full"
+                    pattern="[0-9]{10}"
+                    maxLength={10}
+                    required
+                  />
+                  <p className="text-xs text-gray-500 mt-1">10 chiffres</p>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">Type *</label>
+                  <select
+                    value={newTracking.shipment_type}
+                    onChange={(e) => setNewTracking({ ...newTracking, shipment_type: e.target.value })}
+                    className="input w-full"
+                  >
+                    <option value="incoming">Reception (fournisseur → moi)</option>
+                    <option value="outgoing">Envoi (moi → client)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">Description</label>
+                  <input
+                    type="text"
+                    value={newTracking.label}
+                    onChange={(e) => setNewTracking({ ...newTracking, label: e.target.value })}
+                    placeholder="Ex: Commande Apple, Pieces iPhone..."
+                    className="input w-full"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">
+                    {newTracking.shipment_type === 'incoming' ? 'Fournisseur' : 'Client'}
+                  </label>
+                  <input
+                    type="text"
+                    value={newTracking.counterpart_name}
+                    onChange={(e) => setNewTracking({ ...newTracking, counterpart_name: e.target.value })}
+                    placeholder={newTracking.shipment_type === 'incoming' ? 'Nom du fournisseur' : 'Nom du client'}
+                    className="input w-full"
+                  />
+                </div>
+                {newTracking.shipment_type === 'outgoing' && (
+                  <div>
+                    <label className="block text-sm font-medium mb-1">Quote (USD)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={newTracking.quote_amount_usd}
+                      onChange={(e) => setNewTracking({ ...newTracking, quote_amount_usd: e.target.value })}
+                      placeholder="Prix de la quote"
+                      className="input w-full"
+                    />
+                  </div>
+                )}
+              </div>
+              <div className="flex gap-2 justify-end">
+                <button type="button" onClick={() => setShowAddForm(false)} className="btn-secondary">
+                  Annuler
+                </button>
+                <button type="submit" className="btn-primary" disabled={createMutation.isLoading}>
+                  {createMutation.isLoading ? 'Ajout...' : 'Ajouter et tracker'}
+                </button>
+              </div>
+              {createMutation.isError && (
+                <p className="text-red-600 text-sm">{createMutation.error.message}</p>
+              )}
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Filters */}
+      <div className="card">
+        <div className="card-body">
+          <div className="flex flex-col md:flex-row gap-3">
+            <form onSubmit={handleSearch} className="flex gap-2 flex-1">
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="AWB, description, fournisseur/client..."
+                className="input flex-1"
+              />
+              <button type="submit" className="btn-secondary">
+                Rechercher
+              </button>
+            </form>
+            <select
+              value={shipmentType}
+              onChange={(e) => handleFilterChange('type', e.target.value)}
+              className="input md:w-36"
+            >
+              <option value="">Tous types</option>
+              <option value="incoming">Receptions</option>
+              <option value="outgoing">Envois</option>
+            </select>
+            <select
+              value={status}
+              onChange={(e) => handleFilterChange('status', e.target.value)}
+              className="input md:w-36"
+            >
+              <option value="">Tous statuts</option>
+              <option value="pending">En attente</option>
+              <option value="in_transit">En transit</option>
+              <option value="out_for_delivery">En livraison</option>
+              <option value="delivered">Livres</option>
+              <option value="exception">Problemes</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Loading */}
+      {isLoading && (
+        <div className="card p-8 text-center">
+          <div className="spinner mx-auto"></div>
+          <p className="mt-2 text-gray-500 text-sm">Chargement...</p>
+        </div>
+      )}
+
+      {/* List */}
+      {!isLoading && (
+        <div className="space-y-2">
+          {data?.items?.length === 0 && (
+            <div className="empty-state">
+              <div className="empty-state-icon">📍</div>
+              <p>Aucun colis suivi</p>
+              <p className="text-sm text-gray-400 mt-1">
+                Ajoutez un AWB pour commencer le suivi
+              </p>
+            </div>
+          )}
+
+          {data?.items?.map((item) => (
+            <div
+              key={item.id}
+              className={`card overflow-hidden border-l-4 ${
+                item.shipment_type === 'incoming' ? 'border-l-green-400' : 'border-l-blue-400'
+              }`}
+            >
+              {/* Header */}
+              <div
+                className="p-4 cursor-pointer hover:bg-gray-50"
+                onClick={() => setExpandedId(expandedId === item.id ? null : item.id)}
+              >
+                <div className="flex items-start justify-between">
+                  <div className="flex-1">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <span className="text-xl" title={getTypeLabel(item.shipment_type)}>
+                        {getTypeIcon(item.shipment_type)}
+                      </span>
+                      <span className="font-mono text-lg font-bold text-dhl-red">
+                        {item.awb_number}
+                      </span>
+                      <span className={`text-xs px-2 py-1 rounded font-medium ${getStatusColor(item.tracking_status)}`}>
+                        {getStatusLabel(item.tracking_status)}
+                      </span>
+                      {item.tracking_location && (
+                        <span className="text-sm text-gray-500">
+                          @ {item.tracking_location}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Label and counterpart */}
+                    <div className="flex items-center gap-3 mt-1 text-sm">
+                      {editingId === item.id ? (
+                        <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="text"
+                            value={editLabel}
+                            onChange={(e) => setEditLabel(e.target.value)}
+                            className="input input-sm"
+                            autoFocus
+                          />
+                          <button
+                            onClick={() => {
+                              updateMutation.mutate({ id: item.id, data: { label: editLabel } })
+                            }}
+                            className="text-green-600 hover:text-green-700"
+                          >
+                            OK
+                          </button>
+                          <button
+                            onClick={() => setEditingId(null)}
+                            className="text-gray-400 hover:text-gray-600"
+                          >
+                            X
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          {item.label ? (
+                            <span className="font-medium text-gray-700">{item.label}</span>
+                          ) : (
+                            <span className="text-gray-400 italic">Sans description</span>
+                          )}
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setEditingId(item.id)
+                              setEditLabel(item.label || '')
+                            }}
+                            className="text-gray-400 hover:text-gray-600"
+                          >
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                            </svg>
+                          </button>
+                        </>
+                      )}
+                      {item.counterpart_name && (
+                        <span className="text-gray-500">
+                          ({item.shipment_type === 'incoming' ? 'de' : 'pour'} {item.counterpart_name})
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Route info */}
+                    {(item.origin || item.destination) && (
+                      <div className="flex items-center gap-2 mt-2 text-sm text-gray-600">
+                        <span className="font-medium">{item.origin || '?'}</span>
+                        {item.origin_city && <span className="text-xs">({item.origin_city})</span>}
+                        <span>→</span>
+                        <span className="font-medium">{item.destination || '?'}</span>
+                        {item.destination_city && <span className="text-xs">({item.destination_city})</span>}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-4">
+                    {item.quote_amount_usd && (
+                      <div className="text-right">
+                        <p className="text-xs text-gray-500">Quote</p>
+                        <p className="font-medium">{formatCurrency(item.quote_amount_usd)}</p>
+                      </div>
+                    )}
+                    {item.estimated_delivery && (
+                      <div className="text-right">
+                        <p className="text-xs text-gray-500">Livraison prevue</p>
+                        <p className="font-medium">{formatDate(item.estimated_delivery)}</p>
+                      </div>
+                    )}
+                    <svg
+                      className={`w-5 h-5 text-gray-400 transition-transform ${expandedId === item.id ? 'rotate-180' : ''}`}
+                      fill="none"
+                      stroke="currentColor"
+                      viewBox="0 0 24 24"
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </div>
+                </div>
+
+                {/* Status detail and invoice badges */}
+                <div className="flex items-center gap-3 mt-2">
+                  {item.tracking_status_detail && (
+                    <span className="text-xs text-gray-500">{item.tracking_status_detail}</span>
+                  )}
+                  {item.fddq_invoice_id && (
+                    <span className="text-xs px-2 py-0.5 rounded bg-purple-50 text-purple-700">
+                      FDDQ associee
+                    </span>
+                  )}
+                  {item.fret_invoice_id && (
+                    <span className="text-xs px-2 py-0.5 rounded bg-orange-50 text-orange-700">
+                      FRET associee
+                    </span>
+                  )}
+                  {item.tracking_error && (
+                    <span className="text-xs text-red-600" title={item.tracking_error}>
+                      ⚠️ Erreur
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Expanded Details */}
+              {expandedId === item.id && expandedDetail && (
+                <div className="border-t bg-gray-50 p-4 space-y-4">
+                  {/* Actions */}
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => refreshMutation.mutate(item.id)}
+                      disabled={refreshMutation.isLoading}
+                      className="btn-secondary text-sm"
+                    >
+                      {refreshMutation.isLoading ? '...' : 'Actualiser le tracking'}
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (confirm('Supprimer ce suivi ?')) {
+                          deleteMutation.mutate(item.id)
+                        }
+                      }}
+                      className="text-red-600 hover:text-red-700 text-sm px-3 py-1 border border-red-200 rounded hover:bg-red-50"
+                    >
+                      Supprimer
+                    </button>
+                  </div>
+
+                  {/* Package Info */}
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    {expandedDetail.pieces && (
+                      <div className="bg-white p-3 rounded border">
+                        <p className="text-xs text-gray-500">Colis</p>
+                        <p className="font-medium">{expandedDetail.pieces}</p>
+                      </div>
+                    )}
+                    {expandedDetail.weight_kg && (
+                      <div className="bg-white p-3 rounded border">
+                        <p className="text-xs text-gray-500">Poids</p>
+                        <p className="font-medium">{expandedDetail.weight_kg} kg</p>
+                      </div>
+                    )}
+                    {expandedDetail.service_type && (
+                      <div className="bg-white p-3 rounded border">
+                        <p className="text-xs text-gray-500">Service</p>
+                        <p className="font-medium text-sm">{expandedDetail.service_type}</p>
+                      </div>
+                    )}
+                    {expandedDetail.actual_delivery && (
+                      <div className="bg-white p-3 rounded border bg-green-50">
+                        <p className="text-xs text-green-600">Livre le</p>
+                        <p className="font-medium text-green-700">{formatDateTime(expandedDetail.actual_delivery)}</p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Linked Invoices */}
+                  {(expandedDetail.fddq_invoice || expandedDetail.fret_invoice) && (
+                    <div className="bg-white p-4 rounded border">
+                      <h4 className="font-medium text-sm mb-3">Factures associees</h4>
+                      <div className="space-y-2">
+                        {expandedDetail.fddq_invoice && (
+                          <div className="flex items-center justify-between p-2 bg-purple-50 rounded">
+                            <div>
+                              <span className="text-xs text-purple-600 font-medium">FDDQ</span>
+                              <Link
+                                to={`/fddq/${expandedDetail.fddq_invoice.id}`}
+                                className="ml-2 font-mono text-sm text-purple-700 hover:underline"
+                              >
+                                {expandedDetail.fddq_invoice.invoice_number}
+                              </Link>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium">{formatCurrency(expandedDetail.fddq_invoice.amount, 'EUR')}</span>
+                              <span className={`badge badge-sm ${expandedDetail.fddq_invoice.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
+                                {expandedDetail.fddq_invoice.status === 'paid' ? 'Paye' : 'A payer'}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+                        {expandedDetail.fret_invoice && (
+                          <div className="flex items-center justify-between p-2 bg-orange-50 rounded">
+                            <div>
+                              <span className="text-xs text-orange-600 font-medium">FRET</span>
+                              <Link
+                                to={`/fret/${expandedDetail.fret_invoice.id}`}
+                                className="ml-2 font-mono text-sm text-orange-700 hover:underline"
+                              >
+                                {expandedDetail.fret_invoice.invoice_number}
+                              </Link>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium">{formatCurrency(expandedDetail.fret_invoice.amount, 'EUR')}</span>
+                              <span className={`badge badge-sm ${expandedDetail.fret_invoice.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
+                                {expandedDetail.fret_invoice.status === 'paid' ? 'Paye' : 'A payer'}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Tracking Events */}
+                  {expandedDetail.events?.length > 0 && (
+                    <div className="bg-white p-4 rounded border">
+                      <h4 className="font-medium text-sm mb-3">Historique du tracking</h4>
+                      <div className="space-y-3">
+                        {expandedDetail.events.map((event, idx) => (
+                          <div key={event.id} className="flex gap-3">
+                            <div className="flex flex-col items-center">
+                              <div className={`w-3 h-3 rounded-full ${idx === 0 ? 'bg-dhl-red' : 'bg-gray-300'}`}></div>
+                              {idx < expandedDetail.events.length - 1 && (
+                                <div className="w-0.5 flex-1 bg-gray-200 my-1"></div>
+                              )}
+                            </div>
+                            <div className="flex-1 pb-3">
+                              <div className="flex items-start justify-between">
+                                <div>
+                                  <p className="font-medium text-sm">{event.status || event.description}</p>
+                                  {event.description && event.status !== event.description && (
+                                    <p className="text-xs text-gray-500">{event.description}</p>
+                                  )}
+                                  {event.location && (
+                                    <p className="text-xs text-gray-500 mt-1">
+                                      📍 {event.location}
+                                      {event.location_code && ` (${event.location_code})`}
+                                    </p>
+                                  )}
+                                </div>
+                                <span className="text-xs text-gray-400">
+                                  {formatDateTime(event.timestamp)}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Meta info */}
+                  <div className="text-xs text-gray-400 flex items-center gap-4">
+                    {expandedDetail.last_tracking_check && (
+                      <span>Derniere verification: {formatDateTime(expandedDetail.last_tracking_check)}</span>
+                    )}
+                    {expandedDetail.created_at && (
+                      <span>Ajoute le: {formatDateTime(expandedDetail.created_at)}</span>
+                    )}
+                    {expandedDetail.tracking_error && (
+                      <span className="text-red-500">Erreur: {expandedDetail.tracking_error}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Total count */}
+      {!isLoading && data && (
+        <div className="text-center text-sm text-gray-500">
+          {data.total} colis suivi{data.total > 1 ? 's' : ''}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default Tracking

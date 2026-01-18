@@ -450,3 +450,107 @@ class ParsingError(Base):
 
     def __repr__(self):
         return f"<ParsingError {self.id} - {self.document_type}: {self.error_type}>"
+
+
+# ============== TRACKING MODELS ==============
+
+class TrackedShipment(Base):
+    """
+    Manually tracked shipments - AWBs entered by user for tracking.
+    These are tracked via DHL API before invoices are received.
+    """
+    __tablename__ = "tracked_shipments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    awb_number = Column(String(20), unique=True, nullable=False, index=True)
+
+    # Type: incoming (fournisseur -> nous) or outgoing (nous -> client)
+    shipment_type = Column(String(20), nullable=False)  # 'incoming' or 'outgoing'
+
+    # Custom label for identification
+    label = Column(String(200))  # Ex: "Commande Apple MacBook" or "Envoi client Dupont"
+
+    # For outgoing: quote amount in USD
+    quote_amount_usd = Column(Numeric(10, 2))
+
+    # Counterpart info
+    # Incoming: supplier who sent the package
+    # Outgoing: customer receiving the package
+    counterpart_name = Column(String(200))
+
+    # Tracking status from DHL
+    tracking_status = Column(String(50), default="pending")  # pending, in_transit, out_for_delivery, delivered, exception
+    tracking_status_detail = Column(String(200))  # Detailed status message
+    tracking_location = Column(String(200))  # Current location
+
+    # Dates
+    ship_date = Column(Date)  # Date shipped
+    estimated_delivery = Column(Date)  # Estimated delivery from DHL
+    actual_delivery = Column(DateTime)  # Actual delivery timestamp
+
+    # Origin/Destination
+    origin = Column(String(10))
+    origin_city = Column(String(100))
+    destination = Column(String(10))
+    destination_city = Column(String(100))
+
+    # Package info from tracking
+    pieces = Column(Integer)
+    weight_kg = Column(Numeric(10, 2))
+    service_type = Column(String(50))
+
+    # Invoice association status
+    fddq_invoice_id = Column(Integer, ForeignKey("fddq_invoices.id"))
+    fret_invoice_id = Column(Integer, ForeignKey("fret_invoices.id"))
+    fddq_matched_at = Column(DateTime)  # When FDDQ was auto-matched
+    fret_matched_at = Column(DateTime)  # When FRET was auto-matched
+
+    # API tracking
+    last_tracking_check = Column(DateTime)
+    tracking_error = Column(String(500))  # Last error from DHL API
+
+    # Auto-link to unified Shipment record
+    shipment_id = Column(Integer, ForeignKey("shipments.id"))
+
+    # Metadata
+    is_active = Column(Boolean, default=True)  # Set to False when fully processed
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+
+    # Relationships
+    events = relationship("TrackingEvent", back_populates="tracked_shipment", cascade="all, delete-orphan", order_by="TrackingEvent.event_timestamp.desc()")
+    fddq_invoice = relationship("FddqInvoice", foreign_keys=[fddq_invoice_id])
+    fret_invoice = relationship("FretInvoice", foreign_keys=[fret_invoice_id])
+    shipment = relationship("Shipment", foreign_keys=[shipment_id])
+
+    def __repr__(self):
+        return f"<TrackedShipment AWB:{self.awb_number} ({self.shipment_type})>"
+
+
+class TrackingEvent(Base):
+    """Individual tracking events from DHL API."""
+    __tablename__ = "tracking_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tracked_shipment_id = Column(Integer, ForeignKey("tracked_shipments.id"), nullable=False)
+
+    # Event details
+    event_timestamp = Column(DateTime, nullable=False)
+    status_code = Column(String(20))  # DHL status code
+    status = Column(String(100))  # Human readable status
+    description = Column(Text)  # Detailed description
+
+    # Location
+    location = Column(String(200))
+    location_code = Column(String(10))
+
+    # Raw data from API (for debugging)
+    raw_data = Column(Text)  # JSON string
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    # Relationships
+    tracked_shipment = relationship("TrackedShipment", back_populates="events")
+
+    def __repr__(self):
+        return f"<TrackingEvent {self.event_timestamp}: {self.status}>"

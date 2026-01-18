@@ -10,6 +10,7 @@ import NotificationToast from './components/NotificationToast'
 import ShipmentList from './components/ShipmentList'
 import OutgoingShipments from './components/OutgoingShipments'
 import AllInvoices from './components/AllInvoices'
+import Tracking from './components/Tracking'
 
 function App() {
   const location = useLocation()
@@ -17,6 +18,7 @@ function App() {
 
   const navLinks = [
     { path: '/', label: 'Accueil', icon: '📊' },
+    { path: '/tracking', label: 'Tracking', icon: '📍' },
     { path: '/invoices', label: 'Factures', icon: '📄' },
     { path: '/shipments', label: 'Expeditions', icon: '📦' },
     { path: '/outgoing', label: 'Envois', icon: '📤' },
@@ -106,6 +108,7 @@ function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 md:px-4 py-4 md:py-6">
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/tracking" element={<Tracking />} />
           <Route path="/invoices" element={<AllInvoices />} />
           <Route path="/shipments" element={<ShipmentList />} />
           <Route path="/outgoing" element={<OutgoingShipments />} />
@@ -119,7 +122,7 @@ function App() {
 
       {/* Mobile Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg z-40">
-        <div className="grid grid-cols-5 gap-0">
+        <div className="grid grid-cols-6 gap-0">
           {navLinks.map((link) => (
             <Link
               key={link.path}

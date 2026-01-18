@@ -25,9 +25,11 @@ from .database import get_db, init_db, engine, SessionLocal
 from .models import (
     FretInvoice, FretDocument, AwbEntry,
     FddqInvoice, FddqDocument, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base,
-    Shipment, ShipmentCost, ShipmentNote, SyncTask, AppSetting, ParsingError
+    Shipment, ShipmentCost, ShipmentNote, SyncTask, AppSetting, ParsingError,
+    TrackedShipment, TrackingEvent
 )
 from .matcher import InvoiceMatcher
+from .dhl_tracking import tracking_service, DHLTrackingError, DHLRateLimitError
 from .odoo_client import OdooClient
 from .pdf_parser import PdfParser
 from .exchange_rate import get_usd_eur_rate, usd_to_eur, get_cached_rate
@@ -5624,6 +5626,452 @@ def delete_invoice_note(note_id: int, db: Session = Depends(get_db)):
     db.commit()
 
     return {"status": "deleted", "id": note_id}
+
+
+# ============== Tracking API ==============
+
+class CreateTrackedShipmentRequest(BaseModel):
+    awb_number: str
+    shipment_type: str  # 'incoming' or 'outgoing'
+    label: Optional[str] = None
+    counterpart_name: Optional[str] = None
+    quote_amount_usd: Optional[float] = None  # For outgoing shipments
+
+
+class UpdateTrackedShipmentRequest(BaseModel):
+    label: Optional[str] = None
+    counterpart_name: Optional[str] = None
+    quote_amount_usd: Optional[float] = None
+    is_active: Optional[bool] = None
+
+
+@app.get("/api/tracking")
+async def list_tracked_shipments(
+    shipment_type: Optional[str] = Query(None, description="Filter by type: incoming, outgoing"),
+    status: Optional[str] = Query(None, description="Filter by tracking status"),
+    is_active: Optional[bool] = Query(None, description="Filter by active status"),
+    search: Optional[str] = Query(None, description="Search AWB, label, or counterpart"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db)
+):
+    """List all tracked shipments with optional filters."""
+    query = db.query(TrackedShipment)
+
+    if shipment_type:
+        query = query.filter(TrackedShipment.shipment_type == shipment_type)
+
+    if status:
+        query = query.filter(TrackedShipment.tracking_status == status)
+
+    if is_active is not None:
+        query = query.filter(TrackedShipment.is_active == is_active)
+
+    if search:
+        query = query.filter(
+            or_(
+                TrackedShipment.awb_number.contains(search),
+                TrackedShipment.label.contains(search),
+                TrackedShipment.counterpart_name.contains(search)
+            )
+        )
+
+    total = query.count()
+    shipments = query.order_by(desc(TrackedShipment.created_at)).offset(skip).limit(limit).all()
+
+    return {
+        "total": total,
+        "items": [
+            {
+                "id": s.id,
+                "awb_number": s.awb_number,
+                "shipment_type": s.shipment_type,
+                "label": s.label,
+                "counterpart_name": s.counterpart_name,
+                "quote_amount_usd": float(s.quote_amount_usd) if s.quote_amount_usd else None,
+                "tracking_status": s.tracking_status,
+                "tracking_status_detail": s.tracking_status_detail,
+                "tracking_location": s.tracking_location,
+                "ship_date": s.ship_date.isoformat() if s.ship_date else None,
+                "estimated_delivery": s.estimated_delivery.isoformat() if s.estimated_delivery else None,
+                "actual_delivery": s.actual_delivery.isoformat() if s.actual_delivery else None,
+                "origin": s.origin,
+                "origin_city": s.origin_city,
+                "destination": s.destination,
+                "destination_city": s.destination_city,
+                "pieces": s.pieces,
+                "weight_kg": float(s.weight_kg) if s.weight_kg else None,
+                "service_type": s.service_type,
+                "fddq_invoice_id": s.fddq_invoice_id,
+                "fret_invoice_id": s.fret_invoice_id,
+                "fddq_matched_at": s.fddq_matched_at.isoformat() if s.fddq_matched_at else None,
+                "fret_matched_at": s.fret_matched_at.isoformat() if s.fret_matched_at else None,
+                "shipment_id": s.shipment_id,
+                "last_tracking_check": s.last_tracking_check.isoformat() if s.last_tracking_check else None,
+                "tracking_error": s.tracking_error,
+                "is_active": s.is_active,
+                "created_at": s.created_at.isoformat() if s.created_at else None,
+            }
+            for s in shipments
+        ]
+    }
+
+
+@app.post("/api/tracking")
+async def create_tracked_shipment(
+    data: CreateTrackedShipmentRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
+    """
+    Add a new AWB to track.
+
+    For incoming shipments (from supplier):
+    - Set shipment_type = 'incoming'
+    - Set counterpart_name = supplier name
+
+    For outgoing shipments (to customer):
+    - Set shipment_type = 'outgoing'
+    - Set counterpart_name = customer name
+    - Optionally set quote_amount_usd for the quote price
+    """
+    # Validate AWB format
+    clean_awb = data.awb_number.strip().replace(" ", "").replace("-", "")
+    if not clean_awb.isdigit() or len(clean_awb) != 10:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid AWB format. Expected 10 digits."
+        )
+
+    # Check for duplicate
+    existing = db.query(TrackedShipment).filter(
+        TrackedShipment.awb_number == clean_awb
+    ).first()
+
+    if existing:
+        raise HTTPException(
+            status_code=400,
+            detail=f"AWB {clean_awb} is already being tracked."
+        )
+
+    # Validate shipment type
+    if data.shipment_type not in ('incoming', 'outgoing'):
+        raise HTTPException(
+            status_code=400,
+            detail="shipment_type must be 'incoming' or 'outgoing'"
+        )
+
+    # Create tracked shipment
+    tracked = TrackedShipment(
+        awb_number=clean_awb,
+        shipment_type=data.shipment_type,
+        label=data.label.strip() if data.label else None,
+        counterpart_name=data.counterpart_name.strip() if data.counterpart_name else None,
+        quote_amount_usd=data.quote_amount_usd if data.shipment_type == 'outgoing' else None,
+        tracking_status="pending",
+    )
+
+    db.add(tracked)
+    db.commit()
+    db.refresh(tracked)
+
+    # Schedule immediate tracking refresh in background
+    background_tasks.add_task(refresh_tracking_task, tracked.id)
+
+    return {
+        "id": tracked.id,
+        "awb_number": tracked.awb_number,
+        "shipment_type": tracked.shipment_type,
+        "label": tracked.label,
+        "counterpart_name": tracked.counterpart_name,
+        "quote_amount_usd": float(tracked.quote_amount_usd) if tracked.quote_amount_usd else None,
+        "tracking_status": tracked.tracking_status,
+        "message": "Shipment added. Tracking will be updated shortly."
+    }
+
+
+async def refresh_tracking_task(tracked_shipment_id: int):
+    """Background task to refresh tracking and match invoices."""
+    db = SessionLocal()
+    try:
+        tracked = db.query(TrackedShipment).filter(
+            TrackedShipment.id == tracked_shipment_id
+        ).first()
+
+        if tracked:
+            await tracking_service.refresh_tracking(db, tracked)
+            await tracking_service.match_invoices(db, tracked)
+
+    except Exception as e:
+        logger.error(f"Error refreshing tracking for {tracked_shipment_id}: {e}")
+    finally:
+        db.close()
+
+
+@app.get("/api/tracking/{tracking_id}")
+async def get_tracked_shipment(tracking_id: int, db: Session = Depends(get_db)):
+    """Get detailed tracking information for a shipment."""
+    tracked = db.query(TrackedShipment).filter(
+        TrackedShipment.id == tracking_id
+    ).first()
+
+    if not tracked:
+        raise HTTPException(status_code=404, detail="Tracked shipment not found")
+
+    # Get events
+    events = [
+        {
+            "id": e.id,
+            "timestamp": e.event_timestamp.isoformat() if e.event_timestamp else None,
+            "status_code": e.status_code,
+            "status": e.status,
+            "description": e.description,
+            "location": e.location,
+            "location_code": e.location_code,
+        }
+        for e in tracked.events
+    ]
+
+    # Get linked invoices info
+    fddq_info = None
+    if tracked.fddq_invoice:
+        fddq_info = {
+            "id": tracked.fddq_invoice.id,
+            "invoice_number": tracked.fddq_invoice.invoice_number,
+            "amount": float(tracked.fddq_invoice.amount) if tracked.fddq_invoice.amount else None,
+            "status": tracked.fddq_invoice.status,
+        }
+
+    fret_info = None
+    if tracked.fret_invoice:
+        fret_info = {
+            "id": tracked.fret_invoice.id,
+            "invoice_number": tracked.fret_invoice.invoice_number,
+            "amount": float(tracked.fret_invoice.amount) if tracked.fret_invoice.amount else None,
+            "status": tracked.fret_invoice.status,
+        }
+
+    return {
+        "id": tracked.id,
+        "awb_number": tracked.awb_number,
+        "shipment_type": tracked.shipment_type,
+        "label": tracked.label,
+        "counterpart_name": tracked.counterpart_name,
+        "quote_amount_usd": float(tracked.quote_amount_usd) if tracked.quote_amount_usd else None,
+        "tracking_status": tracked.tracking_status,
+        "tracking_status_detail": tracked.tracking_status_detail,
+        "tracking_location": tracked.tracking_location,
+        "ship_date": tracked.ship_date.isoformat() if tracked.ship_date else None,
+        "estimated_delivery": tracked.estimated_delivery.isoformat() if tracked.estimated_delivery else None,
+        "actual_delivery": tracked.actual_delivery.isoformat() if tracked.actual_delivery else None,
+        "origin": tracked.origin,
+        "origin_city": tracked.origin_city,
+        "destination": tracked.destination,
+        "destination_city": tracked.destination_city,
+        "pieces": tracked.pieces,
+        "weight_kg": float(tracked.weight_kg) if tracked.weight_kg else None,
+        "service_type": tracked.service_type,
+        "fddq_invoice": fddq_info,
+        "fret_invoice": fret_info,
+        "fddq_matched_at": tracked.fddq_matched_at.isoformat() if tracked.fddq_matched_at else None,
+        "fret_matched_at": tracked.fret_matched_at.isoformat() if tracked.fret_matched_at else None,
+        "shipment_id": tracked.shipment_id,
+        "last_tracking_check": tracked.last_tracking_check.isoformat() if tracked.last_tracking_check else None,
+        "tracking_error": tracked.tracking_error,
+        "is_active": tracked.is_active,
+        "created_at": tracked.created_at.isoformat() if tracked.created_at else None,
+        "events": events,
+    }
+
+
+@app.patch("/api/tracking/{tracking_id}")
+async def update_tracked_shipment(
+    tracking_id: int,
+    data: UpdateTrackedShipmentRequest,
+    db: Session = Depends(get_db)
+):
+    """Update tracked shipment properties."""
+    tracked = db.query(TrackedShipment).filter(
+        TrackedShipment.id == tracking_id
+    ).first()
+
+    if not tracked:
+        raise HTTPException(status_code=404, detail="Tracked shipment not found")
+
+    if data.label is not None:
+        tracked.label = data.label.strip() if data.label else None
+
+    if data.counterpart_name is not None:
+        tracked.counterpart_name = data.counterpart_name.strip() if data.counterpart_name else None
+
+    if data.quote_amount_usd is not None and tracked.shipment_type == 'outgoing':
+        tracked.quote_amount_usd = data.quote_amount_usd
+
+    if data.is_active is not None:
+        tracked.is_active = data.is_active
+
+    db.commit()
+    db.refresh(tracked)
+
+    return {
+        "id": tracked.id,
+        "awb_number": tracked.awb_number,
+        "label": tracked.label,
+        "counterpart_name": tracked.counterpart_name,
+        "quote_amount_usd": float(tracked.quote_amount_usd) if tracked.quote_amount_usd else None,
+        "is_active": tracked.is_active,
+    }
+
+
+@app.delete("/api/tracking/{tracking_id}")
+async def delete_tracked_shipment(tracking_id: int, db: Session = Depends(get_db)):
+    """Remove a tracked shipment."""
+    tracked = db.query(TrackedShipment).filter(
+        TrackedShipment.id == tracking_id
+    ).first()
+
+    if not tracked:
+        raise HTTPException(status_code=404, detail="Tracked shipment not found")
+
+    db.delete(tracked)
+    db.commit()
+
+    return {"status": "deleted", "id": tracking_id, "awb_number": tracked.awb_number}
+
+
+@app.post("/api/tracking/{tracking_id}/refresh")
+async def refresh_tracked_shipment(
+    tracking_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
+    """Manually refresh tracking information from DHL API."""
+    tracked = db.query(TrackedShipment).filter(
+        TrackedShipment.id == tracking_id
+    ).first()
+
+    if not tracked:
+        raise HTTPException(status_code=404, detail="Tracked shipment not found")
+
+    try:
+        result = await tracking_service.refresh_tracking(db, tracked)
+        matches = await tracking_service.match_invoices(db, tracked)
+
+        return {
+            "id": tracked.id,
+            "awb_number": tracked.awb_number,
+            "tracking_status": tracked.tracking_status,
+            "tracking_status_detail": tracked.tracking_status_detail,
+            "tracking_location": tracked.tracking_location,
+            "last_tracking_check": tracked.last_tracking_check.isoformat() if tracked.last_tracking_check else None,
+            "tracking_error": tracked.tracking_error,
+            "found": result.get("found", False),
+            "matches": matches,
+        }
+
+    except DHLRateLimitError as e:
+        raise HTTPException(status_code=429, detail=str(e))
+
+    except DHLTrackingError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.post("/api/tracking/refresh-all")
+async def refresh_all_tracked_shipments(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db)
+):
+    """
+    Refresh tracking for all active shipments.
+    This runs in the background to avoid timeout.
+    """
+    active_shipments = db.query(TrackedShipment).filter(
+        TrackedShipment.is_active == True
+    ).all()
+
+    count = len(active_shipments)
+
+    for tracked in active_shipments:
+        background_tasks.add_task(refresh_tracking_task, tracked.id)
+
+    return {
+        "message": f"Scheduled refresh for {count} active shipments",
+        "count": count
+    }
+
+
+@app.post("/api/tracking/match-invoices")
+async def match_tracked_with_invoices(db: Session = Depends(get_db)):
+    """
+    Manually trigger invoice matching for all active tracked shipments.
+    Useful after running a sync to associate new invoices.
+    """
+    active_shipments = db.query(TrackedShipment).filter(
+        TrackedShipment.is_active == True
+    ).all()
+
+    results = {
+        "total": len(active_shipments),
+        "fddq_matched": 0,
+        "fret_matched": 0,
+        "shipments_linked": 0,
+        "details": []
+    }
+
+    for tracked in active_shipments:
+        matches = await tracking_service.match_invoices(db, tracked)
+        if matches.get("fddq_matched"):
+            results["fddq_matched"] += 1
+        if matches.get("fret_matched"):
+            results["fret_matched"] += 1
+        if matches.get("shipment_linked"):
+            results["shipments_linked"] += 1
+
+        if any(matches.values()):
+            results["details"].append({
+                "awb_number": tracked.awb_number,
+                "matches": matches
+            })
+
+    return results
+
+
+@app.get("/api/tracking/stats")
+async def get_tracking_stats(db: Session = Depends(get_db)):
+    """Get tracking statistics."""
+    total = db.query(TrackedShipment).count()
+    active = db.query(TrackedShipment).filter(TrackedShipment.is_active == True).count()
+    incoming = db.query(TrackedShipment).filter(TrackedShipment.shipment_type == 'incoming').count()
+    outgoing = db.query(TrackedShipment).filter(TrackedShipment.shipment_type == 'outgoing').count()
+
+    # Status breakdown
+    pending = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'pending').count()
+    in_transit = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'in_transit').count()
+    delivered = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'delivered').count()
+    exception = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'exception').count()
+
+    # Invoice matches
+    with_fddq = db.query(TrackedShipment).filter(TrackedShipment.fddq_invoice_id != None).count()
+    with_fret = db.query(TrackedShipment).filter(TrackedShipment.fret_invoice_id != None).count()
+
+    return {
+        "total": total,
+        "active": active,
+        "by_type": {
+            "incoming": incoming,
+            "outgoing": outgoing,
+        },
+        "by_status": {
+            "pending": pending,
+            "in_transit": in_transit,
+            "delivered": delivered,
+            "exception": exception,
+        },
+        "invoice_matches": {
+            "with_fddq": with_fddq,
+            "with_fret": with_fret,
+        }
+    }
 
 
 # ============== Static Files (Frontend) ==============

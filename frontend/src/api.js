@@ -267,6 +267,47 @@ export const deleteInvoiceNote = (noteId) =>
 // Health
 export const healthCheck = () => fetchApi('/health')
 
+// Tracking API
+export const fetchTrackedShipments = (params = {}) => {
+  const searchParams = new URLSearchParams()
+  if (params.shipment_type) searchParams.set('shipment_type', params.shipment_type)
+  if (params.status) searchParams.set('status', params.status)
+  if (params.is_active !== undefined) searchParams.set('is_active', params.is_active)
+  if (params.search) searchParams.set('search', params.search)
+  if (params.skip) searchParams.set('skip', params.skip)
+  if (params.limit) searchParams.set('limit', params.limit)
+  const query = searchParams.toString()
+  return fetchApi(`/tracking${query ? `?${query}` : ''}`)
+}
+
+export const fetchTrackedShipment = (id) => fetchApi(`/tracking/${id}`)
+
+export const createTrackedShipment = (data) =>
+  fetchApi('/tracking', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  })
+
+export const updateTrackedShipment = (id, data) =>
+  fetchApi(`/tracking/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  })
+
+export const deleteTrackedShipment = (id) =>
+  fetchApi(`/tracking/${id}`, { method: 'DELETE' })
+
+export const refreshTrackedShipment = (id) =>
+  fetchApi(`/tracking/${id}/refresh`, { method: 'POST' })
+
+export const refreshAllTracking = () =>
+  fetchApi('/tracking/refresh-all', { method: 'POST' })
+
+export const matchTrackedWithInvoices = () =>
+  fetchApi('/tracking/match-invoices', { method: 'POST' })
+
+export const fetchTrackingStats = () => fetchApi('/tracking/stats')
+
 // Reparse with streaming progress
 export const subscribeReparseProgress = (parseType, onMessage, onError) => {
   const eventSource = new EventSource(`${API_BASE}/reparse-stream/${parseType}`)

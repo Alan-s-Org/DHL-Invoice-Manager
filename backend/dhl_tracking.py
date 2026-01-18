@@ -1,0 +1,472 @@
+"""DHL Tracking API client for shipment tracking."""
+import os
+import json
+import logging
+import asyncio
+from datetime import datetime, date
+from typing import Optional, Dict, List, Any
+from decimal import Decimal
+
+import httpx
+from dotenv import load_dotenv
+
+load_dotenv()
+
+logger = logging.getLogger("dhl-tracking")
+
+# DHL API Configuration
+DHL_API_BASE_URL = "https://api-eu.dhl.com/track/shipments"
+DHL_API_KEY = os.getenv("DHL_API_KEY", "")
+
+# Rate limiting: max 1 call per 5 seconds, 250 calls per day
+MIN_REQUEST_INTERVAL = 5  # seconds
+MAX_DAILY_REQUESTS = 250
+
+# Status mapping from DHL to our internal statuses
+DHL_STATUS_MAP = {
+    # Pre-transit
+    "pre-transit": "pending",
+    "electronic shipment information received": "pending",
+    "shipment information received": "pending",
+
+    # In transit
+    "transit": "in_transit",
+    "in transit": "in_transit",
+    "departed facility": "in_transit",
+    "arrived at facility": "in_transit",
+    "processed": "in_transit",
+    "clearance event": "in_transit",
+    "customs clearance": "in_transit",
+    "arrived at delivery facility": "in_transit",
+
+    # Out for delivery
+    "out for delivery": "out_for_delivery",
+    "with delivery courier": "out_for_delivery",
+
+    # Delivered
+    "delivered": "delivered",
+    "shipment delivered": "delivered",
+
+    # Exception
+    "exception": "exception",
+    "delivery exception": "exception",
+    "returned": "exception",
+    "undeliverable": "exception",
+}
+
+
+class DHLTrackingError(Exception):
+    """Exception raised for DHL API errors."""
+    pass
+
+
+class DHLRateLimitError(DHLTrackingError):
+    """Exception raised when rate limit is exceeded."""
+    pass
+
+
+class DHLTrackingClient:
+    """Client for DHL Shipment Tracking API."""
+
+    def __init__(self, api_key: str = None):
+        self.api_key = api_key or DHL_API_KEY
+        self.base_url = DHL_API_BASE_URL
+        self._last_request_time = None
+        self._daily_request_count = 0
+        self._daily_reset_date = date.today()
+
+    def _check_rate_limit(self):
+        """Check and enforce rate limits."""
+        today = date.today()
+
+        # Reset daily counter if new day
+        if today != self._daily_reset_date:
+            self._daily_request_count = 0
+            self._daily_reset_date = today
+
+        # Check daily limit
+        if self._daily_request_count >= MAX_DAILY_REQUESTS:
+            raise DHLRateLimitError(
+                f"Daily request limit ({MAX_DAILY_REQUESTS}) exceeded. Try again tomorrow."
+            )
+
+    async def _wait_for_rate_limit(self):
+        """Wait if needed to respect rate limits."""
+        if self._last_request_time:
+            elapsed = (datetime.utcnow() - self._last_request_time).total_seconds()
+            if elapsed < MIN_REQUEST_INTERVAL:
+                wait_time = MIN_REQUEST_INTERVAL - elapsed
+                logger.debug(f"Rate limit: waiting {wait_time:.1f}s")
+                await asyncio.sleep(wait_time)
+
+    async def track_shipment(self, awb_number: str) -> Dict[str, Any]:
+        """
+        Track a shipment by AWB number.
+
+        Args:
+            awb_number: The AWB/tracking number (10 digits)
+
+        Returns:
+            Dictionary with tracking information
+        """
+        if not self.api_key:
+            raise DHLTrackingError(
+                "DHL_API_KEY not configured. Please add it to your .env file."
+            )
+
+        # Validate AWB format (10 digits)
+        clean_awb = awb_number.strip().replace(" ", "").replace("-", "")
+        if not clean_awb.isdigit() or len(clean_awb) != 10:
+            raise DHLTrackingError(
+                f"Invalid AWB format: {awb_number}. Expected 10 digits."
+            )
+
+        self._check_rate_limit()
+        await self._wait_for_rate_limit()
+
+        headers = {
+            "DHL-API-Key": self.api_key,
+            "Accept": "application/json",
+        }
+
+        params = {
+            "trackingNumber": clean_awb,
+            "service": "express",  # DHL Express
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                self._last_request_time = datetime.utcnow()
+                self._daily_request_count += 1
+
+                response = await client.get(
+                    self.base_url,
+                    headers=headers,
+                    params=params
+                )
+
+                if response.status_code == 429:
+                    raise DHLRateLimitError("DHL API rate limit exceeded. Please wait.")
+
+                if response.status_code == 404:
+                    return {
+                        "found": False,
+                        "awb_number": clean_awb,
+                        "error": "Shipment not found in DHL system"
+                    }
+
+                if response.status_code != 200:
+                    error_msg = f"DHL API error: {response.status_code}"
+                    try:
+                        error_data = response.json()
+                        if "detail" in error_data:
+                            error_msg = error_data["detail"]
+                    except:
+                        pass
+                    raise DHLTrackingError(error_msg)
+
+                data = response.json()
+                return self._parse_tracking_response(clean_awb, data)
+
+        except httpx.TimeoutException:
+            raise DHLTrackingError("DHL API request timed out")
+        except httpx.RequestError as e:
+            raise DHLTrackingError(f"Network error: {str(e)}")
+
+    def _parse_tracking_response(self, awb_number: str, data: Dict) -> Dict[str, Any]:
+        """Parse the DHL API response into our internal format."""
+        result = {
+            "found": True,
+            "awb_number": awb_number,
+            "shipments": [],
+        }
+
+        shipments = data.get("shipments", [])
+        if not shipments:
+            return {
+                "found": False,
+                "awb_number": awb_number,
+                "error": "No shipment data returned"
+            }
+
+        # Process first shipment (should only be one for AWB)
+        shipment = shipments[0]
+
+        # Extract basic info
+        result["tracking_id"] = shipment.get("id", awb_number)
+        result["service"] = shipment.get("service", "")
+
+        # Origin/Destination
+        origin = shipment.get("origin", {})
+        destination = shipment.get("destination", {})
+
+        result["origin"] = {
+            "code": origin.get("address", {}).get("countryCode", ""),
+            "city": origin.get("address", {}).get("addressLocality", ""),
+        }
+        result["destination"] = {
+            "code": destination.get("address", {}).get("countryCode", ""),
+            "city": destination.get("address", {}).get("addressLocality", ""),
+        }
+
+        # Status
+        status = shipment.get("status", {})
+        status_text = status.get("status", "").lower()
+        result["status"] = {
+            "code": status.get("statusCode", ""),
+            "status": self._map_status(status_text),
+            "description": status.get("description", status_text),
+            "timestamp": status.get("timestamp"),
+            "location": status.get("location", {}).get("address", {}).get("addressLocality", ""),
+        }
+
+        # Estimated delivery
+        estimated = shipment.get("estimatedTimeOfDelivery")
+        if estimated:
+            result["estimated_delivery"] = estimated
+
+        # Details (pieces, weight)
+        details = shipment.get("details", {})
+        result["pieces"] = details.get("totalNumberOfPieces")
+        result["weight_kg"] = details.get("weight", {}).get("value")
+
+        # Events
+        events = shipment.get("events", [])
+        result["events"] = []
+
+        for event in events:
+            parsed_event = {
+                "timestamp": event.get("timestamp"),
+                "status_code": event.get("statusCode", ""),
+                "status": event.get("status", ""),
+                "description": event.get("description", ""),
+                "location": event.get("location", {}).get("address", {}).get("addressLocality", ""),
+                "location_code": event.get("location", {}).get("address", {}).get("countryCode", ""),
+            }
+            result["events"].append(parsed_event)
+
+        return result
+
+    def _map_status(self, status_text: str) -> str:
+        """Map DHL status text to our internal status."""
+        status_lower = status_text.lower()
+
+        # Check for exact match
+        if status_lower in DHL_STATUS_MAP:
+            return DHL_STATUS_MAP[status_lower]
+
+        # Check for partial match
+        for key, value in DHL_STATUS_MAP.items():
+            if key in status_lower:
+                return value
+
+        # Default
+        return "in_transit"
+
+
+class TrackingService:
+    """High-level service for tracking operations."""
+
+    def __init__(self):
+        self.client = DHLTrackingClient()
+
+    async def refresh_tracking(self, db, tracked_shipment) -> Dict[str, Any]:
+        """
+        Refresh tracking info for a tracked shipment.
+
+        Args:
+            db: Database session
+            tracked_shipment: TrackedShipment model instance
+
+        Returns:
+            Updated tracking data
+        """
+        from .models import TrackingEvent
+
+        try:
+            result = await self.client.track_shipment(tracked_shipment.awb_number)
+
+            if not result.get("found"):
+                tracked_shipment.tracking_error = result.get("error", "Not found")
+                tracked_shipment.last_tracking_check = datetime.utcnow()
+                db.commit()
+                return result
+
+            # Update shipment info
+            tracked_shipment.tracking_error = None
+            tracked_shipment.last_tracking_check = datetime.utcnow()
+
+            # Update status
+            status = result.get("status", {})
+            tracked_shipment.tracking_status = status.get("status", "pending")
+            tracked_shipment.tracking_status_detail = status.get("description", "")
+            tracked_shipment.tracking_location = status.get("location", "")
+
+            # Update origin/destination
+            origin = result.get("origin", {})
+            destination = result.get("destination", {})
+            if origin.get("code"):
+                tracked_shipment.origin = origin.get("code")
+                tracked_shipment.origin_city = origin.get("city")
+            if destination.get("code"):
+                tracked_shipment.destination = destination.get("code")
+                tracked_shipment.destination_city = destination.get("city")
+
+            # Update delivery dates
+            if result.get("estimated_delivery"):
+                try:
+                    est_date = datetime.fromisoformat(
+                        result["estimated_delivery"].replace("Z", "+00:00")
+                    ).date()
+                    tracked_shipment.estimated_delivery = est_date
+                except:
+                    pass
+
+            # Check if delivered
+            if tracked_shipment.tracking_status == "delivered":
+                timestamp = status.get("timestamp")
+                if timestamp:
+                    try:
+                        tracked_shipment.actual_delivery = datetime.fromisoformat(
+                            timestamp.replace("Z", "+00:00")
+                        )
+                    except:
+                        tracked_shipment.actual_delivery = datetime.utcnow()
+
+            # Update package info
+            if result.get("pieces"):
+                tracked_shipment.pieces = result["pieces"]
+            if result.get("weight_kg"):
+                tracked_shipment.weight_kg = Decimal(str(result["weight_kg"]))
+            if result.get("service"):
+                tracked_shipment.service_type = result["service"]
+
+            # Add new events
+            existing_timestamps = {
+                e.event_timestamp.isoformat() if e.event_timestamp else None
+                for e in tracked_shipment.events
+            }
+
+            for event_data in result.get("events", []):
+                timestamp_str = event_data.get("timestamp")
+                if not timestamp_str or timestamp_str in existing_timestamps:
+                    continue
+
+                try:
+                    event_timestamp = datetime.fromisoformat(
+                        timestamp_str.replace("Z", "+00:00")
+                    )
+                except:
+                    continue
+
+                event = TrackingEvent(
+                    tracked_shipment_id=tracked_shipment.id,
+                    event_timestamp=event_timestamp,
+                    status_code=event_data.get("status_code", ""),
+                    status=event_data.get("status", ""),
+                    description=event_data.get("description", ""),
+                    location=event_data.get("location", ""),
+                    location_code=event_data.get("location_code", ""),
+                    raw_data=json.dumps(event_data),
+                )
+                db.add(event)
+
+            db.commit()
+            db.refresh(tracked_shipment)
+
+            return result
+
+        except DHLRateLimitError as e:
+            tracked_shipment.tracking_error = str(e)
+            tracked_shipment.last_tracking_check = datetime.utcnow()
+            db.commit()
+            raise
+
+        except DHLTrackingError as e:
+            tracked_shipment.tracking_error = str(e)
+            tracked_shipment.last_tracking_check = datetime.utcnow()
+            db.commit()
+            return {
+                "found": False,
+                "awb_number": tracked_shipment.awb_number,
+                "error": str(e)
+            }
+
+    async def match_invoices(self, db, tracked_shipment) -> Dict[str, Any]:
+        """
+        Try to match tracked shipment with existing invoices.
+
+        Args:
+            db: Database session
+            tracked_shipment: TrackedShipment model instance
+
+        Returns:
+            Dictionary with match results
+        """
+        from .models import FddqInvoice, FretInvoice, AwbEntry, Shipment
+
+        matches = {
+            "fddq_matched": False,
+            "fret_matched": False,
+            "shipment_linked": False,
+        }
+
+        awb = tracked_shipment.awb_number
+
+        # Match FDDQ invoice
+        if not tracked_shipment.fddq_invoice_id:
+            fddq = db.query(FddqInvoice).filter(
+                FddqInvoice.awb_number == awb
+            ).first()
+
+            if fddq:
+                tracked_shipment.fddq_invoice_id = fddq.id
+                tracked_shipment.fddq_matched_at = datetime.utcnow()
+                matches["fddq_matched"] = True
+                matches["fddq_invoice_number"] = fddq.invoice_number
+                logger.info(f"Matched FDDQ {fddq.invoice_number} to tracked AWB {awb}")
+
+        # Match FRET invoice (via AWB entries)
+        if not tracked_shipment.fret_invoice_id:
+            awb_entry = db.query(AwbEntry).filter(
+                AwbEntry.awb_number == awb
+            ).first()
+
+            if awb_entry and awb_entry.fret_document:
+                fret = awb_entry.fret_document.fret_invoice
+                if fret:
+                    tracked_shipment.fret_invoice_id = fret.id
+                    tracked_shipment.fret_matched_at = datetime.utcnow()
+                    matches["fret_matched"] = True
+                    matches["fret_invoice_number"] = fret.invoice_number
+                    logger.info(f"Matched FRET {fret.invoice_number} to tracked AWB {awb}")
+
+        # Link to unified Shipment record
+        if not tracked_shipment.shipment_id:
+            shipment = db.query(Shipment).filter(
+                Shipment.awb_number == awb
+            ).first()
+
+            if shipment:
+                tracked_shipment.shipment_id = shipment.id
+                matches["shipment_linked"] = True
+                matches["shipment_id"] = shipment.id
+                logger.info(f"Linked Shipment {shipment.id} to tracked AWB {awb}")
+
+        # Check if fully processed
+        if tracked_shipment.tracking_status == "delivered":
+            if tracked_shipment.shipment_type == "incoming":
+                # For incoming: fully processed when FDDQ is matched (FRET may come later)
+                if tracked_shipment.fddq_invoice_id:
+                    tracked_shipment.is_active = False
+            else:
+                # For outgoing: fully processed when FRET is matched
+                if tracked_shipment.fret_invoice_id:
+                    tracked_shipment.is_active = False
+
+        db.commit()
+        return matches
+
+
+# Global service instance
+tracking_service = TrackingService()
