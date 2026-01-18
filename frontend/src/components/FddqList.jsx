@@ -33,7 +33,10 @@ function FddqList() {
   const standaloneMutation = useMutation({
     mutationFn: ({ invoiceId, standalone }) => toggleFddqStandalone(invoiceId, standalone),
     onSuccess: () => {
+      // Invalidate both FDDQ and shipments queries since they are now synced
       queryClient.invalidateQueries(['fddq-invoices'])
+      queryClient.invalidateQueries(['shipments-v2'])
+      queryClient.invalidateQueries(['outgoing-shipments'])
     },
     onError: (error) => {
       alert('Erreur: ' + error.message)

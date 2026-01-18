@@ -50,7 +50,9 @@ function ShipmentList() {
   const toggleDdqOnlyMutation = useMutation({
     mutationFn: ({ id, is_ddq_only }) => updateShipment(id, { is_ddq_only }),
     onSuccess: () => {
+      // Invalidate both shipments and FDDQ queries since they are now synced
       queryClient.invalidateQueries(['shipments-v2'])
+      queryClient.invalidateQueries(['fddq-invoices'])
     },
   })
 

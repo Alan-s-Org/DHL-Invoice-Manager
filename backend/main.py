@@ -2356,6 +2356,7 @@ def toggle_fddq_standalone(invoice_id: int, standalone: bool, db: Session = Depe
     Mark a FDDQ invoice as standalone (DDQ seule, sans FRET attendu).
 
     This removes the invoice from the orphan list as it's intentionally without FRET.
+    Also syncs the is_ddq_only flag on the corresponding shipment.
     """
     inv = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
 
@@ -2363,12 +2364,22 @@ def toggle_fddq_standalone(invoice_id: int, standalone: bool, db: Session = Depe
         raise HTTPException(status_code=404, detail="Invoice not found")
 
     inv.standalone = standalone
+
+    # Sync with corresponding shipment via AWB number
+    shipment_updated = False
+    if inv.awb_number:
+        shipment = db.query(Shipment).filter(Shipment.awb_number == inv.awb_number).first()
+        if shipment:
+            shipment.is_ddq_only = standalone
+            shipment_updated = True
+
     db.commit()
 
     return {
         "id": inv.id,
         "invoice_number": inv.invoice_number,
         "standalone": inv.standalone,
+        "shipment_synced": shipment_updated,
         "message": "DDQ seule" if standalone else "DDQ normale (FRET attendu)"
     }
 
@@ -3380,7 +3391,10 @@ class ShipmentUpdateRequest(BaseModel):
 
 @app.patch("/api/v2/shipments/{shipment_id}")
 async def update_shipment(shipment_id: int, data: ShipmentUpdateRequest, db: Session = Depends(get_db)):
-    """Update shipment properties (custom name, DDQ-only flag)."""
+    """Update shipment properties (custom name, DDQ-only flag).
+
+    When is_ddq_only is changed, also syncs the standalone flag on related FDDQ invoices.
+    """
     ship = db.query(Shipment).filter(Shipment.id == shipment_id).first()
     if not ship:
         raise HTTPException(status_code=404, detail="Shipment not found")
@@ -3388,8 +3402,14 @@ async def update_shipment(shipment_id: int, data: ShipmentUpdateRequest, db: Ses
     if data.custom_name is not None:
         ship.custom_name = data.custom_name if data.custom_name.strip() else None
 
+    fddq_invoices_synced = 0
     if data.is_ddq_only is not None:
         ship.is_ddq_only = data.is_ddq_only
+        # Sync with corresponding FDDQ invoices via AWB number
+        fddq_invoices = db.query(FddqInvoice).filter(FddqInvoice.awb_number == ship.awb_number).all()
+        for inv in fddq_invoices:
+            inv.standalone = data.is_ddq_only
+            fddq_invoices_synced += 1
 
     db.commit()
     db.refresh(ship)
@@ -3398,7 +3418,8 @@ async def update_shipment(shipment_id: int, data: ShipmentUpdateRequest, db: Ses
         "id": ship.id,
         "awb_number": ship.awb_number,
         "custom_name": ship.custom_name,
-        "is_ddq_only": ship.is_ddq_only
+        "is_ddq_only": ship.is_ddq_only,
+        "fddq_invoices_synced": fddq_invoices_synced
     }
 
 
