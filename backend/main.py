@@ -2436,6 +2436,15 @@ def update_fddq_invoice(invoice_id: int, data: FddqUpdateRequest, db: Session = 
     if data.destination_override is not None:
         inv.destination_override = data.destination_override.upper() if data.destination_override else None
 
+    # Also update the shipment's origin/destination if overrides are provided
+    if inv.awb_number and (data.origin_override is not None or data.destination_override is not None):
+        shipment = db.query(Shipment).filter(Shipment.awb_number == inv.awb_number).first()
+        if shipment:
+            if data.origin_override:
+                shipment.origin = data.origin_override.upper()
+            if data.destination_override:
+                shipment.destination = data.destination_override.upper()
+
     db.commit()
     db.refresh(inv)
 
@@ -3360,7 +3369,7 @@ async def list_shipments(
                 } for c in fret_costs
             ],
             "fddq_costs": [
-                {
+                (lambda fddq_inv: {
                     "id": c.id,
                     "invoice_number": c.invoice_number,
                     "invoice_date": c.invoice_date.isoformat() if c.invoice_date else None,
@@ -3369,18 +3378,20 @@ async def list_shipments(
                     "status": c.status,
                     "payment_link": c.payment_link,
                     "pdf_path": c.pdf_path,
-                    "fddq_invoice_id": (fddq_inv_id := db.query(FddqInvoice.id).filter(
-                        FddqInvoice.invoice_number == c.invoice_number
-                    ).scalar()),
+                    "fddq_invoice_id": fddq_inv.id if fddq_inv else None,
+                    "external_fret_amount": float(fddq_inv.external_fret_amount) if fddq_inv and fddq_inv.external_fret_amount else None,
+                    "origin_override": fddq_inv.origin_override if fddq_inv else None,
+                    "destination_override": fddq_inv.destination_override if fddq_inv else None,
                     "documents": [{
                         "id": d.id,
                         "document_name": d.document_name,
                         "document_type": d.document_type,
                         "has_pdf": d.pdf_path is not None
                     } for d in db.query(FddqDocument).filter(
-                        FddqDocument.fddq_invoice_id == fddq_inv_id
-                    ).all()] if fddq_inv_id else []
-                } for c in fddq_costs
+                        FddqDocument.fddq_invoice_id == fddq_inv.id
+                    ).all()] if fddq_inv else []
+                })(db.query(FddqInvoice).filter(FddqInvoice.invoice_number == c.invoice_number).first())
+                for c in fddq_costs
             ],
         })
 
