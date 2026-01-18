@@ -292,7 +292,12 @@ function ShipmentList() {
                           RECEPTION
                         </span>
                       )}
-                      {!shipment.fret_costs?.length && (
+                      {shipment.is_ddq_only && (
+                        <span className="text-xs px-2 py-1 rounded bg-purple-50 text-purple-700 border border-purple-100">
+                          DDQ seule
+                        </span>
+                      )}
+                      {!shipment.fret_costs?.length && !shipment.is_ddq_only && (
                         <span className="text-xs px-2 py-1 rounded bg-red-50 text-red-700 border border-red-100">
                           FRET manquant
                         </span>

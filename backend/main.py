@@ -3224,12 +3224,16 @@ async def list_shipments(
         fret_costs = [c for c in costs if c.cost_type == "fret"]
         fddq_costs = [c for c in costs if c.cost_type == "fddq"]
 
+        # Determine if this is a DDQ-only shipment (has FDDQ but no FRET - intentionally standalone)
+        is_ddq_only = len(fddq_costs) > 0 and len(fret_costs) == 0
+
         # Get note count
         notes_count = db.query(ShipmentNote).filter(ShipmentNote.shipment_id == ship.id).count()
 
         result.append({
             "id": ship.id,
             "awb_number": ship.awb_number,
+            "is_ddq_only": is_ddq_only,
             "custom_name": ship.custom_name,
             "shipment_date": ship.shipment_date.isoformat() if ship.shipment_date else None,
             "origin": ship.origin,
