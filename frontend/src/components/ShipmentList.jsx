@@ -580,6 +580,29 @@ function ShipmentList() {
                     <span className="font-medium">
                       {formatCurrency(shipment.total_fddq_eur)}
                     </span>
+                    {/* FDDQ Documents buttons (Decl/Fact) */}
+                    {shipment.fddq_costs?.flatMap(cost => cost.documents || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1 ml-1">
+                        {shipment.fddq_costs.flatMap(cost => cost.documents || []).map((doc) => (
+                          <button
+                            key={doc.id}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              openPdf(getFddqDocumentUrl(doc.id), doc.document_name)
+                            }}
+                            className={`text-xs px-1.5 py-0.5 rounded ${
+                              doc.document_type === 'declaration'
+                                ? 'bg-blue-100 text-blue-700 hover:bg-blue-200'
+                                : 'bg-green-100 text-green-700 hover:bg-green-200'
+                            }`}
+                            title={doc.document_name}
+                            disabled={!doc.has_pdf}
+                          >
+                            {doc.document_type === 'declaration' ? 'Decl' : 'Fact'}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Total */}
