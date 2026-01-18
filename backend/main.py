@@ -52,6 +52,12 @@ logging.getLogger("parallel-parser").setLevel(logging.INFO)
 # Keywords that identify "my" addresses (SBH business)
 MY_ADDRESS_KEYWORDS = ["SAS SEAM", "LAURENT EFFEL", "SEAM BOUTIQUE", "SEAM-BOUTIQUE"]
 
+# Default consignee (destinataire) for standalone DDQ invoices (DDQ seules, sans FRET)
+# When a DDQ has no matching FRET invoice, we use the shipper from the FDDQ PDF
+# and set the consignee to the business owner's address
+DEFAULT_CONSIGNEE_NAME = "SAS SEAM - LAURENT EFFEL"
+DEFAULT_CONSIGNEE_ADDRESS = "Rue du General de Gaulle\nSaint Barthélémy Gustavia 97133\nSaint Barthélémy"
+
 
 def determine_shipment_direction(origin: str, destination: str,
                                   shipper_name: str = None, shipper_address: str = None,
@@ -767,17 +773,21 @@ async def create_shipments_from_data(db: Session) -> int:
         fddq_status = "unpaid"
 
         if fddq:
-            # If no FRET invoice (no awb_entry), use shipper/consignee from FDDQ PDF
-            # FDDQ contains: shipper (expediteur) and consignee (destinataire/recipient)
+            # If no FRET invoice (no awb_entry), this is a "DDQ seule" (standalone DDQ)
+            # Use shipper (expéditeur) from FDDQ PDF, but set consignee to default (our business)
             if not awb_entry or not shipment.shipper_name:
                 if fddq.shipper_name:
                     shipment.shipper_name = fddq.shipper_name
                 if fddq.shipper_address:
                     shipment.shipper_address = fddq.shipper_address
-                if fddq.consignee_name:
+                # For DDQ seule: use default consignee (our business address) instead of FDDQ consignee
+                if not awb_entry:
+                    shipment.consignee_name = DEFAULT_CONSIGNEE_NAME
+                    shipment.consignee_address = DEFAULT_CONSIGNEE_ADDRESS
+                elif fddq.consignee_name:
                     shipment.consignee_name = fddq.consignee_name
-                if fddq.consignee_address:
-                    shipment.consignee_address = fddq.consignee_address
+                    if fddq.consignee_address:
+                        shipment.consignee_address = fddq.consignee_address
             total_fddq_eur = float(fddq.amount or 0)
             fddq_status = fddq.status or "unpaid"
 
