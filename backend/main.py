@@ -113,6 +113,7 @@ def run_migrations():
     # Shipments table
     add_column_if_missing('shipments', 'custom_name', 'VARCHAR(200)')
     add_column_if_missing('shipments', 'direction', 'VARCHAR(10)')  # 'outgoing' or 'incoming'
+    add_column_if_missing('shipments', 'is_ddq_only', 'BOOLEAN DEFAULT FALSE')  # User-declared DDQ-only flag
 
     # FretInvoice table - new fields for Antelope invoice data
     add_column_if_missing('fret_invoices', 'amount_usd', 'NUMERIC(10,2)')
