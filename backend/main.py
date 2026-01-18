@@ -2459,14 +2459,33 @@ def update_fddq_invoice(invoice_id: int, data: FddqUpdateRequest, db: Session = 
     if data.destination_override is not None:
         inv.destination_override = data.destination_override.upper() if data.destination_override else None
 
-    # Also update the shipment's origin/destination if overrides are provided
-    if inv.awb_number and (data.origin_override is not None or data.destination_override is not None):
+    # Also update the shipment's origin/destination and totals if needed
+    if inv.awb_number:
         shipment = db.query(Shipment).filter(Shipment.awb_number == inv.awb_number).first()
         if shipment:
             if data.origin_override:
                 shipment.origin = data.origin_override.upper()
             if data.destination_override:
                 shipment.destination = data.destination_override.upper()
+
+            # Recalculate shipment totals to include external FRET
+            if data.external_fret_amount is not None:
+                # Get base FRET (from FRET invoices only)
+                fret_costs = db.query(ShipmentCost).filter(
+                    ShipmentCost.shipment_id == shipment.id,
+                    ShipmentCost.cost_type == "fret"
+                ).all()
+                active_fret_costs = [c for c in fret_costs
+                                    if not (c.invoice_number and c.invoice_number.startswith("RDHL"))
+                                    and not c.is_refunded]
+                base_fret_eur = sum(float(c.amount_eur or 0) for c in active_fret_costs)
+
+                # External FRET is the new value (or 0 if cleared)
+                external_fret = float(inv.external_fret_amount or 0)
+
+                # Update totals: FRET includes external, total includes both
+                shipment.total_fret_eur = base_fret_eur + external_fret
+                shipment.total_cost_eur = shipment.total_fret_eur + float(shipment.total_fddq_eur or 0)
 
     db.commit()
     db.refresh(inv)
