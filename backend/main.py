@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import or_, func, desc, text
 from dotenv import load_dotenv
 import uuid
 import shutil
@@ -33,7 +33,6 @@ from .pdf_parser import PdfParser
 from .exchange_rate import get_usd_eur_rate, usd_to_eur, get_cached_rate
 from .sync_manager import sync_manager, SyncProgress, SyncPhase
 from pydantic import BaseModel
-from sqlalchemy import func, desc, text
 
 load_dotenv()
 
@@ -3159,7 +3158,25 @@ async def list_shipments(
         query = query.filter(Shipment.shipment_date <= to_date)
 
     total = query.count()
-    shipments = query.order_by(desc(Shipment.shipment_date)).offset(skip).limit(limit).all()
+
+    # Sort by FDDQ invoice date (most recent first)
+    # Create subquery to get the latest FDDQ invoice date for each shipment
+    fddq_date_subq = db.query(
+        ShipmentCost.shipment_id,
+        func.max(ShipmentCost.invoice_date).label('latest_fddq_date')
+    ).filter(
+        ShipmentCost.cost_type == 'fddq'
+    ).group_by(
+        ShipmentCost.shipment_id
+    ).subquery()
+
+    # Join with the subquery and sort by FDDQ date (fallback to shipment_date if no FDDQ)
+    shipments = query.outerjoin(
+        fddq_date_subq,
+        Shipment.id == fddq_date_subq.c.shipment_id
+    ).order_by(
+        desc(func.coalesce(fddq_date_subq.c.latest_fddq_date, Shipment.shipment_date))
+    ).offset(skip).limit(limit).all()
 
     result = []
     for ship in shipments:
