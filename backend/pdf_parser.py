@@ -52,6 +52,60 @@ RE_ANTELOPE_TOTAL = re.compile(r"[Tt]otal\s+((?<!\d)\d{1,3}(?:[\s\xa0\u202f]\d{3
 RE_10_DIGIT = re.compile(r"\b(\d{10})\b")
 RE_AMOUNT_EUR = re.compile(r"([\d\s]+[,.][\d]{2})\s*€")
 
+# Pattern to detect doubled characters (e.g., "EExxppééddiitteeuurr" -> "Expéditeur")
+RE_DOUBLED_CHARS = re.compile(r'(.)\1')
+
+
+def _fix_doubled_text(text: str) -> str:
+    """
+    Fix text where characters are doubled due to PDF font rendering issues.
+
+    Some PDFs render bold/special text by duplicating each character:
+    "EExxppééddiitteeuurr::" -> "Expéditeur:"
+
+    Detection: If we see many consecutive doubled characters, deduplicate them.
+    """
+    # Check if text has the doubled character pattern
+    # Look for sequences like "EExx" or "aabb" (at least 3 pairs in a row)
+    doubled_pattern = re.compile(r'((.)\2){3,}')  # 3+ consecutive doubled chars
+
+    if not doubled_pattern.search(text):
+        return text  # Text is normal, return as-is
+
+    # Count how many lines have doubled characters
+    lines = text.split('\n')
+    doubled_lines = 0
+    for line in lines:
+        if doubled_pattern.search(line):
+            doubled_lines += 1
+
+    # If more than 30% of non-empty lines have doubled chars, fix them
+    non_empty_lines = len([l for l in lines if l.strip()])
+    if non_empty_lines > 0 and doubled_lines / non_empty_lines > 0.3:
+        logger.info("[PDF] Detected doubled-character text, deduplicating...")
+
+        # Deduplicate: replace each pair of identical chars with single char
+        # But be careful with legitimate doubles like "ee" in "cheese"
+        # Strategy: only dedupe if the ENTIRE line looks doubled
+        fixed_lines = []
+        for line in lines:
+            if doubled_pattern.search(line):
+                # Check if line is consistently doubled (most chars are doubled)
+                # Count doubled pairs vs total chars
+                pairs = RE_DOUBLED_CHARS.findall(line)
+                if len(pairs) * 2 > len(line) * 0.6:  # >60% are doubled pairs
+                    # Dedupe this line
+                    fixed_line = RE_DOUBLED_CHARS.sub(r'\1', line)
+                    fixed_lines.append(fixed_line)
+                else:
+                    fixed_lines.append(line)
+            else:
+                fixed_lines.append(line)
+
+        return '\n'.join(fixed_lines)
+
+    return text
+
 
 def _parse_amount(raw_value: str) -> Optional[float]:
     """Parse a currency amount string in FR/US formats into float."""
@@ -167,6 +221,9 @@ class PdfParser:
                     return result
 
                 text = pdf.pages[0].extract_text() or ""
+
+                # Fix doubled characters from PDF rendering issues (e.g., "EExxppééddiitteeuurr" -> "Expéditeur")
+                text = _fix_doubled_text(text)
                 logger.debug(f"[FDDQ] Extracted text ({len(text)} chars): {text[:500]}...")
 
                 # Extract invoice number (FDDQ26-00753)
