@@ -304,19 +304,29 @@ class PdfParser:
                 # Expéditeur:
                 # LIDIA PAULA DA COSTA NEVES LIDIA NEVES R ANTONIO
                 # SERGIO NR 26 PINDELO 3720-446 PT
+                # The block ends at: empty line, Destinataire, Facture, DDQ:, Date, or AWB:
                 shipper_block_match = re.search(
-                    r"[Ee]xp[eé]diteur[:\s]*\n?(.+?)(?=\n\s*\n|\n\s*Facture|\n\s*DDQ:|$)",
+                    r"[Ee]xp[eé]diteur[:\s]*\n?(.+?)(?=\n\s*\n|\n\s*[Dd]estinataire|\n\s*Facture|\n\s*DDQ:|\n\s*Date|\n\s*AWB|$)",
                     text,
                     re.DOTALL
                 )
                 if shipper_block_match:
                     shipper_lines = shipper_block_match.group(1).strip().split('\n')
-                    shipper_lines = [line.strip() for line in shipper_lines if line.strip()]
+                    # Filter empty lines and lines that look like they belong to next section
+                    shipper_lines = [
+                        line.strip() for line in shipper_lines
+                        if line.strip() and not re.match(r'^(Destinataire|Facture|DDQ|Date|AWB)', line.strip(), re.IGNORECASE)
+                    ]
                     if shipper_lines:
                         result["shipper_name"] = shipper_lines[0]
                         if len(shipper_lines) > 1:
+                            # Join all address lines with " | " separator
                             result["shipper_address"] = " | ".join(shipper_lines[1:])
-                        logger.debug(f"[FDDQ] Shipper: {result['shipper_name']}, Address: {result['shipper_address']}")
+                        else:
+                            # If only one line, it contains both name and address on same line
+                            # Try to extract country code at end (like "3720-446 PT")
+                            result["shipper_address"] = None
+                        logger.info(f"[FDDQ] Shipper: {result['shipper_name']}, Address: {result['shipper_address']}")
 
                 # Extract consignee (destinataire) - the block at top-right before "Expéditeur"
                 # Format:

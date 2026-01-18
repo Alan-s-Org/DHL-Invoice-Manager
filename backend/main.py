@@ -2216,6 +2216,7 @@ def list_fddq_invoices(
             "status": inv.status,
             "standalone": inv.standalone or False,
             "shipper_name": inv.shipper_name,
+            "shipper_address": inv.shipper_address,
             "payment_link": inv.payment_link,
             "is_matched": is_matched,
             "matched_fret": matched_fret,

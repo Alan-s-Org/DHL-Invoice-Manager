@@ -562,6 +562,7 @@ class InvoiceMatcher:
                 "invoice_date": fddq.invoice_date.isoformat() if fddq.invoice_date else None,
                 "status": fddq.status,
                 "shipper_name": fddq.shipper_name,
+                "shipper_address": fddq.shipper_address,
                 "standalone": fddq.standalone or False
             }
             for fddq in orphans
