@@ -136,6 +136,11 @@ class FddqInvoice(Base):
     odoo_id = Column(Integer)
     pdf_path = Column(String(500))
     standalone = Column(Boolean, default=False)  # DDQ seule, sans facture FRET attendue
+    # External FRET tracking (when freight is paid elsewhere)
+    external_fret_amount = Column(Numeric(10, 2))  # Montant FRET externe
+    external_fret_currency = Column(String(3), default="EUR")  # Devise du FRET externe
+    origin_override = Column(String(10))  # Override origin (e.g., "MIL")
+    destination_override = Column(String(10))  # Override destination (e.g., "SBH")
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, onupdate=datetime.utcnow)
 

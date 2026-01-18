@@ -137,6 +137,12 @@ def run_migrations():
     add_column_if_missing('fddq_invoices', 'consignee_name', 'VARCHAR(200)')
     add_column_if_missing('fddq_invoices', 'consignee_address', 'TEXT')
 
+    # FddqInvoice table - external FRET tracking and origin/destination overrides
+    add_column_if_missing('fddq_invoices', 'external_fret_amount', 'NUMERIC(10,2)')
+    add_column_if_missing('fddq_invoices', 'external_fret_currency', 'VARCHAR(3) DEFAULT "EUR"')
+    add_column_if_missing('fddq_invoices', 'origin_override', 'VARCHAR(10)')
+    add_column_if_missing('fddq_invoices', 'destination_override', 'VARCHAR(10)')
+
     # ShipmentCost table - refund tracking for avoir logic
     add_column_if_missing('shipment_costs', 'is_refunded', 'BOOLEAN DEFAULT FALSE')
     add_column_if_missing('shipment_costs', 'refunded_by_invoice', 'VARCHAR(50)')
@@ -2265,7 +2271,12 @@ def list_fddq_invoices(
             "is_matched": is_matched,
             "matched_fret": matched_fret,
             "payment_proofs": payment_proofs,
-            "documents": documents
+            "documents": documents,
+            # External FRET and route overrides
+            "external_fret_amount": float(inv.external_fret_amount) if inv.external_fret_amount else None,
+            "external_fret_currency": inv.external_fret_currency or "EUR",
+            "origin_override": inv.origin_override,
+            "destination_override": inv.destination_override
         })
 
     return {
@@ -2341,7 +2352,11 @@ def get_fddq_invoice(invoice_id: int, db: Session = Depends(get_db)):
             "shipper_address": inv.shipper_address,
             "consignee_name": inv.consignee_name,
             "consignee_address": inv.consignee_address,
-            "payment_link": inv.payment_link
+            "payment_link": inv.payment_link,
+            "external_fret_amount": float(inv.external_fret_amount) if inv.external_fret_amount else None,
+            "external_fret_currency": inv.external_fret_currency or "EUR",
+            "origin_override": inv.origin_override,
+            "destination_override": inv.destination_override
         },
         "matched_fret": matched_fret,
         "documents": documents,
@@ -2387,6 +2402,51 @@ def toggle_fddq_standalone(invoice_id: int, standalone: bool, db: Session = Depe
         "standalone": inv.standalone,
         "shipment_synced": shipment_updated,
         "message": "DDQ seule" if standalone else "DDQ normale (FRET attendu)"
+    }
+
+
+class FddqUpdateRequest(BaseModel):
+    """Request body for updating FDDQ invoice fields."""
+    external_fret_amount: Optional[float] = None
+    external_fret_currency: Optional[str] = None
+    origin_override: Optional[str] = None
+    destination_override: Optional[str] = None
+
+
+@app.patch("/api/invoices/fddq/{invoice_id}")
+def update_fddq_invoice(invoice_id: int, data: FddqUpdateRequest, db: Session = Depends(get_db)):
+    """
+    Update FDDQ invoice fields (external FRET amount, origin/destination overrides).
+
+    Use this when freight is paid externally and you want to track the total shipping cost
+    including both DDQ and external FRET.
+    """
+    inv = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    # Update fields if provided (allow setting to None/empty to clear)
+    if data.external_fret_amount is not None:
+        inv.external_fret_amount = data.external_fret_amount if data.external_fret_amount > 0 else None
+    if data.external_fret_currency is not None:
+        inv.external_fret_currency = data.external_fret_currency.upper() if data.external_fret_currency else "EUR"
+    if data.origin_override is not None:
+        inv.origin_override = data.origin_override.upper() if data.origin_override else None
+    if data.destination_override is not None:
+        inv.destination_override = data.destination_override.upper() if data.destination_override else None
+
+    db.commit()
+    db.refresh(inv)
+
+    return {
+        "id": inv.id,
+        "invoice_number": inv.invoice_number,
+        "external_fret_amount": float(inv.external_fret_amount) if inv.external_fret_amount else None,
+        "external_fret_currency": inv.external_fret_currency or "EUR",
+        "origin_override": inv.origin_override,
+        "destination_override": inv.destination_override,
+        "message": "Facture FDDQ mise a jour"
     }
 
 

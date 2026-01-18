@@ -1,7 +1,7 @@
 import { useState, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { fetchFddqInvoices, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone } from '../api'
+import { fetchFddqInvoices, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, updateFddqInvoice } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import InvoiceLink from './InvoiceLink'
 
@@ -11,6 +11,8 @@ function FddqList() {
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
   const [showFilters, setShowFilters] = useState(false)
   const [proofModal, setProofModal] = useState({ isOpen: false, invoice: null })
+  const [editingId, setEditingId] = useState(null)
+  const [editData, setEditData] = useState({ external_fret_amount: '', origin_override: '', destination_override: '' })
   const fileInputRef = useRef(null)
   const queryClient = useQueryClient()
 
@@ -42,6 +44,43 @@ function FddqList() {
       alert('Erreur: ' + error.message)
     }
   })
+
+  // Mutation for updating FDDQ invoice (external FRET, origin/dest overrides)
+  const updateMutation = useMutation({
+    mutationFn: ({ invoiceId, data }) => updateFddqInvoice(invoiceId, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries(['fddq-invoices'])
+      setEditingId(null)
+    },
+    onError: (error) => {
+      alert('Erreur: ' + error.message)
+    }
+  })
+
+  const startEditing = (invoice) => {
+    setEditingId(invoice.id)
+    setEditData({
+      external_fret_amount: invoice.external_fret_amount || '',
+      origin_override: invoice.origin_override || '',
+      destination_override: invoice.destination_override || ''
+    })
+  }
+
+  const saveEdit = (invoiceId) => {
+    updateMutation.mutate({
+      invoiceId,
+      data: {
+        external_fret_amount: editData.external_fret_amount ? parseFloat(editData.external_fret_amount) : 0,
+        origin_override: editData.origin_override || '',
+        destination_override: editData.destination_override || ''
+      }
+    })
+  }
+
+  const cancelEdit = () => {
+    setEditingId(null)
+    setEditData({ external_fret_amount: '', origin_override: '', destination_override: '' })
+  }
 
   const formatCurrency = (amount, currency = 'EUR') => {
     if (amount === null || amount === undefined) return '-'
@@ -314,6 +353,15 @@ function FddqList() {
                       Orpheline
                     </button>
                   )}
+                  <button
+                    onClick={() => startEditing(invoice)}
+                    className="ml-2 text-gray-500 hover:text-gray-700"
+                    title="Modifier"
+                  >
+                    <svg className="w-3 h-3 inline" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                    </svg>
+                  </button>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="font-bold">{formatCurrency(invoice.amount)}</span>
@@ -350,6 +398,74 @@ function FddqList() {
                   </button>
                 </div>
               </div>
+              {/* External FRET indicator (mobile) */}
+              {invoice.external_fret_amount && (
+                <div className="mt-2 text-xs text-purple-600">
+                  FRET ext: {formatCurrency(invoice.external_fret_amount)}
+                  {(invoice.origin_override || invoice.destination_override) && (
+                    <span className="ml-1">
+                      ({invoice.origin_override || '?'} → {invoice.destination_override || '?'})
+                    </span>
+                  )}
+                </div>
+              )}
+              {/* Mobile edit form */}
+              {editingId === invoice.id && (
+                <div className="mt-3 pt-3 border-t bg-purple-50 -mx-3 -mb-3 p-3 rounded-b">
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-medium text-gray-700 mb-1">FRET externe (EUR)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={editData.external_fret_amount}
+                        onChange={(e) => setEditData({ ...editData, external_fret_amount: e.target.value })}
+                        placeholder="0.00"
+                        className="input input-sm w-full"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <div className="flex-1">
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Origine</label>
+                        <input
+                          type="text"
+                          value={editData.origin_override}
+                          onChange={(e) => setEditData({ ...editData, origin_override: e.target.value.toUpperCase() })}
+                          placeholder="MIL"
+                          className="input input-sm w-full uppercase"
+                          maxLength={10}
+                        />
+                      </div>
+                      <div className="flex-1">
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Destination</label>
+                        <input
+                          type="text"
+                          value={editData.destination_override}
+                          onChange={(e) => setEditData({ ...editData, destination_override: e.target.value.toUpperCase() })}
+                          placeholder="SBH"
+                          className="input input-sm w-full uppercase"
+                          maxLength={10}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => saveEdit(invoice.id)}
+                        disabled={updateMutation.isPending}
+                        className="btn-primary text-sm flex-1"
+                      >
+                        {updateMutation.isPending ? '...' : 'Sauver'}
+                      </button>
+                      <button
+                        onClick={cancelEdit}
+                        className="btn-secondary text-sm flex-1"
+                      >
+                        Annuler
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -495,9 +611,85 @@ function FddqList() {
                         >
                           PDF
                         </button>
+                        <button
+                          onClick={() => startEditing(invoice)}
+                          className="text-gray-500 hover:text-gray-700 text-sm"
+                          title="Modifier FRET externe et route"
+                        >
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                          </svg>
+                        </button>
                       </div>
+                      {/* External FRET indicator */}
+                      {invoice.external_fret_amount && (
+                        <div className="mt-1 text-xs text-purple-600">
+                          FRET ext: {formatCurrency(invoice.external_fret_amount)}
+                          {(invoice.origin_override || invoice.destination_override) && (
+                            <span className="ml-1">
+                              ({invoice.origin_override || '?'} → {invoice.destination_override || '?'})
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
                   </tr>
+                  {/* Inline edit row */}
+                  {editingId === invoice.id && (
+                    <tr className="bg-purple-50">
+                      <td colSpan="10" className="p-4">
+                        <div className="flex flex-wrap items-center gap-4">
+                          <div className="flex items-center gap-2">
+                            <label className="text-sm font-medium text-gray-700">FRET externe:</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={editData.external_fret_amount}
+                              onChange={(e) => setEditData({ ...editData, external_fret_amount: e.target.value })}
+                              placeholder="0.00"
+                              className="input input-sm w-28"
+                            />
+                            <span className="text-sm text-gray-500">EUR</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <label className="text-sm font-medium text-gray-700">Route:</label>
+                            <input
+                              type="text"
+                              value={editData.origin_override}
+                              onChange={(e) => setEditData({ ...editData, origin_override: e.target.value.toUpperCase() })}
+                              placeholder="MIL"
+                              className="input input-sm w-16 uppercase"
+                              maxLength={10}
+                            />
+                            <span className="text-gray-400">→</span>
+                            <input
+                              type="text"
+                              value={editData.destination_override}
+                              onChange={(e) => setEditData({ ...editData, destination_override: e.target.value.toUpperCase() })}
+                              placeholder="SBH"
+                              className="input input-sm w-16 uppercase"
+                              maxLength={10}
+                            />
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() => saveEdit(invoice.id)}
+                              disabled={updateMutation.isPending}
+                              className="btn-primary text-sm px-3 py-1"
+                            >
+                              {updateMutation.isPending ? '...' : 'Sauver'}
+                            </button>
+                            <button
+                              onClick={cancelEdit}
+                              className="btn-secondary text-sm px-3 py-1"
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
                 ))}
               </tbody>
             </table>

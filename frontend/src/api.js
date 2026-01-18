@@ -119,6 +119,13 @@ export const fetchOrphanFddq = () => fetchApi('/invoices/fddq/orphans')
 export const toggleFddqStandalone = (invoiceId, standalone) =>
   fetchApi(`/invoices/fddq/${invoiceId}/standalone?standalone=${standalone}`, { method: 'PATCH' })
 
+// Update FDDQ invoice (external FRET, origin/destination overrides)
+export const updateFddqInvoice = (invoiceId, data) =>
+  fetchApi(`/invoices/fddq/${invoiceId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data)
+  })
+
 // AWB Search
 export const searchAwb = (awbNumber) => fetchApi(`/awb/${awbNumber}`)
 
