@@ -511,18 +511,23 @@ class TrackingService:
     def __init__(self):
         self.client = get_tracking_client()
 
-    async def refresh_tracking(self, db, tracked_shipment) -> Dict[str, Any]:
+    async def refresh_tracking(self, db, tracked_shipment, send_notification: bool = True) -> Dict[str, Any]:
         """
         Refresh tracking info for a tracked shipment.
 
         Args:
             db: Database session
             tracked_shipment: TrackedShipment model instance
+            send_notification: Whether to send push notification on status change
 
         Returns:
             Updated tracking data
         """
         from .models import TrackingEvent
+        from .push_notification import push_service
+
+        # Capture old status for comparison
+        old_status = tracked_shipment.tracking_status
 
         try:
             result = await self.client.track_shipment(tracked_shipment.awb_number)
@@ -539,9 +544,24 @@ class TrackingService:
 
             # Update status
             status = result.get("status", {})
-            tracked_shipment.tracking_status = status.get("status", "pending")
+            new_status = status.get("status", "pending")
+            tracked_shipment.tracking_status = new_status
             tracked_shipment.tracking_status_detail = status.get("description", "")
             tracked_shipment.tracking_location = status.get("location", "")
+
+            # Send push notification if status changed
+            if send_notification and old_status != new_status and push_service.is_configured():
+                try:
+                    await push_service.notify_tracking_update(
+                        db=db,
+                        awb_number=tracked_shipment.awb_number,
+                        old_status=old_status,
+                        new_status=new_status,
+                        location=tracked_shipment.tracking_location,
+                        shipment_type=tracked_shipment.shipment_type
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to send push notification: {e}")
 
             # Update origin/destination
             origin = result.get("origin", {})

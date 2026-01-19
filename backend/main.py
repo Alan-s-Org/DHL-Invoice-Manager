@@ -26,10 +26,11 @@ from .models import (
     FretInvoice, FretDocument, AwbEntry,
     FddqInvoice, FddqDocument, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base,
     Shipment, ShipmentCost, ShipmentNote, SyncTask, AppSetting, ParsingError,
-    TrackedShipment, TrackingEvent
+    TrackedShipment, TrackingEvent, PushSubscription
 )
 from .matcher import InvoiceMatcher
 from .dhl_tracking import tracking_service, DHLTrackingError, DHLRateLimitError
+from .push_notification import push_service
 from .odoo_client import OdooClient
 from .pdf_parser import PdfParser
 from .exchange_rate import get_usd_eur_rate, usd_to_eur, get_cached_rate
@@ -5780,8 +5781,15 @@ async def create_tracked_shipment(
     db.commit()
     db.refresh(tracked)
 
-    # Schedule immediate tracking refresh in background
-    background_tasks.add_task(refresh_tracking_task, tracked.id)
+    # Immediately refresh tracking (synchronous) to get current status
+    tracking_result = None
+    try:
+        tracking_result = await tracking_service.refresh_tracking(db, tracked)
+        await tracking_service.match_invoices(db, tracked)
+        db.refresh(tracked)
+    except Exception as e:
+        logger.warning(f"Initial tracking refresh failed for {clean_awb}: {e}")
+        # Continue anyway - tracking will be updated later
 
     return {
         "id": tracked.id,
@@ -5791,7 +5799,13 @@ async def create_tracked_shipment(
         "counterpart_name": tracked.counterpart_name,
         "quote_amount_usd": float(tracked.quote_amount_usd) if tracked.quote_amount_usd else None,
         "tracking_status": tracked.tracking_status,
-        "message": "Shipment added. Tracking will be updated shortly."
+        "tracking_status_detail": tracked.tracking_status_detail,
+        "tracking_location": tracked.tracking_location,
+        "origin": tracked.origin,
+        "destination": tracked.destination,
+        "estimated_delivery": tracked.estimated_delivery.isoformat() if tracked.estimated_delivery else None,
+        "tracking_error": tracked.tracking_error,
+        "message": "Shipment added and tracking updated." if not tracked.tracking_error else f"Shipment added. Tracking error: {tracked.tracking_error}"
     }
 
 
@@ -6076,6 +6090,107 @@ async def get_tracking_stats(db: Session = Depends(get_db)):
             "with_fddq": with_fddq,
             "with_fret": with_fret,
         }
+    }
+
+
+# ============== Push Notifications ==============
+
+class PushSubscriptionRequest(BaseModel):
+    """Request to subscribe to push notifications."""
+    endpoint: str
+    keys: dict  # {p256dh: str, auth: str}
+
+
+@app.get("/api/push/vapid-public-key")
+async def get_vapid_public_key():
+    """Get the VAPID public key for push subscription."""
+    public_key = push_service.get_public_key()
+    if not public_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Push notifications not configured. Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY."
+        )
+    return {"publicKey": public_key}
+
+
+@app.post("/api/push/subscribe")
+async def subscribe_push(
+    request: Request,
+    data: PushSubscriptionRequest,
+    db: Session = Depends(get_db)
+):
+    """Subscribe to push notifications."""
+    if not push_service.is_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Push notifications not configured"
+        )
+
+    # Check if subscription already exists
+    existing = db.query(PushSubscription).filter(
+        PushSubscription.endpoint == data.endpoint
+    ).first()
+
+    if existing:
+        # Reactivate if it was deactivated
+        existing.is_active = True
+        existing.p256dh_key = data.keys.get("p256dh", "")
+        existing.auth_key = data.keys.get("auth", "")
+        existing.last_used_at = datetime.utcnow()
+        db.commit()
+        return {"message": "Subscription updated", "id": existing.id}
+
+    # Create new subscription
+    subscription = PushSubscription(
+        endpoint=data.endpoint,
+        p256dh_key=data.keys.get("p256dh", ""),
+        auth_key=data.keys.get("auth", ""),
+        user_agent=request.headers.get("user-agent", "")[:300],
+    )
+
+    db.add(subscription)
+    db.commit()
+    db.refresh(subscription)
+
+    return {"message": "Subscribed to notifications", "id": subscription.id}
+
+
+@app.post("/api/push/unsubscribe")
+async def unsubscribe_push(
+    data: PushSubscriptionRequest,
+    db: Session = Depends(get_db)
+):
+    """Unsubscribe from push notifications."""
+    subscription = db.query(PushSubscription).filter(
+        PushSubscription.endpoint == data.endpoint
+    ).first()
+
+    if subscription:
+        subscription.is_active = False
+        db.commit()
+
+    return {"message": "Unsubscribed from notifications"}
+
+
+@app.post("/api/push/test")
+async def test_push_notification(db: Session = Depends(get_db)):
+    """Send a test push notification to all subscribers."""
+    if not push_service.is_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Push notifications not configured"
+        )
+
+    results = await push_service.send_to_all(
+        db=db,
+        title="Test notification",
+        body="Les notifications push fonctionnent!",
+        notification_type="status_change"
+    )
+
+    return {
+        "message": "Test notifications sent",
+        "results": results
     }
 
 

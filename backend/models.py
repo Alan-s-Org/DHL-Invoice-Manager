@@ -554,3 +554,31 @@ class TrackingEvent(Base):
 
     def __repr__(self):
         return f"<TrackingEvent {self.event_timestamp}: {self.status}>"
+
+
+class PushSubscription(Base):
+    """Web Push notification subscriptions."""
+    __tablename__ = "push_subscriptions"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    # Subscription data from browser
+    endpoint = Column(String(500), unique=True, nullable=False, index=True)
+    p256dh_key = Column(String(200), nullable=False)  # Public key
+    auth_key = Column(String(100), nullable=False)  # Auth secret
+
+    # Optional user identifier (for future multi-user support)
+    user_agent = Column(String(300))
+
+    # Notification preferences
+    notify_status_change = Column(Boolean, default=True)  # Status updates
+    notify_delivered = Column(Boolean, default=True)  # Delivery notifications
+    notify_exception = Column(Boolean, default=True)  # Exception alerts
+
+    # Metadata
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_used_at = Column(DateTime)
+
+    def __repr__(self):
+        return f"<PushSubscription {self.id} active={self.is_active}>"
