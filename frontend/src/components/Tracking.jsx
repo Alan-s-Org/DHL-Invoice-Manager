@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams, Link } from 'react-router-dom'
 import AWBLink from './AWBLink'
+import PushNotificationManager from './PushNotificationManager'
 import {
   fetchTrackedShipments,
   fetchTrackedShipment,
@@ -269,6 +270,9 @@ function Tracking() {
           </div>
         </div>
       )}
+
+      {/* Push Notifications */}
+      <PushNotificationManager />
 
       {/* Add Form */}
       {showAddForm && (

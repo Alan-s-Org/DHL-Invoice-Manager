@@ -17,6 +17,10 @@ services:
       - DHL_API_SECRET=${DHL_API_SECRET}
       - SHIP24_API_KEY=${SHIP24_API_KEY}
       - TRACKING_PROVIDER=${TRACKING_PROVIDER}
+      # Web Push (VAPID keys for PWA notifications)
+      - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY}
+      - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY}
+      - VAPID_CLAIMS_EMAIL=${VAPID_CLAIMS_EMAIL:-mailto:admin@example.com}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]

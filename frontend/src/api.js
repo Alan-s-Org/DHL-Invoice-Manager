@@ -333,3 +333,23 @@ export const subscribeReparseProgress = (parseType, onMessage, onError) => {
   return eventSource
 }
 
+// Push Notifications API
+export const getVapidPublicKey = () => fetchApi('/push/vapid-public-key')
+
+export const subscribePush = (subscription) =>
+  fetchApi('/push/subscribe', {
+    method: 'POST',
+    body: JSON.stringify(subscription),
+  })
+
+export const unsubscribePush = (subscription) =>
+  fetchApi('/push/unsubscribe', {
+    method: 'POST',
+    body: JSON.stringify(subscription),
+  })
+
+export const testPushNotification = () =>
+  fetchApi('/push/test', { method: 'POST' })
+
+export const getPushStatus = () => fetchApi('/push/status')
+

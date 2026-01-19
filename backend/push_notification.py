@@ -1,20 +1,145 @@
-"""SSE-based notification service for tracking updates."""
+"""Web Push notification service for tracking updates."""
+import os
+import json
 import logging
 from datetime import datetime
-from typing import Dict, Any
+from typing import Dict, Any, List
 
-logger = logging.getLogger("tracking-notification")
+from pywebpush import webpush, WebPushException
+from dotenv import load_dotenv
+
+load_dotenv()
+
+logger = logging.getLogger("push-notification")
+
+# VAPID keys for Web Push
+VAPID_PUBLIC_KEY = os.getenv("VAPID_PUBLIC_KEY", "")
+VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY", "")
+VAPID_CLAIMS_EMAIL = os.getenv("VAPID_CLAIMS_EMAIL", "mailto:admin@example.com")
 
 
-class TrackingNotificationService:
-    """Service for sending tracking notifications via SSE."""
+class PushNotificationService:
+    """Service for sending Web Push notifications."""
 
     def __init__(self):
-        self._subscribers = []
+        self.public_key = VAPID_PUBLIC_KEY
+        self.private_key = VAPID_PRIVATE_KEY
+        self.claims_email = VAPID_CLAIMS_EMAIL
 
     def is_configured(self) -> bool:
-        """SSE notifications are always available."""
-        return True
+        """Check if VAPID keys are configured."""
+        return bool(self.public_key and self.private_key)
+
+    def get_public_key(self) -> str:
+        """Get the VAPID public key for client subscription."""
+        return self.public_key
+
+    async def send_notification(
+        self,
+        subscription_info: Dict[str, Any],
+        title: str,
+        body: str,
+        icon: str = "/icon-192.png",
+        badge: str = "/icon-192.png",
+        tag: str = None,
+        data: Dict[str, Any] = None,
+        notification_type: str = "status_change"
+    ) -> bool:
+        """
+        Send a push notification to a single subscription.
+
+        Returns True if sent successfully, False otherwise.
+        """
+        if not self.is_configured():
+            logger.warning("Push notifications not configured - missing VAPID keys")
+            return False
+
+        payload = {
+            "title": title,
+            "body": body,
+            "icon": icon,
+            "badge": badge,
+            "tag": tag or "dhl-notification",
+            "notification_type": notification_type,
+            "timestamp": datetime.utcnow().isoformat(),
+            "data": data or {}
+        }
+
+        try:
+            webpush(
+                subscription_info=subscription_info,
+                data=json.dumps(payload),
+                vapid_private_key=self.private_key,
+                vapid_claims={"sub": self.claims_email}
+            )
+            logger.info(f"Push notification sent: {title}")
+            return True
+
+        except WebPushException as e:
+            logger.error(f"Push notification failed: {e}")
+            # Return False for expired/invalid subscriptions
+            if e.response and e.response.status_code in (404, 410):
+                logger.info("Subscription expired or invalid")
+            return False
+
+        except Exception as e:
+            logger.error(f"Unexpected error sending push: {e}")
+            return False
+
+    async def send_to_all(
+        self,
+        db,
+        title: str,
+        body: str,
+        notification_type: str = "status_change",
+        **kwargs
+    ) -> Dict[str, int]:
+        """
+        Send notification to all active subscriptions.
+
+        Returns dict with sent, failed counts.
+        """
+        from .models import PushSubscription
+
+        results = {"sent": 0, "failed": 0, "removed": 0}
+
+        if not self.is_configured():
+            logger.warning("Push notifications not configured")
+            return results
+
+        subscriptions = db.query(PushSubscription).filter(
+            PushSubscription.is_active == True
+        ).all()
+
+        for sub in subscriptions:
+            subscription_info = {
+                "endpoint": sub.endpoint,
+                "keys": {
+                    "p256dh": sub.p256dh_key,
+                    "auth": sub.auth_key
+                }
+            }
+
+            success = await self.send_notification(
+                subscription_info=subscription_info,
+                title=title,
+                body=body,
+                notification_type=notification_type,
+                **kwargs
+            )
+
+            if success:
+                results["sent"] += 1
+                sub.last_used_at = datetime.utcnow()
+            else:
+                results["failed"] += 1
+                # Mark as inactive if failed
+                sub.is_active = False
+                results["removed"] += 1
+
+        db.commit()
+        logger.info(f"Push notifications: {results}")
+        return results
 
     async def notify_tracking_update(
         self,
@@ -26,77 +151,53 @@ class TrackingNotificationService:
         shipment_type: str = "incoming"
     ) -> Dict[str, int]:
         """
-        Broadcast tracking status change via SSE.
-
-        Args:
-            db: Database session (unused but kept for compatibility)
-            awb_number: The AWB number
-            old_status: Previous tracking status
-            new_status: New tracking status
-            location: Current location
-            shipment_type: 'incoming' or 'outgoing'
+        Send notification for tracking status change.
         """
         # Don't notify if status hasn't changed
         if old_status == new_status:
-            return {"sent": 0}
+            return {"sent": 0, "failed": 0, "removed": 0}
 
-        # Import here to avoid circular imports
-        from .sync_manager import sync_manager
-
-        # Determine notification type and message
+        # Determine notification message
         status_emoji = {
-            "pending": "📦",
-            "in_transit": "🚚",
-            "out_for_delivery": "🛵",
-            "delivered": "✅",
-            "exception": "⚠️"
+            "pending": "",
+            "in_transit": "",
+            "out_for_delivery": "",
+            "delivered": "",
+            "exception": ""
         }
 
-        emoji = status_emoji.get(new_status, "📦")
+        emoji = status_emoji.get(new_status, "")
         direction = "Entrant" if shipment_type == "incoming" else "Sortant"
 
         if new_status == "delivered":
-            title = f"{emoji} Colis livré!"
-            body = f"AWB {awb_number} ({direction}) a été livré"
+            title = f"{emoji} Colis livre!"
+            body = f"AWB {awb_number} ({direction}) a ete livre"
             notification_type = "delivered"
         elif new_status == "exception":
             title = f"{emoji} Alerte colis"
-            body = f"AWB {awb_number} ({direction}) - Exception signalée"
+            body = f"AWB {awb_number} ({direction}) - Exception signalee"
             notification_type = "exception"
         elif new_status == "out_for_delivery":
             title = f"{emoji} Livraison en cours"
             body = f"AWB {awb_number} ({direction}) est en cours de livraison"
             notification_type = "status_change"
         else:
-            title = f"{emoji} Mise à jour tracking"
+            title = f"{emoji} Mise a jour tracking"
             body = f"AWB {awb_number} ({direction}): {new_status.replace('_', ' ').title()}"
             notification_type = "status_change"
 
         if location:
             body += f" - {location}"
 
-        # Broadcast via SSE
-        notification_data = {
-            "type": "tracking_update",
-            "notification_type": notification_type,
-            "title": title,
-            "body": body,
-            "awb_number": awb_number,
-            "old_status": old_status,
-            "new_status": new_status,
-            "location": location,
-            "shipment_type": shipment_type,
-            "timestamp": datetime.utcnow().isoformat()
-        }
-
-        try:
-            await sync_manager.broadcast(None, notification_data)
-            logger.info(f"Tracking notification sent: {title}")
-            return {"sent": 1}
-        except Exception as e:
-            logger.error(f"Failed to broadcast tracking notification: {e}")
-            return {"sent": 0, "error": str(e)}
+        return await self.send_to_all(
+            db=db,
+            title=title,
+            body=body,
+            notification_type=notification_type,
+            tag=f"tracking-{awb_number}",
+            data={"awb": awb_number, "status": new_status, "url": "/tracking"}
+        )
 
 
 # Global service instance
-push_service = TrackingNotificationService()
+push_service = PushNotificationService()
