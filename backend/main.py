@@ -2790,6 +2790,7 @@ async def resync_fddq_documents(invoice_id: int, db: Session = Depends(get_db)):
 
 @app.post("/api/invoices/fddq/resync-all-documents")
 async def resync_all_fddq_documents(
+    request: Request,
     force: bool = Query(False, description="Force re-download all documents, even if they already exist"),
     db: Session = Depends(get_db)
 ):
@@ -2800,6 +2801,19 @@ async def resync_all_fddq_documents(
     Use force=true to re-download ALL documents.
     """
     from .odoo_client import OdooClient
+
+    # Get user credentials for multi-tenant mode
+    odoo_username = None
+    odoo_password = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+            logger.info(f"[RESYNC-DOCS] Using multi-tenant credentials for user: {odoo_username}")
+        else:
+            raise HTTPException(status_code=401, detail="No Odoo credentials configured for this user")
 
     # Find all FDDQ invoices with odoo_id
     fddq_invoices = db.query(FddqInvoice).filter(FddqInvoice.odoo_id.isnot(None)).all()
@@ -2814,7 +2828,7 @@ async def resync_all_fddq_documents(
         "invoice_results": []
     }
 
-    client = OdooClient()
+    client = OdooClient(username=odoo_username, password=odoo_password)
     try:
         await client.ensure_connected()
 
