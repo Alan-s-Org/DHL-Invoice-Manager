@@ -202,11 +202,11 @@ function InvoiceDetail() {
               </span>
             </div>
             <div>
-              <p className="text-sm text-gray-500">FDDQ associees</p>
+              <p className="text-sm text-gray-500">DDQ associees</p>
               <p className="font-medium">{matched_fddq.length}</p>
             </div>
             <div>
-              <p className="text-sm text-gray-500">Total FDDQ</p>
+              <p className="text-sm text-gray-500">Total DDQ</p>
               <p className="font-medium">{formatCurrency(total_fddq_amount)}</p>
             </div>
           </div>
@@ -379,10 +379,10 @@ function InvoiceDetail() {
                   </span>
                 </div>
 
-                {/* Line 3: FDDQ invoices + prices */}
+                {/* Line 3: DDQ invoices + prices */}
                 {shipment.fddq_invoices?.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-2 text-sm pl-4 border-l-2 border-yellow-300">
-                    <span className="text-gray-600">Facture FDDQ:</span>
+                    <span className="text-gray-600">Facture DDQ:</span>
                     {shipment.fddq_invoices.map((fddq, fddqIdx) => (
                       <span key={fddq.id} className="inline-flex items-center gap-1">
                         {fddqIdx > 0 && <span className="text-gray-400">+</span>}
@@ -399,7 +399,7 @@ function InvoiceDetail() {
                   </div>
                 ) : (
                   <div className="text-sm pl-4 border-l-2 border-gray-200 text-gray-400">
-                    Pas de FDDQ associee
+                    Pas de DDQ associee
                   </div>
                 )}
 
@@ -408,7 +408,7 @@ function InvoiceDetail() {
                   <span className="text-gray-600 font-medium">TOTAL:</span>
                   <span className="font-bold text-lg text-green-700">{formatCurrency(shipment.total_cost_eur)}</span>
                   <span className="text-xs text-gray-500">
-                    (FRET {formatCurrency(shipment.fret_cost?.eur)} + FDDQ {formatCurrency(shipment.fddq_total_eur || 0)})
+                    (FRET {formatCurrency(shipment.fret_cost?.eur)} + DDQ {formatCurrency(shipment.fddq_total_eur || 0)})
                   </span>
                 </div>
               </div>
@@ -425,14 +425,14 @@ function InvoiceDetail() {
         </div>
       )}
 
-      {/* Matched FDDQ */}
+      {/* Matched DDQ */}
       <div className="card">
         <div className="card-header">
-          Factures FDDQ matchees ({matched_fddq.length})
+          Factures DDQ matchees ({matched_fddq.length})
         </div>
         {matched_fddq.length === 0 ? (
           <div className="card-body text-gray-500 text-center py-8">
-            Aucune facture FDDQ matchee
+            Aucune facture DDQ matchee
           </div>
         ) : (
           <div className="table-container">

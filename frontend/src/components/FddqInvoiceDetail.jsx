@@ -73,7 +73,7 @@ function FddqInvoiceDetail() {
   }
 
   const handlePay = async () => {
-    console.log('[Pay] Starting payment for FDDQ invoice:', id)
+    console.log('[Pay] Starting payment for DDQ invoice:', id)
     setPaymentLoading(true)
     try {
       console.log('[Pay] Calling getPaymentUrl...')
@@ -176,7 +176,7 @@ function FddqInvoiceDetail() {
 
       {/* Invoice info */}
       <div className="card">
-        <div className="card-header">Informations facture FDDQ</div>
+        <div className="card-header">Informations facture DDQ</div>
         <div className="card-body">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div>
@@ -239,7 +239,7 @@ function FddqInvoiceDetail() {
             </div>
           </div>
 
-          {/* Shipper/Consignee info - from FDDQ PDF */}
+          {/* Shipper/Consignee info - from DDQ PDF */}
           {(invoice.shipper_name || invoice.consignee_name) && (
             <div className="mt-6 pt-6 border-t border-gray-200">
               <h4 className="font-medium text-gray-700 mb-4">Adresses (extraites du PDF)</h4>

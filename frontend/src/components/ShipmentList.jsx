@@ -261,7 +261,7 @@ function ShipmentList() {
             <p className="text-sm md:text-lg font-bold">{formatCurrency(summary.fret)}</p>
           </div>
           <div className="card p-3 text-center">
-            <p className="text-xs text-gray-500">Total FDDQ</p>
+            <p className="text-xs text-gray-500">Total DDQ</p>
             <p className="text-sm md:text-lg font-bold">{formatCurrency(summary.fddq)}</p>
           </div>
           <div className="card p-3 text-center">
@@ -383,7 +383,7 @@ function ShipmentList() {
                       )}
                       {!shipment.fddq_costs?.length && shipment.direction !== 'outgoing' && (
                         <span className="text-xs px-2 py-1 rounded bg-orange-50 text-orange-700 border border-orange-100">
-                          FDDQ manquant
+                          DDQ manquant
                         </span>
                       )}
 
@@ -483,7 +483,7 @@ function ShipmentList() {
                     <span className="text-gray-400 ml-1">({countInvoices(shipment.fret_costs)})</span>
                   </span>
                   <span>
-                    <span className="font-medium text-gray-700">FDDQ:</span>{' '}
+                    <span className="font-medium text-gray-700">DDQ:</span>{' '}
                     {summarizeInvoiceNumbers(shipment.fddq_costs)}
                     <span className="text-gray-400 ml-1">({countInvoices(shipment.fddq_costs)})</span>
                   </span>
@@ -614,7 +614,7 @@ function ShipmentList() {
                     </span>
                   </div>
 
-                  {/* FDDQ */}
+                  {/* DDQ */}
                   <div className="flex items-center gap-2">
                     <span className={`badge ${shipment.fddq_status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
                       DDQ
@@ -622,7 +622,7 @@ function ShipmentList() {
                     <span className="font-medium">
                       {formatCurrency(shipment.total_fddq_eur)}
                     </span>
-                    {/* FDDQ Documents buttons (Decl/Fact) */}
+                    {/* DDQ Documents buttons (Decl/Fact) */}
                     {shipment.fddq_costs?.flatMap(cost => cost.documents || []).length > 0 && (
                       <div className="flex flex-wrap gap-1 ml-1">
                         {shipment.fddq_costs.flatMap(cost => cost.documents || []).map((doc) => (
@@ -788,10 +788,10 @@ function ShipmentList() {
                     </div>
                   )}
 
-                  {/* FDDQ Costs */}
+                  {/* DDQ Costs */}
                   {shipment.fddq_costs?.length > 0 && (
                     <div>
-                      <h4 className="font-medium text-sm mb-2">Factures FDDQ (Droit de Quai)</h4>
+                      <h4 className="font-medium text-sm mb-2">Factures DDQ (Droit de Quai)</h4>
                       <div className="space-y-2">
                         {shipment.fddq_costs.map((cost, idx) => (
                           <div key={idx} className="bg-white rounded border">

@@ -253,7 +253,7 @@ function FddqList() {
       )}
 
       <div className="flex items-center justify-between">
-        <h2 className="text-lg md:text-xl font-semibold">Factures FDDQ</h2>
+        <h2 className="text-lg md:text-xl font-semibold">Factures DDQ</h2>
         <button
           onClick={() => setShowFilters(!showFilters)}
           className="md:hidden btn-secondary text-sm flex items-center gap-1"
@@ -570,7 +570,7 @@ function FddqList() {
                       )}
                     </td>
                     <td>
-                      {/* FDDQ Documents (declaration, invoice) */}
+                      {/* DDQ Documents (declaration, invoice) */}
                       {invoice.documents?.length > 0 ? (
                         <div className="flex flex-wrap gap-1">
                           {invoice.documents.map((doc) => (

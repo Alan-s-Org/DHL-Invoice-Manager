@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { startSync, startFetchOnly, startMatchParse, startFastSync, cancelSync, resetSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync, subscribeReparseProgress, reparseObAddresses } from '../api'
+import { startSync, startFetchOnly, startMatchParse, startFastSync, cancelSync, resetSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync, subscribeReparseProgress, reparseObAddresses, resyncDdqDocuments } from '../api'
 
 function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const [syncId, setSyncId] = useState(null)
@@ -177,6 +177,20 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     },
   })
 
+  // Resync DDQ documents
+  const resyncDdqDocsMutation = useMutation({
+    mutationFn: () => resyncDdqDocuments(false),
+    onSuccess: (data) => {
+      queryClient.invalidateQueries()
+      setShowMenu(false)
+      alert(`Documents DDQ synchronisés!\n${data.invoices_with_missing_docs} factures traitées\n${data.total_documents_downloaded} documents téléchargés`)
+    },
+    onError: (err) => {
+      console.error('Resync DDQ docs error:', err)
+      setError(err.message)
+    },
+  })
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -270,10 +284,10 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     processing_fret: 'Traitement FRET...',
     downloading_fret: 'Téléchargement FRET...',
     parsing_fret: 'Analyse FRET...',
-    fetching_fddq: 'Chargement FDDQ...',
-    processing_fddq: 'Traitement FDDQ...',
-    downloading_fddq: 'Téléchargement FDDQ...',
-    parsing_fddq: 'Analyse FDDQ...',
+    fetching_fddq: 'Chargement DDQ...',
+    processing_fddq: 'Traitement DDQ...',
+    downloading_fddq: 'Téléchargement DDQ...',
+    parsing_fddq: 'Analyse DDQ...',
     parsing_documents: 'Analyse documents...',
     matching: 'Matching AWB...',
     creating_shipments: 'Création expéditions...',
@@ -393,6 +407,16 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
                 </svg>
                 {reparseAddressesMutation.isPending ? 'En cours...' : 'Re-parser adresses OB'}
               </button>
+              <button
+                onClick={() => resyncDdqDocsMutation.mutate()}
+                disabled={resyncDdqDocsMutation.isPending}
+                className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2 disabled:opacity-50 border-t"
+              >
+                <svg className="w-4 h-4 text-orange-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+                {resyncDdqDocsMutation.isPending ? 'En cours...' : 'Sync docs DDQ'}
+              </button>
             </div>
           )}
         </div>
@@ -504,10 +528,10 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
               </div>
             )}
 
-            {/* FDDQ stats */}
+            {/* DDQ stats */}
             {progress.fddq?.total > 0 && (
               <div className="bg-gray-50 rounded p-2">
-                <div className="font-medium text-gray-700 mb-1">FDDQ</div>
+                <div className="font-medium text-gray-700 mb-1">DDQ</div>
                 <div className="flex justify-between">
                   <span className="text-gray-500">Traité:</span>
                   <span>{progress.fddq.processed}/{progress.fddq.total}</span>
@@ -580,9 +604,9 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
                 {progress.fret?.skipped > 0 && <span className="text-gray-500">{progress.fret.skipped} ok</span>}
               </div>
             </div>
-            {/* FDDQ summary */}
+            {/* DDQ summary */}
             <div className="bg-green-100/50 rounded p-2">
-              <span className="font-medium">FDDQ:</span>
+              <span className="font-medium">DDQ:</span>
               <div className="flex flex-wrap gap-x-2">
                 {progress.fddq?.new > 0 && <span className="text-green-700">+{progress.fddq.new} new</span>}
                 {progress.fddq?.updated > 0 && <span className="text-blue-600">{progress.fddq.updated} MAJ</span>}
@@ -645,7 +669,7 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
         <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 shadow-sm text-sm">
           <div className="flex justify-between items-center mb-2">
             <span className="font-medium text-purple-700">
-              {reparseProgress.phase === 'fddq' ? 'Re-parsing FDDQ...' :
+              {reparseProgress.phase === 'fddq' ? 'Re-parsing DDQ...' :
                reparseProgress.phase === 'fret' ? 'Re-parsing FRET...' :
                'Préparation...'}
             </span>
@@ -679,7 +703,7 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
           </div>
           <div className="mt-1 text-xs">
             {reparseProgress.results?.fddq && (
-              <span className="mr-2">FDDQ: {reparseProgress.results.fddq.updated}/{reparseProgress.results.fddq.total} MAJ</span>
+              <span className="mr-2">DDQ: {reparseProgress.results.fddq.updated}/{reparseProgress.results.fddq.total} MAJ</span>
             )}
             {reparseProgress.results?.fret && (
               <span>FRET: {reparseProgress.results.fret.updated}/{reparseProgress.results.fret.total} MAJ</span>

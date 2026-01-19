@@ -184,7 +184,7 @@ function AllInvoices() {
               >
                 <option value="">Tous types</option>
                 <option value="fret">FRET</option>
-                <option value="fddq">FDDQ</option>
+                <option value="fddq">DDQ</option>
               </select>
 
               {/* Status filter */}
@@ -437,7 +437,7 @@ function AllInvoices() {
             <div className="px-4 py-3 border-t text-sm text-gray-500 flex justify-between items-center">
               <span>{data.invoices?.length || 0} / {data.total} factures</span>
               <span className="text-xs">
-                FRET: {data.fret_count || 0} | FDDQ: {data.fddq_count || 0}
+                FRET: {data.fret_count || 0} | DDQ: {data.fddq_count || 0}
               </span>
             </div>
           )}

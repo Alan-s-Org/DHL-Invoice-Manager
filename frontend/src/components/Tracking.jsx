@@ -11,7 +11,9 @@ import {
   refreshTrackedShipment,
   refreshAllTracking,
   matchTrackedWithInvoices,
-  fetchTrackingStats
+  fetchTrackingStats,
+  uploadTrackingReceipt,
+  deleteTrackingReceipt
 } from '../api'
 
 function Tracking() {
@@ -21,6 +23,7 @@ function Tracking() {
   const [expandedId, setExpandedId] = useState(null)
   const [editingId, setEditingId] = useState(null)
   const [editLabel, setEditLabel] = useState('')
+  const [uploadingReceipt, setUploadingReceipt] = useState(null)
   const queryClient = useQueryClient()
 
   // Form state for new tracking
@@ -125,9 +128,37 @@ function Tracking() {
       queryClient.invalidateQueries(['tracked-shipments'])
       queryClient.invalidateQueries(['tracked-detail'])
       queryClient.invalidateQueries(['tracking-stats'])
-      alert(`Matching termine: ${data.fddq_matched} FDDQ, ${data.fret_matched} FRET associees`)
+      alert(`Matching termine: ${data.fddq_matched} DDQ, ${data.fret_matched} FRET associees`)
     },
   })
+
+  // Upload receipt mutation
+  const uploadReceiptMutation = useMutation({
+    mutationFn: ({ id, file }) => uploadTrackingReceipt(id, file),
+    onSuccess: () => {
+      queryClient.invalidateQueries(['tracked-detail'])
+      queryClient.invalidateQueries(['tracked-shipments'])
+      setUploadingReceipt(null)
+    },
+  })
+
+  // Delete receipt mutation
+  const deleteReceiptMutation = useMutation({
+    mutationFn: deleteTrackingReceipt,
+    onSuccess: () => {
+      queryClient.invalidateQueries(['tracked-detail'])
+      queryClient.invalidateQueries(['tracked-shipments'])
+    },
+  })
+
+  // Handle receipt file change
+  const handleReceiptUpload = (trackingId, event) => {
+    const file = event.target.files?.[0]
+    if (file) {
+      setUploadingReceipt(trackingId)
+      uploadReceiptMutation.mutate({ id: trackingId, file })
+    }
+  }
 
   const formatDate = (dateStr) => {
     if (!dateStr) return '-'
@@ -260,7 +291,7 @@ function Tracking() {
             <p className="text-2xl font-bold text-green-700">{stats.by_status?.delivered || 0}</p>
           </div>
           <div className="card p-4 text-center">
-            <p className="text-xs text-gray-500">Avec FDDQ</p>
+            <p className="text-xs text-gray-500">Avec DDQ</p>
             <p className="text-2xl font-bold">{stats.invoice_matches?.with_fddq || 0}</p>
           </div>
           <div className="card p-4 text-center">
@@ -542,7 +573,7 @@ function Tracking() {
                   )}
                   {item.fddq_invoice_id && (
                     <span className="text-xs px-2 py-0.5 rounded bg-purple-50 text-purple-700">
-                      FDDQ associee
+                      DDQ associee
                     </span>
                   )}
                   {item.fret_invoice_id && (
@@ -562,7 +593,7 @@ function Tracking() {
               {expandedId === item.id && expandedDetail && (
                 <div className="border-t bg-gray-50 p-4 space-y-4">
                   {/* Actions */}
-                  <div className="flex gap-2">
+                  <div className="flex gap-2 flex-wrap">
                     <button
                       onClick={() => refreshMutation.mutate(item.id)}
                       disabled={refreshMutation.isLoading}
@@ -581,6 +612,65 @@ function Tracking() {
                       Supprimer
                     </button>
                   </div>
+
+                  {/* Receipt PDF - Only for outgoing shipments */}
+                  {item.shipment_type === 'outgoing' && (
+                    <div className="bg-white p-4 rounded border">
+                      <h4 className="font-medium text-sm mb-3">Recu DHL</h4>
+                      {expandedDetail.receipt_pdf_path ? (
+                        <div className="flex items-center gap-3">
+                          <a
+                            href={`/api/tracking/${item.id}/receipt`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-2 text-blue-600 hover:text-blue-700"
+                          >
+                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+                            </svg>
+                            Voir le recu PDF
+                          </a>
+                          <button
+                            onClick={() => {
+                              if (confirm('Supprimer le recu ?')) {
+                                deleteReceiptMutation.mutate(item.id)
+                              }
+                            }}
+                            disabled={deleteReceiptMutation.isLoading}
+                            className="text-red-500 hover:text-red-600 text-sm"
+                          >
+                            {deleteReceiptMutation.isLoading ? '...' : 'Supprimer'}
+                          </button>
+                          <label className="text-gray-500 hover:text-gray-600 text-sm cursor-pointer">
+                            Remplacer
+                            <input
+                              type="file"
+                              accept=".pdf"
+                              className="hidden"
+                              onChange={(e) => handleReceiptUpload(item.id, e)}
+                            />
+                          </label>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-3">
+                          <label className={`btn-secondary text-sm cursor-pointer ${uploadingReceipt === item.id ? 'opacity-50' : ''}`}>
+                            {uploadingReceipt === item.id ? 'Envoi en cours...' : 'Ajouter un recu PDF'}
+                            <input
+                              type="file"
+                              accept=".pdf"
+                              className="hidden"
+                              disabled={uploadingReceipt === item.id}
+                              onChange={(e) => handleReceiptUpload(item.id, e)}
+                            />
+                          </label>
+                          <span className="text-xs text-gray-500">Conservez le recu de l'envoi DHL</span>
+                        </div>
+                      )}
+                      {uploadReceiptMutation.isError && (
+                        <p className="text-red-500 text-sm mt-2">{uploadReceiptMutation.error.message}</p>
+                      )}
+                    </div>
+                  )}
 
                   {/* Package Info */}
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -618,7 +708,7 @@ function Tracking() {
                         {expandedDetail.fddq_invoice && (
                           <div className="flex items-center justify-between p-2 bg-purple-50 rounded">
                             <div>
-                              <span className="text-xs text-purple-600 font-medium">FDDQ</span>
+                              <span className="text-xs text-purple-600 font-medium">DDQ</span>
                               <Link
                                 to={`/fddq/${expandedDetail.fddq_invoice.id}`}
                                 className="ml-2 font-mono text-sm text-purple-700 hover:underline"

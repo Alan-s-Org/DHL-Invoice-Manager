@@ -32,6 +32,7 @@ export const startMatchParse = () => fetchApi('/sync/match-parse', { method: 'PO
 export const startFastSync = () => fetchApi('/sync/fast', { method: 'POST' })
 export const cancelSync = () => fetchApi('/sync/cancel', { method: 'POST' })
 export const resetSync = () => fetchApi('/sync/reset', { method: 'POST' })
+export const resyncDdqDocuments = (force = false) => fetchApi(`/invoices/fddq/resync-all-documents?force=${force}`, { method: 'POST' })
 export const getSyncStatus = (syncId) => fetchApi(`/sync/status/${syncId}`)
 
 // SSE for real-time sync progress
@@ -312,6 +313,29 @@ export const matchTrackedWithInvoices = () =>
   fetchApi('/tracking/match-invoices', { method: 'POST' })
 
 export const fetchTrackingStats = () => fetchApi('/tracking/stats')
+
+// Upload receipt PDF for tracked shipment
+export const uploadTrackingReceipt = async (trackingId, file) => {
+  const formData = new FormData()
+  formData.append('file', file)
+
+  const response = await fetch(`${API_BASE}/tracking/${trackingId}/receipt`, {
+    method: 'POST',
+    credentials: 'include',
+    body: formData,
+  })
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: 'Upload failed' }))
+    throw new Error(error.detail || `HTTP ${response.status}`)
+  }
+
+  return response.json()
+}
+
+// Delete receipt PDF
+export const deleteTrackingReceipt = (trackingId) =>
+  fetchApi(`/tracking/${trackingId}/receipt`, { method: 'DELETE' })
 
 // Reparse with streaming progress
 export const subscribeReparseProgress = (parseType, onMessage, onError) => {

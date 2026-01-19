@@ -603,6 +603,9 @@ class TrackedShipment(Base):
     last_tracking_check = Column(DateTime)
     tracking_error = Column(String(500))  # Last error from DHL API
 
+    # Receipt PDF for outgoing shipments (DHL shipping receipt)
+    receipt_pdf_path = Column(String(500))  # Path to uploaded DHL receipt PDF
+
     # Auto-link to unified Shipment record
     shipment_id = Column(Integer, ForeignKey("shipments.id"))
 

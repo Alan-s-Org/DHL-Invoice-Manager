@@ -85,19 +85,19 @@ function Dashboard() {
           color="blue"
         />
         <StatCard
-          title="Factures FDDQ"
+          title="Factures DDQ"
           value={stats?.total_fddq || 0}
           subtitle={formatCurrency(stats?.total_fddq_amount)}
           color="yellow"
         />
         <StatCard
-          title="FDDQ Matchees"
+          title="DDQ Matchees"
           value={stats?.matched_fddq || 0}
           subtitle={`${stats?.total_fddq ? Math.round((stats.matched_fddq / stats.total_fddq) * 100) : 0}% du total`}
           color="green"
         />
         <StatCard
-          title="FDDQ Orphelines"
+          title="DDQ Orphelines"
           value={stats?.unmatched_fddq || 0}
           subtitle="Sans facture FRET"
           color="red"
@@ -228,7 +228,7 @@ function Dashboard() {
               to="/fddq?matched=false"
               className="block p-2 rounded hover:bg-gray-50 text-xs md:text-sm active:bg-gray-100"
             >
-              Voir les FDDQ orphelines ({stats?.unmatched_fddq || 0})
+              Voir les DDQ orphelines ({stats?.unmatched_fddq || 0})
             </Link>
             <Link
               to="/fret?status=unpaid"

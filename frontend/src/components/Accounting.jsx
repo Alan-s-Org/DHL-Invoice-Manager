@@ -337,7 +337,7 @@ function Accounting() {
             </div>
           )}
 
-          {/* FRET vs FDDQ Breakdown */}
+          {/* FRET vs DDQ Breakdown */}
           {summary && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {/* FRET */}
@@ -376,10 +376,10 @@ function Accounting() {
                 </div>
               </div>
 
-              {/* FDDQ */}
+              {/* DDQ */}
               <div className="card">
                 <div className="card-header flex items-center justify-between">
-                  <span>FDDQ (Droit de Quai)</span>
+                  <span>DDQ (Droit de Quai)</span>
                   <span className="text-xs text-gray-500">{summary.fddq.total_count} factures</span>
                 </div>
                 <div className="card-body space-y-4">
@@ -431,7 +431,7 @@ function Accounting() {
                   className="btn-secondary text-center py-3 rounded-lg text-sm"
                   download
                 >
-                  Export FDDQ (CSV)
+                  Export DDQ (CSV)
                 </a>
                 <a
                   href={getExportUrl('all', { year: selectedYear, month: selectedMonth })}
@@ -523,7 +523,7 @@ function Accounting() {
                     <tr>
                       <th>Mois</th>
                       <th className="text-right">FRET</th>
-                      <th className="text-right">FDDQ</th>
+                      <th className="text-right">DDQ</th>
                       <th className="text-right">Total</th>
                       <th className="text-right">Paye</th>
                       <th className="text-right">A payer</th>
@@ -632,7 +632,7 @@ function Accounting() {
               </div>
               <div className="card">
                 <div className="card-body text-center">
-                  <p className="text-xs text-gray-500">FDDQ en retard</p>
+                  <p className="text-xs text-gray-500">DDQ en retard</p>
                   <p className="text-lg font-bold text-purple-600">{overdue.fddq?.length || 0}</p>
                 </div>
               </div>
@@ -661,7 +661,7 @@ function Accounting() {
                             <span className={`text-xs px-2 py-0.5 rounded mr-2 ${
                               isFddq ? 'bg-purple-100 text-purple-700' : 'bg-blue-100 text-blue-700'
                             }`}>
-                              {isFddq ? 'FDDQ' : 'FRET'}
+                              {isFddq ? 'DDQ' : 'FRET'}
                             </span>
                             <InvoiceLink
                               invoiceNumber={inv.invoice_number}
@@ -734,7 +734,7 @@ function Accounting() {
                               <span className={`text-xs px-2 py-1 rounded font-medium ${
                                 isFddq ? 'bg-purple-100 text-purple-700' : 'bg-blue-100 text-blue-700'
                               }`}>
-                                {isFddq ? 'FDDQ' : 'FRET'}
+                                {isFddq ? 'DDQ' : 'FRET'}
                               </span>
                             </td>
                             <td>

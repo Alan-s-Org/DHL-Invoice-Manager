@@ -6266,6 +6266,7 @@ async def get_tracked_shipment(tracking_id: int, db: Session = Depends(get_db)):
         "tracking_error": tracked.tracking_error,
         "is_active": tracked.is_active,
         "created_at": tracked.created_at.isoformat() if tracked.created_at else None,
+        "receipt_pdf_path": tracked.receipt_pdf_path,
         "events": events,
     }
 
@@ -6360,6 +6361,115 @@ async def refresh_tracked_shipment(
 
     except DHLTrackingError as e:
         raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.post("/api/tracking/{tracking_id}/receipt")
+async def upload_tracking_receipt(
+    tracking_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db)
+):
+    """Upload a DHL receipt PDF for a tracked shipment."""
+    tracked = db.query(TrackedShipment).filter(
+        TrackedShipment.id == tracking_id
+    ).first()
+
+    if not tracked:
+        raise HTTPException(status_code=404, detail="Tracked shipment not found")
+
+    # Validate file type
+    if not file.filename.lower().endswith('.pdf'):
+        raise HTTPException(status_code=400, detail="Only PDF files are allowed")
+
+    # Create receipts directory
+    receipts_dir = Path(os.getenv("PDF_STORAGE_PATH", "./data/pdfs")) / "receipts"
+    receipts_dir.mkdir(parents=True, exist_ok=True)
+
+    # Generate filename
+    filename = f"receipt_{tracked.awb_number}_{tracking_id}.pdf"
+    file_path = receipts_dir / filename
+
+    # Delete old file if exists
+    if tracked.receipt_pdf_path and Path(tracked.receipt_pdf_path).exists():
+        try:
+            Path(tracked.receipt_pdf_path).unlink()
+        except Exception as e:
+            logger.warning(f"Failed to delete old receipt: {e}")
+
+    # Save new file
+    try:
+        content = await file.read()
+        with open(file_path, "wb") as f:
+            f.write(content)
+
+        tracked.receipt_pdf_path = str(file_path)
+        db.commit()
+
+        return {
+            "status": "uploaded",
+            "id": tracking_id,
+            "awb_number": tracked.awb_number,
+            "receipt_pdf_path": str(file_path)
+        }
+    except Exception as e:
+        logger.error(f"Failed to upload receipt: {e}")
+        raise HTTPException(status_code=500, detail="Failed to upload file")
+
+
+@app.delete("/api/tracking/{tracking_id}/receipt")
+async def delete_tracking_receipt(
+    tracking_id: int,
+    db: Session = Depends(get_db)
+):
+    """Delete the receipt PDF for a tracked shipment."""
+    tracked = db.query(TrackedShipment).filter(
+        TrackedShipment.id == tracking_id
+    ).first()
+
+    if not tracked:
+        raise HTTPException(status_code=404, detail="Tracked shipment not found")
+
+    if not tracked.receipt_pdf_path:
+        raise HTTPException(status_code=404, detail="No receipt file found")
+
+    # Delete file
+    try:
+        if Path(tracked.receipt_pdf_path).exists():
+            Path(tracked.receipt_pdf_path).unlink()
+    except Exception as e:
+        logger.warning(f"Failed to delete receipt file: {e}")
+
+    tracked.receipt_pdf_path = None
+    db.commit()
+
+    return {"status": "deleted", "id": tracking_id}
+
+
+@app.get("/api/tracking/{tracking_id}/receipt")
+async def download_tracking_receipt(
+    tracking_id: int,
+    db: Session = Depends(get_db)
+):
+    """Download the receipt PDF for a tracked shipment."""
+    tracked = db.query(TrackedShipment).filter(
+        TrackedShipment.id == tracking_id
+    ).first()
+
+    if not tracked:
+        raise HTTPException(status_code=404, detail="Tracked shipment not found")
+
+    if not tracked.receipt_pdf_path:
+        raise HTTPException(status_code=404, detail="No receipt file found")
+
+    file_path = Path(tracked.receipt_pdf_path)
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Receipt file not found on disk")
+
+    return FileResponse(
+        path=str(file_path),
+        media_type="application/pdf",
+        filename=f"receipt_{tracked.awb_number}.pdf"
+    )
 
 
 @app.post("/api/tracking/refresh-all")

@@ -154,7 +154,7 @@ function InvoiceList() {
                 <div className="text-xs text-gray-500">
                   <span>{formatDate(invoice.invoice_date)}</span>
                   {invoice.matched_fddq_count > 0 && (
-                    <span className="ml-2 text-green-600">{invoice.matched_fddq_count} FDDQ</span>
+                    <span className="ml-2 text-green-600">{invoice.matched_fddq_count} DDQ</span>
                   )}
                 </div>
                 <span className="font-bold">{formatCurrency(invoice.amount)}</span>
@@ -177,8 +177,8 @@ function InvoiceList() {
                   <th>Echeance</th>
                   <th>Montant</th>
                   <th>Statut</th>
-                  <th>FDDQ</th>
-                  <th>Total FDDQ</th>
+                  <th>DDQ</th>
+                  <th>Total DDQ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-200">
