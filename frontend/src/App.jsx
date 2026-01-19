@@ -184,7 +184,7 @@ function App() {
       )}
 
       {/* Header */}
-      <header className="bg-dhl-yellow border-b-4 border-dhl-red sticky top-0 z-40">
+      <header className="bg-dhl-yellow border-b-4 border-dhl-red sticky top-0 z-40 safe-top">
         <div className="max-w-7xl mx-auto px-3 md:px-4 py-3 md:py-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 md:gap-4">

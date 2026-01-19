@@ -167,17 +167,8 @@ function PushNotificationManager() {
     }
   }
 
-  if (isLoading) {
-    return null  // Don't show anything while loading
-  }
-
-  // Don't render if not supported and no error to show
-  if (!isSupported && !error) {
-    return null
-  }
-
   return (
-    <div className="bg-white rounded-lg shadow p-4">
+    <div className="bg-white rounded-lg shadow p-4 mb-4">
       <div className="flex items-center justify-between mb-3">
         <h3 className="font-medium text-gray-900 flex items-center gap-2">
           <span className="text-lg">🔔</span>
@@ -209,9 +200,18 @@ function PushNotificationManager() {
         </div>
       )}
 
-      {isSupported && pushStatus?.configured && (
+      {/* Loading state */}
+      {isLoading && (
+        <div className="flex items-center gap-2 text-gray-500">
+          <div className="w-4 h-4 border-2 border-gray-300 border-t-gray-600 rounded-full animate-spin"></div>
+          <span className="text-sm">Verification...</span>
+        </div>
+      )}
+
+      {/* Main notification UI when ready */}
+      {!isLoading && isSupported && pushStatus?.configured && (
         <div className="space-y-3">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {isSubscribed ? (
               <>
                 <span className="text-green-600 flex items-center gap-1">
@@ -222,7 +222,8 @@ function PushNotificationManager() {
                 </span>
                 <button
                   onClick={handleUnsubscribe}
-                  className="px-3 py-1.5 text-sm border border-gray-300 rounded hover:bg-gray-50"
+                  disabled={isLoading}
+                  className="px-3 py-1.5 text-sm border border-gray-300 rounded hover:bg-gray-50 disabled:opacity-50"
                 >
                   Desactiver
                 </button>
@@ -243,7 +244,8 @@ function PushNotificationManager() {
                 </span>
                 <button
                   onClick={handleSubscribe}
-                  className="px-3 py-1.5 text-sm bg-dhl-yellow text-gray-900 rounded hover:bg-yellow-400 font-medium"
+                  disabled={isLoading}
+                  className="px-3 py-1.5 text-sm bg-dhl-yellow text-gray-900 rounded hover:bg-yellow-400 font-medium disabled:opacity-50"
                 >
                   Activer les notifications
                 </button>
@@ -257,7 +259,8 @@ function PushNotificationManager() {
         </div>
       )}
 
-      {!isSupported && (
+      {/* Not supported message */}
+      {!isLoading && !isSupported && !error && (
         <p className="text-sm text-gray-500">
           Les notifications push ne sont pas supportees par votre navigateur.
         </p>
