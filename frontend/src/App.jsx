@@ -17,11 +17,26 @@ import { getAuthStatus, logout } from './api'
 function App() {
   const location = useLocation()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [isPWA, setIsPWA] = useState(false)
   const [authState, setAuthState] = useState({
     loading: true,
     authEnabled: false,
     authenticated: false
   })
+
+  // Detect if running as PWA (standalone mode)
+  useEffect(() => {
+    const checkPWA = () => {
+      const isStandalone = window.matchMedia('(display-mode: standalone)').matches
+      const isIOSStandalone = window.navigator.standalone === true
+      setIsPWA(isStandalone || isIOSStandalone)
+    }
+    checkPWA()
+    // Listen for display mode changes
+    const mediaQuery = window.matchMedia('(display-mode: standalone)')
+    mediaQuery.addEventListener('change', checkPWA)
+    return () => mediaQuery.removeEventListener('change', checkPWA)
+  }, [])
 
   useEffect(() => {
     checkAuth()
@@ -202,28 +217,30 @@ function App() {
         </Routes>
       </main>
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg z-40">
-        <div className="grid grid-cols-6 gap-0">
-          {navLinks.map((link) => (
-            <Link
-              key={link.path}
-              to={link.path}
-              className={`flex flex-col items-center justify-center py-2 text-xs ${
-                isActive(link.path)
-                  ? 'text-dhl-red'
-                  : 'text-gray-500'
-              }`}
-            >
-              <span className="text-base mb-0.5">{link.icon}</span>
-              <span className="truncate w-full text-center px-1">{link.label}</span>
-            </Link>
-          ))}
-        </div>
-      </nav>
+      {/* Mobile Bottom Navigation - hidden in PWA mode to avoid iOS home indicator conflicts */}
+      {!isPWA && (
+        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg z-40">
+          <div className="grid grid-cols-6 gap-0">
+            {navLinks.map((link) => (
+              <Link
+                key={link.path}
+                to={link.path}
+                className={`flex flex-col items-center justify-center py-2 text-xs ${
+                  isActive(link.path)
+                    ? 'text-dhl-red'
+                    : 'text-gray-500'
+                }`}
+              >
+                <span className="text-base mb-0.5">{link.icon}</span>
+                <span className="truncate w-full text-center px-1">{link.label}</span>
+              </Link>
+            ))}
+          </div>
+        </nav>
+      )}
 
-      {/* Bottom padding for mobile nav */}
-      <div className="h-16 md:hidden" />
+      {/* Bottom padding for mobile nav - only when nav is shown */}
+      {!isPWA && <div className="h-16 md:hidden" />}
 
       {/* Footer - hidden on mobile */}
       <footer className="hidden md:block bg-gray-100 border-t">
