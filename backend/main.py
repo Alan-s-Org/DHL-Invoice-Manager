@@ -6260,7 +6260,70 @@ async def match_tracked_with_invoices(db: Session = Depends(get_db)):
                 "matches": matches
             })
 
+    # Auto-cleanup old matched shipments (24h after FDDQ match)
+    cleanup_result = cleanup_old_matched_shipments(db)
+    results["cleanup"] = cleanup_result
+
     return results
+
+
+def cleanup_old_matched_shipments(db: Session, hours: int = 24) -> dict:
+    """
+    Delete tracked shipments that have been matched with FDDQ invoice
+    for more than the specified hours (default 24h).
+
+    Once a shipment is matched with FDDQ, it means it arrived and has been
+    invoiced, so there's no need to keep tracking it.
+    """
+    from datetime import timedelta
+
+    cutoff_time = datetime.utcnow() - timedelta(hours=hours)
+
+    # Find shipments matched more than 24h ago
+    old_matched = db.query(TrackedShipment).filter(
+        TrackedShipment.fddq_matched_at != None,
+        TrackedShipment.fddq_matched_at < cutoff_time
+    ).all()
+
+    deleted_count = 0
+    deleted_awbs = []
+
+    for shipment in old_matched:
+        deleted_awbs.append(shipment.awb_number)
+        # Delete associated tracking events first
+        db.query(TrackingEvent).filter(
+            TrackingEvent.tracked_shipment_id == shipment.id
+        ).delete()
+        db.delete(shipment)
+        deleted_count += 1
+
+    if deleted_count > 0:
+        db.commit()
+        print(f"Cleanup: Deleted {deleted_count} old matched shipments: {deleted_awbs}")
+
+    return {
+        "deleted_count": deleted_count,
+        "deleted_awbs": deleted_awbs
+    }
+
+
+@app.post("/api/tracking/cleanup")
+async def cleanup_old_shipments(
+    hours: int = 24,
+    db: Session = Depends(get_db)
+):
+    """
+    Manually trigger cleanup of tracked shipments that have been
+    matched with FDDQ invoice for more than the specified hours.
+
+    Default is 24 hours. Once matched with FDDQ, the shipment has arrived
+    and been invoiced, so tracking is no longer needed.
+    """
+    result = cleanup_old_matched_shipments(db, hours)
+    return {
+        "message": f"Cleanup completed: {result['deleted_count']} shipments removed",
+        **result
+    }
 
 
 @app.get("/api/tracking/stats")

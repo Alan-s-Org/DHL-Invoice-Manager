@@ -168,14 +168,12 @@ function PushNotificationManager() {
   }
 
   if (isLoading) {
-    return (
-      <div className="bg-white rounded-lg shadow p-4">
-        <div className="animate-pulse flex items-center gap-2">
-          <div className="w-5 h-5 bg-gray-200 rounded"></div>
-          <div className="h-4 bg-gray-200 rounded w-48"></div>
-        </div>
-      </div>
-    )
+    return null  // Don't show anything while loading
+  }
+
+  // Don't render if not supported and no error to show
+  if (!isSupported && !error) {
+    return null
   }
 
   return (
