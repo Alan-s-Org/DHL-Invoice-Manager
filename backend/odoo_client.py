@@ -577,18 +577,27 @@ class OdooClient:
 
         # Try to intercept the navigation to PayZen
         payzen_url = None
+        redirect_url = None
 
-        # Set up request listener for PayZen redirect (catches form POST redirects)
-        def handle_request(request):
-            nonlocal payzen_url
-            if "payzen" in request.url.lower():
-                payzen_url = request.url
-                logger.info(f"[ODOO] Intercepted PayZen request: {request.url}")
+        # Set up response listener to capture redirects (including POST redirects)
+        def handle_response(response):
+            nonlocal payzen_url, redirect_url
+            response_url = response.url.lower()
+            # Capture PayZen URL from response
+            if "payzen" in response_url:
+                payzen_url = response.url
+                logger.info(f"[ODOO] Intercepted PayZen response: {response.url}")
+            # Capture redirect responses from Odoo payment
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.headers.get("location", "")
+                if "payzen" in location.lower():
+                    redirect_url = location
+                    logger.info(f"[ODOO] Intercepted redirect to PayZen: {location}")
 
-        self.page.on("request", handle_request)
+        self.page.on("response", handle_response)
 
         try:
-            # Step 1: Click "Payer maintenant" button to go to payment page
+            # Step 1: Click "Payer maintenant" button to open payment modal
             pay_now_selectors = [
                 'a:has-text("Payer maintenant")',
                 'button:has-text("Payer maintenant")',
@@ -610,59 +619,49 @@ class OdooClient:
 
             if not pay_now_clicked:
                 logger.warning("[ODOO] Could not find 'Payer maintenant' button")
-                self.page.remove_listener("request", handle_request)
+                self.page.remove_listener("response", handle_response)
                 return None
 
-            # Wait for payment page to load
-            await self.page.wait_for_load_state("networkidle", timeout=15000)
-            await asyncio.sleep(1)
+            # Wait for modal to appear
+            await asyncio.sleep(2)
 
-            logger.info(f"[ODOO] Payment page URL: {self.page.url}")
+            # Check if modal appeared or if we navigated to a new page
+            logger.info(f"[ODOO] After clicking 'Payer maintenant', URL: {self.page.url}")
 
-            # Step 2: Select PayZen payment provider if available
-            # Look for payment provider radio buttons or cards
+            # Step 2: Select PayZen payment provider if needed
             payment_provider_selectors = [
-                'input[name="o_payment_radio"][data-provider*="payzen"]',
-                'input[name="payment_method"][value*="payzen"]',
-                'label:has-text("PayZen")',
-                'label:has-text("Carte bancaire")',
-                '.o_payment_option:has-text("PayZen")',
-                '.o_payment_option:has-text("Carte")',
-                'input[type="radio"][name*="payment"]',  # Generic payment radio
+                'input[name="o_payment_radio"]',
+                'input[name="payment_method"]',
+                '.o_payment_option input[type="radio"]',
             ]
 
             for selector in payment_provider_selectors:
                 try:
-                    elem = await self.page.query_selector(selector)
-                    if elem:
-                        # If it's a label, click it; if it's an input, check it
-                        tag = await elem.evaluate("el => el.tagName.toLowerCase()")
-                        if tag == "input":
-                            await elem.check()
-                        else:
+                    elems = await self.page.query_selector_all(selector)
+                    for elem in elems:
+                        # Check if this is PayZen or first available option
+                        is_checked = await elem.is_checked()
+                        if not is_checked:
                             await elem.click()
-                        logger.info(f"[ODOO] Selected payment provider with selector: {selector}")
-                        await asyncio.sleep(0.5)
-                        break
+                            logger.info(f"[ODOO] Selected payment provider")
+                            await asyncio.sleep(0.5)
+                            break
+                    break
                 except Exception as e:
                     continue
 
-            # Step 3: Click the "Payer" submit button
+            # Step 3: Click the "Payer" submit button and handle the redirect
             final_pay_selectors = [
                 'button[name="o_payment_submit_button"]',
                 'button:has-text("Payer"):not(:has-text("maintenant"))',
                 'button.btn-primary:has-text("Payer")',
                 '.o_payment_form button[type="submit"]',
-                'form[action*="payment"] button[type="submit"]',
-                'button.o_payment_submit_button',
             ]
 
-            pay_clicked = False
             for selector in final_pay_selectors:
                 try:
                     elem = await self.page.query_selector(selector)
                     if elem and await elem.is_visible():
-                        # Check if button is enabled
                         is_disabled = await elem.evaluate("el => el.disabled")
                         if is_disabled:
                             logger.info(f"[ODOO] Button {selector} is disabled, skipping")
@@ -670,47 +669,53 @@ class OdooClient:
 
                         logger.info(f"[ODOO] Clicking final 'Payer' button with selector: {selector}")
 
-                        # Click and wait for navigation
-                        await elem.click()
-                        pay_clicked = True
-
-                        # Wait for redirect to PayZen
+                        # Use expect_navigation to properly wait for the redirect
                         try:
-                            await self.page.wait_for_url("**payzen**", timeout=15000)
-                            payzen_url = self.page.url
-                            logger.info(f"[ODOO] Redirected to PayZen: {payzen_url}")
+                            async with self.page.expect_navigation(timeout=20000, wait_until="domcontentloaded"):
+                                await elem.click()
                         except Exception as nav_err:
-                            logger.info(f"[ODOO] Navigation wait ended: {nav_err}")
-                            await asyncio.sleep(2)
-                            # Check current URL
-                            current = self.page.url
-                            logger.info(f"[ODOO] Current URL after click: {current}")
-                            if "payzen" in current.lower():
-                                payzen_url = current
+                            logger.info(f"[ODOO] Navigation: {nav_err}")
+                            await asyncio.sleep(3)
+
+                        # Check where we ended up
+                        current_url = self.page.url
+                        logger.info(f"[ODOO] Current URL after click: {current_url}")
+
+                        if "payzen" in current_url.lower():
+                            payzen_url = current_url
+                            logger.info(f"[ODOO] Arrived at PayZen: {payzen_url}")
 
                         break
                 except Exception as e:
                     logger.warning(f"[ODOO] Error with selector {selector}: {e}")
                     continue
 
-            if not pay_clicked:
-                logger.warning("[ODOO] Could not click any 'Payer' button")
+            self.page.remove_listener("response", handle_response)
 
-            self.page.remove_listener("request", handle_request)
-
+            # Return the PayZen URL (from redirect or direct navigation)
             if payzen_url:
                 logger.info(f"[ODOO] Successfully extracted PayZen URL: {payzen_url}")
                 return payzen_url
+            elif redirect_url:
+                logger.info(f"[ODOO] Using redirect URL: {redirect_url}")
+                return redirect_url
             else:
-                # Last attempt: check page content for PayZen form
+                # Last attempt: check page content for PayZen form or redirect script
                 try:
                     page_content = await self.page.content()
-                    # Look for PayZen form action URL
-                    match = re.search(r'action="(https?://[^"]*payzen[^"]*)"', page_content, re.IGNORECASE)
-                    if match:
-                        payzen_url = match.group(1)
-                        logger.info(f"[ODOO] Found PayZen URL in form: {payzen_url}")
-                        return payzen_url
+                    # Look for PayZen URL in form action or JavaScript redirect
+                    patterns = [
+                        r'action="(https?://[^"]*payzen[^"]*)"',
+                        r'window\.location\s*=\s*["\']([^"\']*payzen[^"\']*)["\']',
+                        r'redirect.*["\']([^"\']*payzen[^"\']*)["\']',
+                        r'href="(https?://[^"]*payzen[^"]*)"',
+                    ]
+                    for pattern in patterns:
+                        match = re.search(pattern, page_content, re.IGNORECASE)
+                        if match:
+                            payzen_url = match.group(1)
+                            logger.info(f"[ODOO] Found PayZen URL in page content: {payzen_url}")
+                            return payzen_url
                 except Exception as e:
                     logger.warning(f"[ODOO] Error checking page content: {e}")
 
@@ -719,7 +724,10 @@ class OdooClient:
 
         except Exception as e:
             logger.error(f"[ODOO] Error getting payment URL: {e}")
-            self.page.remove_listener("request", handle_request)
+            try:
+                self.page.remove_listener("response", handle_response)
+            except:
+                pass
             return None
 
     async def _extract_payment_link(self) -> Optional[str]:
