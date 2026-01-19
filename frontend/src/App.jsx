@@ -7,7 +7,6 @@ import FddqList from './components/FddqList'
 import FddqInvoiceDetail from './components/FddqInvoiceDetail'
 import Accounting from './components/Accounting'
 import NotificationToast from './components/NotificationToast'
-import PushNotificationManager from './components/PushNotificationManager'
 import ShipmentList from './components/ShipmentList'
 import OutgoingShipments from './components/OutgoingShipments'
 import AllInvoices from './components/AllInvoices'
@@ -45,8 +44,6 @@ function App() {
             </div>
 
             <div className="flex items-center gap-2">
-              <PushNotificationManager />
-
               {/* Mobile menu button */}
               <button
                 onClick={() => setMobileMenuOpen(!mobileMenuOpen)}

@@ -26,7 +26,7 @@ from .models import (
     FretInvoice, FretDocument, AwbEntry,
     FddqInvoice, FddqDocument, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base,
     Shipment, ShipmentCost, ShipmentNote, SyncTask, AppSetting, ParsingError,
-    TrackedShipment, TrackingEvent, PushSubscription
+    TrackedShipment, TrackingEvent
 )
 from .matcher import InvoiceMatcher
 from .dhl_tracking import tracking_service, DHLTrackingError, DHLRateLimitError
@@ -6090,107 +6090,6 @@ async def get_tracking_stats(db: Session = Depends(get_db)):
             "with_fddq": with_fddq,
             "with_fret": with_fret,
         }
-    }
-
-
-# ============== Push Notifications ==============
-
-class PushSubscriptionRequest(BaseModel):
-    """Request to subscribe to push notifications."""
-    endpoint: str
-    keys: dict  # {p256dh: str, auth: str}
-
-
-@app.get("/api/push/vapid-public-key")
-async def get_vapid_public_key():
-    """Get the VAPID public key for push subscription."""
-    public_key = push_service.get_public_key()
-    if not public_key:
-        raise HTTPException(
-            status_code=503,
-            detail="Push notifications not configured. Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY."
-        )
-    return {"publicKey": public_key}
-
-
-@app.post("/api/push/subscribe")
-async def subscribe_push(
-    request: Request,
-    data: PushSubscriptionRequest,
-    db: Session = Depends(get_db)
-):
-    """Subscribe to push notifications."""
-    if not push_service.is_configured():
-        raise HTTPException(
-            status_code=503,
-            detail="Push notifications not configured"
-        )
-
-    # Check if subscription already exists
-    existing = db.query(PushSubscription).filter(
-        PushSubscription.endpoint == data.endpoint
-    ).first()
-
-    if existing:
-        # Reactivate if it was deactivated
-        existing.is_active = True
-        existing.p256dh_key = data.keys.get("p256dh", "")
-        existing.auth_key = data.keys.get("auth", "")
-        existing.last_used_at = datetime.utcnow()
-        db.commit()
-        return {"message": "Subscription updated", "id": existing.id}
-
-    # Create new subscription
-    subscription = PushSubscription(
-        endpoint=data.endpoint,
-        p256dh_key=data.keys.get("p256dh", ""),
-        auth_key=data.keys.get("auth", ""),
-        user_agent=request.headers.get("user-agent", "")[:300],
-    )
-
-    db.add(subscription)
-    db.commit()
-    db.refresh(subscription)
-
-    return {"message": "Subscribed to notifications", "id": subscription.id}
-
-
-@app.post("/api/push/unsubscribe")
-async def unsubscribe_push(
-    data: PushSubscriptionRequest,
-    db: Session = Depends(get_db)
-):
-    """Unsubscribe from push notifications."""
-    subscription = db.query(PushSubscription).filter(
-        PushSubscription.endpoint == data.endpoint
-    ).first()
-
-    if subscription:
-        subscription.is_active = False
-        db.commit()
-
-    return {"message": "Unsubscribed from notifications"}
-
-
-@app.post("/api/push/test")
-async def test_push_notification(db: Session = Depends(get_db)):
-    """Send a test push notification to all subscribers."""
-    if not push_service.is_configured():
-        raise HTTPException(
-            status_code=503,
-            detail="Push notifications not configured"
-        )
-
-    results = await push_service.send_to_all(
-        db=db,
-        title="Test notification",
-        body="Les notifications push fonctionnent!",
-        notification_type="status_change"
-    )
-
-    return {
-        "message": "Test notifications sent",
-        "results": results
     }
 
 
