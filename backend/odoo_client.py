@@ -488,11 +488,37 @@ class OdooClient:
                         if item.get("description"):
                             details["line_items"].append(item)
 
-        # Extract attached documents
-        doc_links = await self.page.query_selector_all('a[href*="/web/content/"]')
+        # Extract attached documents - try multiple selectors
+        doc_selectors = [
+            'a[href*="/web/content/"]',
+            'a[href*="/documents/"]',
+            'a.o_download',
+            'a[download]',
+            '.o_portal_chatter_attachment a',
+            '.o_attachment a',
+        ]
+        doc_links = []
+        for selector in doc_selectors:
+            links = await self.page.query_selector_all(selector)
+            if links:
+                logger.info(f"[ODOO] Found {len(links)} document links with selector: {selector}")
+                doc_links.extend(links)
+
+        # Remove duplicates based on href
+        seen_hrefs = set()
+        unique_links = []
+        for link in doc_links:
+            href = await link.get_attribute("href")
+            if href and href not in seen_hrefs:
+                seen_hrefs.add(href)
+                unique_links.append(link)
+        doc_links = unique_links
+        logger.info(f"[ODOO] Total unique document links found: {len(doc_links)}")
+
         for link in doc_links:
             doc_name = await link.inner_text()
             doc_href = await link.get_attribute("href")
+            logger.info(f"[ODOO] Document link: name='{doc_name}', href='{doc_href}'")
             if doc_name and doc_href:
                 doc_name_clean = doc_name.strip()
                 doc_name_lower = doc_name_clean.lower()
