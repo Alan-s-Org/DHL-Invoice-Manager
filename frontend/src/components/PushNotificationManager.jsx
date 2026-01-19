@@ -65,12 +65,37 @@ function PushNotificationManager() {
         }
       } catch (e) {
         console.error('Failed to check push status:', e)
+        setError('Impossible de verifier le statut du serveur')
+        setIsLoading(false)
+        return
       }
 
-      // Check current subscription status
-      const registration = await navigator.serviceWorker.ready
-      const subscription = await registration.pushManager.getSubscription()
-      setIsSubscribed(!!subscription)
+      // Check if service worker is registered with timeout
+      try {
+        const registrations = await navigator.serviceWorker.getRegistrations()
+        if (registrations.length === 0) {
+          // No service worker registered yet, that's OK
+          setIsSubscribed(false)
+          setIsLoading(false)
+          return
+        }
+
+        // Wait for service worker with timeout
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Service worker timeout')), 5000)
+        )
+        const registration = await Promise.race([
+          navigator.serviceWorker.ready,
+          timeoutPromise
+        ])
+
+        const subscription = await registration.pushManager.getSubscription()
+        setIsSubscribed(!!subscription)
+      } catch (e) {
+        console.error('Service worker check failed:', e)
+        // Still allow subscribing even if check failed
+        setIsSubscribed(false)
+      }
 
     } catch (e) {
       console.error('Error checking push support:', e)
