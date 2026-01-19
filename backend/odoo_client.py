@@ -700,9 +700,19 @@ class OdooClient:
 
                         logger.info(f"[ODOO] Clicking final 'Payer' button with selector: {selector}")
 
-                        # Use JavaScript click to bypass any overlays
-                        await elem.evaluate("el => el.click()")
-                        logger.info("[ODOO] Clicked via JavaScript")
+                        # Use Playwright's native click which properly triggers all event handlers
+                        # First scroll into view and focus
+                        await elem.scroll_into_view_if_needed()
+                        await asyncio.sleep(0.5)
+
+                        # Try native click first (triggers proper events)
+                        try:
+                            await elem.click(timeout=5000)
+                            logger.info("[ODOO] Clicked via Playwright native click")
+                        except Exception as click_err:
+                            logger.info(f"[ODOO] Native click failed: {click_err}, trying JS click")
+                            await elem.evaluate("el => el.click()")
+                            logger.info("[ODOO] Clicked via JavaScript fallback")
 
                         # Wait for response/navigation
                         await asyncio.sleep(5)

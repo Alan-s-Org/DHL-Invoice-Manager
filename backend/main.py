@@ -166,16 +166,49 @@ run_migrations()
 async def lifespan(app: FastAPI):
     """Application lifespan - start/stop background tasks."""
     # Start auto-sync scheduler
-    # In multi-tenant mode, auto-sync will use env credentials (ODOO_USER/ODOO_PASSWORD) if available
     async def auto_sync_callback():
         db = SessionLocal()
         try:
-            sync_log = SyncLog(status="in_progress")
-            db.add(sync_log)
-            db.commit()
-            db.refresh(sync_log)
-            # Use env credentials for auto-sync
-            asyncio.create_task(run_sync_task_with_progress(sync_log.id))
+            if is_multi_tenant_mode():
+                # In multi-tenant mode, sync for each user with Odoo credentials
+                from .crypto import decrypt_credential
+                users = db.query(User).filter(
+                    User.odoo_username.isnot(None),
+                    User.odoo_password_encrypted.isnot(None)
+                ).all()
+
+                if not users:
+                    print("[AUTO-SYNC] No users with Odoo credentials found")
+                    return
+
+                print(f"[AUTO-SYNC] Running sync for {len(users)} users")
+                for user in users:
+                    try:
+                        odoo_password = decrypt_credential(user.odoo_password_encrypted)
+                        if not odoo_password:
+                            continue
+
+                        sync_log = SyncLog(status="in_progress")
+                        db.add(sync_log)
+                        db.commit()
+                        db.refresh(sync_log)
+
+                        print(f"[AUTO-SYNC] Starting sync for user {user.odoo_username}")
+                        asyncio.create_task(run_sync_task_with_progress(
+                            sync_log.id,
+                            user.odoo_username,
+                            odoo_password,
+                            user.id
+                        ))
+                    except Exception as e:
+                        print(f"[AUTO-SYNC] Error syncing for user {user.odoo_username}: {e}")
+            else:
+                # Single-tenant mode: use env credentials
+                sync_log = SyncLog(status="in_progress")
+                db.add(sync_log)
+                db.commit()
+                db.refresh(sync_log)
+                asyncio.create_task(run_sync_task_with_progress(sync_log.id))
         finally:
             db.close()
 
