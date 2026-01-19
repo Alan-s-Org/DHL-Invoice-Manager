@@ -1209,6 +1209,7 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
                     fret = FretInvoice(
                         invoice_number=inv_data["invoice_number"],
                         odoo_id=inv_data.get("odoo_id"),
+                        access_token=inv_data.get("access_token"),
                         invoice_date=inv_data.get("invoice_date"),
                         due_date=inv_data.get("due_date"),
                         amount=None,  # Will be set from PDF parsing
@@ -1456,6 +1457,7 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
                     fddq = FddqInvoice(
                         invoice_number=inv_data["invoice_number"],
                         odoo_id=inv_data.get("odoo_id"),
+                        access_token=inv_data.get("access_token"),
                         invoice_date=inv_data.get("invoice_date"),
                         due_date=inv_data.get("due_date"),
                         amount=None,  # Will be set from PDF parsing
@@ -1794,6 +1796,7 @@ async def run_fetch_only_task(sync_log_id: int, odoo_username: str = None, odoo_
                     fret = FretInvoice(
                         invoice_number=inv_data["invoice_number"],
                         odoo_id=inv_data.get("odoo_id"),
+                        access_token=inv_data.get("access_token"),
                         invoice_date=inv_data.get("invoice_date"),
                         due_date=inv_data.get("due_date"),
                         amount=None,  # Will be set from PDF parsing
@@ -1898,6 +1901,7 @@ async def run_fetch_only_task(sync_log_id: int, odoo_username: str = None, odoo_
                     fddq = FddqInvoice(
                         invoice_number=inv_data["invoice_number"],
                         odoo_id=inv_data.get("odoo_id"),
+                        access_token=inv_data.get("access_token"),
                         invoice_date=inv_data.get("invoice_date"),
                         due_date=inv_data.get("due_date"),
                         amount=None,  # Will be set from PDF parsing
@@ -2437,6 +2441,8 @@ def get_fddq_invoice(invoice_id: int, db: Session = Depends(get_db)):
             "shipper_address": inv.shipper_address,
             "consignee_name": inv.consignee_name,
             "consignee_address": inv.consignee_address,
+            "odoo_id": inv.odoo_id,
+            "access_token": inv.access_token,
             "payment_link": inv.payment_link,
             "external_fret_amount": float(inv.external_fret_amount) if inv.external_fret_amount else None,
             "external_fret_currency": inv.external_fret_currency or "EUR",

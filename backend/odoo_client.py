@@ -262,13 +262,18 @@ class OdooClient:
         if invoice_type == "fddq" and not invoice_number.startswith("FDDQ"):
             return None
 
-        # Get invoice URL and ID
+        # Get invoice URL, ID, and access_token
         href = await invoice_link.get_attribute("href")
         odoo_id = None
+        access_token = None
         if href:
             match = re.search(r"/my/invoices/(\d+)", href)
             if match:
                 odoo_id = int(match.group(1))
+            # Extract access_token from URL
+            token_match = re.search(r"access_token=([a-f0-9-]+)", href)
+            if token_match:
+                access_token = token_match.group(1)
 
         # Extract cells - Odoo portal typically has:
         # Invoice Number | Invoice Date | Due Date | Amount | Status
@@ -319,6 +324,7 @@ class OdooClient:
         return {
             "invoice_number": invoice_number,
             "odoo_id": odoo_id,
+            "access_token": access_token,
             "invoice_date": invoice_date,
             "due_date": due_date,
             "amount": amount,

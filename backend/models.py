@@ -94,6 +94,7 @@ class FretInvoice(Base):
     odoo_status = Column(String(20))  # Status from Odoo (paid/unpaid/overdue)
     status = Column(String(20))  # Computed status (can be overridden by payment proof)
     odoo_id = Column(Integer)
+    access_token = Column(String(100))  # Odoo portal access token for payment URL
     is_credit_note = Column(Boolean, default=False)  # True for RDHL invoices (avoirs)
     pdf_path = Column(String(500))
     partner_name = Column(String(200))  # Client name
@@ -208,6 +209,7 @@ class FddqInvoice(Base):
     consignee_address = Column(Text)
     partner_name = Column(String(200))  # Client name
     odoo_id = Column(Integer)
+    access_token = Column(String(100))  # Odoo portal access token for payment URL
     pdf_path = Column(String(500))
     standalone = Column(Boolean, default=False)  # DDQ seule, sans facture FRET attendue
     # External FRET tracking (when freight is paid elsewhere)

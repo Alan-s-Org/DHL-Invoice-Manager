@@ -502,7 +502,9 @@ class InvoiceMatcher:
                 "invoice_date": fret.invoice_date.isoformat() if fret.invoice_date else None,
                 "due_date": fret.due_date.isoformat() if fret.due_date else None,
                 "amount": float(fret.amount) if fret.amount else None,
-                "status": fret.status
+                "status": fret.status,
+                "odoo_id": fret.odoo_id,
+                "access_token": fret.access_token
             },
             "documents": [
                 {
