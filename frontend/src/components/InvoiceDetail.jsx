@@ -69,15 +69,20 @@ function InvoiceDetail() {
   }
 
   const handlePay = async () => {
+    console.log('[Pay] Starting payment for invoice:', id)
     setPaymentLoading(true)
     try {
+      console.log('[Pay] Calling getPaymentUrl...')
       const result = await getPaymentUrl('fret', id)
+      console.log('[Pay] Result:', result)
       if (result.payment_url) {
+        console.log('[Pay] Opening URL:', result.payment_url)
         window.open(result.payment_url, '_blank')
       } else {
         alert('Impossible de récupérer le lien de paiement')
       }
     } catch (e) {
+      console.error('[Pay] Error:', e)
       alert('Erreur: ' + e.message)
     } finally {
       setPaymentLoading(false)

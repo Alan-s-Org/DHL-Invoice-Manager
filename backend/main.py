@@ -2592,8 +2592,11 @@ async def get_payment_url(
     """
     from .odoo_client import OdooClient
 
+    logger.info(f"[PAYMENT] Getting payment URL for {invoice_type} invoice {invoice_id}")
+
     # Validate invoice type
     if invoice_type not in ["fret", "fddq"]:
+        logger.warning(f"[PAYMENT] Invalid invoice type: {invoice_type}")
         raise HTTPException(status_code=400, detail="Invalid invoice type")
 
     # Get invoice from database
@@ -2603,12 +2606,17 @@ async def get_payment_url(
         invoice = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
 
     if not invoice:
+        logger.warning(f"[PAYMENT] Invoice not found: {invoice_type}/{invoice_id}")
         raise HTTPException(status_code=404, detail="Invoice not found")
 
+    logger.info(f"[PAYMENT] Found invoice: {invoice.invoice_number}, odoo_id={invoice.odoo_id}, status={invoice.status}")
+
     if not invoice.odoo_id:
+        logger.warning(f"[PAYMENT] Invoice has no Odoo ID")
         raise HTTPException(status_code=400, detail="Invoice has no Odoo ID")
 
     if invoice.status == "paid":
+        logger.warning(f"[PAYMENT] Invoice is already paid")
         raise HTTPException(status_code=400, detail="Invoice is already paid")
 
     # Get user credentials for multi-tenant mode
@@ -2620,27 +2628,37 @@ async def get_payment_url(
             from .crypto import decrypt_credential
             odoo_username = user.odoo_username
             odoo_password = decrypt_credential(user.odoo_password_encrypted)
+            logger.info(f"[PAYMENT] Using multi-tenant credentials for user: {odoo_username}")
+        else:
+            logger.warning(f"[PAYMENT] No user credentials found for multi-tenant mode")
 
     # Get payment URL from Odoo
     try:
+        logger.info(f"[PAYMENT] Connecting to Odoo...")
         client = OdooClient(username=odoo_username, password=odoo_password)
         await client.connect()
+        logger.info(f"[PAYMENT] Connected to Odoo, getting payment URL for odoo_id={invoice.odoo_id}")
 
         payment_url = await client.get_payment_url(
             invoice.odoo_id,
-            invoice.access_token
+            getattr(invoice, 'access_token', None)
         )
 
         await client.disconnect()
 
         if payment_url:
+            logger.info(f"[PAYMENT] Got payment URL: {payment_url}")
             return {"payment_url": payment_url}
         else:
+            logger.warning(f"[PAYMENT] Could not retrieve payment URL from Odoo")
             raise HTTPException(
                 status_code=500,
                 detail="Could not retrieve payment URL from Odoo"
             )
+    except HTTPException:
+        raise
     except Exception as e:
+        logger.error(f"[PAYMENT] Error: {e}")
         raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
 
 
