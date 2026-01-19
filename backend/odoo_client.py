@@ -628,6 +628,21 @@ class OdooClient:
             # Check if modal appeared or if we navigated to a new page
             logger.info(f"[ODOO] After clicking 'Payer maintenant', URL: {self.page.url}")
 
+            # Wait for payment form to be visible
+            try:
+                await self.page.wait_for_selector('.o_payment_form, #payment_method, form[action*="payment"]', timeout=5000)
+                logger.info("[ODOO] Payment form found")
+            except:
+                logger.warning("[ODOO] Payment form not found, continuing anyway")
+
+            # Take screenshot for debugging
+            try:
+                screenshot_path = "/tmp/odoo_payment_debug.png"
+                await self.page.screenshot(path=screenshot_path)
+                logger.info(f"[ODOO] Screenshot saved to {screenshot_path}")
+            except Exception as e:
+                logger.warning(f"[ODOO] Could not save screenshot: {e}")
+
             # Step 2: Select PayZen payment provider if needed
             payment_provider_selectors = [
                 'input[name="o_payment_radio"]',
@@ -635,19 +650,25 @@ class OdooClient:
                 '.o_payment_option input[type="radio"]',
             ]
 
+            provider_selected = False
             for selector in payment_provider_selectors:
                 try:
                     elems = await self.page.query_selector_all(selector)
+                    logger.info(f"[ODOO] Found {len(elems)} elements with selector: {selector}")
                     for elem in elems:
                         # Check if this is PayZen or first available option
                         is_checked = await elem.is_checked()
+                        logger.info(f"[ODOO] Payment option checked: {is_checked}")
                         if not is_checked:
                             await elem.click()
-                            logger.info(f"[ODOO] Selected payment provider")
-                            await asyncio.sleep(0.5)
+                            provider_selected = True
+                            logger.info(f"[ODOO] Selected payment provider with selector: {selector}")
+                            await asyncio.sleep(1)
                             break
-                    break
+                    if provider_selected:
+                        break
                 except Exception as e:
+                    logger.warning(f"[ODOO] Error selecting payment provider: {e}")
                     continue
 
             # Step 3: Click the "Payer" submit button and handle popup or redirect
@@ -669,30 +690,29 @@ class OdooClient:
 
                         logger.info(f"[ODOO] Clicking final 'Payer' button with selector: {selector}")
 
-                        # Try to detect popup first (PayZen might open in new window)
-                        try:
-                            async with self.page.context.expect_page(timeout=10000) as popup_info:
-                                await elem.click()
-                            popup = await popup_info.value
-                            popup_url = popup.url
-                            logger.info(f"[ODOO] Popup opened with URL: {popup_url}")
+                        # Use JavaScript click to bypass any overlays
+                        await elem.evaluate("el => el.click()")
+                        logger.info("[ODOO] Clicked via JavaScript")
 
-                            # Wait for popup to load
-                            await popup.wait_for_load_state("domcontentloaded", timeout=10000)
-                            popup_url = popup.url
-                            logger.info(f"[ODOO] Popup final URL: {popup_url}")
+                        # Wait for response/navigation
+                        await asyncio.sleep(5)
 
-                            if "payzen" in popup_url.lower():
-                                payzen_url = popup_url
-                            await popup.close()
-                        except Exception as popup_err:
-                            logger.info(f"[ODOO] No popup detected: {popup_err}")
-                            # Try waiting for navigation instead
-                            await asyncio.sleep(3)
-                            current_url = self.page.url
-                            logger.info(f"[ODOO] Current URL after click: {current_url}")
-                            if "payzen" in current_url.lower():
-                                payzen_url = current_url
+                        # Check current URL
+                        current_url = self.page.url
+                        logger.info(f"[ODOO] Current URL after JS click: {current_url}")
+
+                        if "payzen" in current_url.lower():
+                            payzen_url = current_url
+                            break
+
+                        # Try to detect popup
+                        pages = self.page.context.pages
+                        logger.info(f"[ODOO] Number of pages open: {len(pages)}")
+                        for page in pages:
+                            if page != self.page and "payzen" in page.url.lower():
+                                payzen_url = page.url
+                                logger.info(f"[ODOO] Found PayZen in another tab: {payzen_url}")
+                                break
 
                         break
                 except Exception as e:
