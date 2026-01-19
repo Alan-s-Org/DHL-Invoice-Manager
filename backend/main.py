@@ -2837,6 +2837,11 @@ async def resync_all_fddq_documents(
                 # In force mode, process all invoices
                 needs_processing = True
             else:
+                # Check how many FddqDocument records exist for this invoice
+                total_docs = db.query(FddqDocument).filter(
+                    FddqDocument.fddq_invoice_id == fddq.id
+                ).count()
+
                 # Check if this invoice has any documents with missing pdf_path or missing files
                 missing_docs = db.query(FddqDocument).filter(
                     FddqDocument.fddq_invoice_id == fddq.id,
@@ -2857,7 +2862,8 @@ async def resync_all_fddq_documents(
                     if not Path(doc.pdf_path).exists():
                         missing_docs.append(doc)
 
-                needs_processing = len(missing_docs) > 0
+                # Process if: no documents at all, OR missing documents
+                needs_processing = total_docs == 0 or len(missing_docs) > 0
 
             if not needs_processing:
                 continue
