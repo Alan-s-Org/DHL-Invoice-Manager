@@ -3097,12 +3097,15 @@ async def login(request: Request, data: LoginRequest, response: Response):
     # Create session
     token = create_session()
 
+    # Detect if request is HTTPS
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+
     # Set cookie
     response.set_cookie(
         key="session_token",
         value=token,
         httponly=True,
-        secure=True,  # Set to False if not using HTTPS
+        secure=is_https,  # Only secure if using HTTPS
         samesite="lax",
         max_age=24 * 60 * 60  # 24 hours
     )

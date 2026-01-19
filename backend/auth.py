@@ -126,6 +126,9 @@ class AuthMiddleware:
         skip_paths = [
             "/api/auth/",
             "/api/health",
+            "/api/sync/stream/",   # SSE endpoints (EventSource doesn't support cookies)
+            "/api/sync/events",
+            "/api/reparse-stream/",
             "/docs",
             "/openapi.json",
             "/redoc",
