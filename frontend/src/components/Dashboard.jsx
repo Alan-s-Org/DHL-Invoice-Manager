@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { fetchStats } from '../api'
 import SyncButton from './SyncButton'
 import InvoiceLink from './InvoiceLink'
+import PushNotificationManager from './PushNotificationManager'
 
 const API_BASE = '/api'
 
@@ -71,6 +72,9 @@ function Dashboard() {
         <h2 className="text-lg md:text-xl font-semibold">Tableau de bord</h2>
         <SyncButton onSyncComplete={refetchStats} />
       </div>
+
+      {/* Push Notifications */}
+      <PushNotificationManager />
 
       {/* Stats grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
