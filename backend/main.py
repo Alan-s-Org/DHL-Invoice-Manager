@@ -215,6 +215,7 @@ PROOFS_STORAGE_PATH.mkdir(parents=True, exist_ok=True)
 
 @app.post("/api/sync")
 async def sync_invoices(
+    request: Request,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ):
@@ -236,6 +237,18 @@ async def sync_invoices(
             "message": "Sync already in progress"
         }
 
+    # Get user credentials for multi-tenant mode
+    odoo_username = None
+    odoo_password = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+            if not odoo_password:
+                raise HTTPException(status_code=400, detail="Unable to decrypt Odoo credentials")
+
     # Create sync log
     sync_log = SyncLog(status="in_progress")
     db.add(sync_log)
@@ -243,7 +256,7 @@ async def sync_invoices(
     db.refresh(sync_log)
 
     # Run sync in background with progress tracking
-    asyncio.create_task(run_sync_task_with_progress(sync_log.id))
+    asyncio.create_task(run_sync_task_with_progress(sync_log.id, odoo_username, odoo_password))
 
     return {
         "status": "started",
@@ -254,6 +267,7 @@ async def sync_invoices(
 
 @app.post("/api/sync/fetch-only")
 async def sync_fetch_only(
+    request: Request,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ):
@@ -269,12 +283,24 @@ async def sync_fetch_only(
             "message": "Sync already in progress"
         }
 
+    # Get user credentials for multi-tenant mode
+    odoo_username = None
+    odoo_password = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+            if not odoo_password:
+                raise HTTPException(status_code=400, detail="Unable to decrypt Odoo credentials")
+
     sync_log = SyncLog(status="in_progress")
     db.add(sync_log)
     db.commit()
     db.refresh(sync_log)
 
-    asyncio.create_task(run_fetch_only_task(sync_log.id))
+    asyncio.create_task(run_fetch_only_task(sync_log.id, odoo_username, odoo_password))
 
     return {
         "status": "started",
@@ -441,7 +467,7 @@ async def reset_sync_state(db: Session = Depends(get_db)):
 
 
 @app.post("/api/sync/fast")
-async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+async def fast_sync(request: Request, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     """
     Ultra-fast sync with parallel downloads and parsing.
     - Downloads PDFs concurrently (10 at a time)
@@ -466,6 +492,18 @@ async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get
             "message": "Sync already in progress"
         }
 
+    # Get user credentials for multi-tenant mode
+    odoo_username = None
+    odoo_password = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+            if not odoo_password:
+                raise HTTPException(status_code=400, detail="Unable to decrypt Odoo credentials")
+
     start_time = time.time()
     logger.info("Starting fast parallel sync...")
 
@@ -489,7 +527,7 @@ async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get
     sync_manager.clear_cancel()
 
     try:
-        async with OdooClient() as client:
+        async with OdooClient(username=odoo_username, password=odoo_password) as client:
             # Set up cancellation callback so Playwright operations can be interrupted
             client.set_cancel_check(check_cancel)
 
@@ -917,7 +955,7 @@ async def create_shipments_from_data(db: Session) -> int:
     return shipments_count
 
 
-async def run_sync_task_with_progress(sync_log_id: int):
+async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = None, odoo_password: str = None):
     """Background task to run full sync with real-time progress updates."""
     import logging
     logger = logging.getLogger("sync")
@@ -990,7 +1028,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
         logger.info(f"[SYNC {sync_task.id}] ====== FULL SYNC STARTED ======")
         await update_progress(SyncPhase.CONNECTING, "Connexion a Odoo...", 5)
 
-        async with OdooClient() as client:
+        async with OdooClient(username=odoo_username, password=odoo_password) as client:
             # Set up cancellation callback
             from .fast_sync import check_cancel
             client.set_cancel_check(check_cancel)
@@ -1617,7 +1655,7 @@ async def run_sync_task_with_progress(sync_log_id: int):
         db.close()
 
 
-async def run_fetch_only_task(sync_log_id: int):
+async def run_fetch_only_task(sync_log_id: int, odoo_username: str = None, odoo_password: str = None):
     """Background task to fetch invoices from Odoo without parsing/matching."""
     import logging
     logger = logging.getLogger("sync")
@@ -1677,7 +1715,7 @@ async def run_fetch_only_task(sync_log_id: int):
     try:
         await update_progress(SyncPhase.CONNECTING, "Connexion a Odoo...", 5)
 
-        async with OdooClient() as client:
+        async with OdooClient(username=odoo_username, password=odoo_password) as client:
             # Set up cancellation callback
             from .fast_sync import check_cancel
             client.set_cancel_check(check_cancel)

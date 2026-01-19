@@ -31,13 +31,26 @@ RETRY_DELAY = 2  # seconds
 class OdooClient:
     """Client to scrape Odoo portal for invoices and PDFs."""
 
-    def __init__(self):
+    def __init__(self, username: str = None, password: str = None):
+        """
+        Initialize OdooClient.
+
+        Args:
+            username: Odoo username (email). If not provided, uses ODOO_USER env var.
+            password: Odoo password. If not provided, uses ODOO_PASSWORD env var.
+        """
         self.browser: Optional[Browser] = None
         self.page: Optional[Page] = None
         self.playwright = None
         self.logged_in = False
         self._cancel_check: Optional[Callable[[], None]] = None
+        # Use provided credentials or fall back to env vars
+        self._username = username or ODOO_USER
+        self._password = password or ODOO_PASSWORD
         PDF_STORAGE_PATH.mkdir(parents=True, exist_ok=True)
+
+        if not self._username or not self._password:
+            raise ValueError("Odoo credentials required: provide username/password or set ODOO_USER/ODOO_PASSWORD env vars")
 
     def set_cancel_check(self, cancel_check: Callable[[], None]):
         """Set a callback to check for cancellation. Should raise if cancelled."""
@@ -119,12 +132,12 @@ class OdooClient:
         if not self.page:
             raise RuntimeError("Browser not initialized")
 
-        logger.info("[ODOO] Logging in...")
+        logger.info(f"[ODOO] Logging in as {self._username}...")
         for attempt in range(MAX_RETRIES):
             try:
                 await self.page.goto(f"{ODOO_URL}/web/login", timeout=PAGE_LOAD_TIMEOUT)
-                await self.page.fill('input[name="login"]', ODOO_USER)
-                await self.page.fill('input[name="password"]', ODOO_PASSWORD)
+                await self.page.fill('input[name="login"]', self._username)
+                await self.page.fill('input[name="password"]', self._password)
                 await self.page.click('button[type="submit"]')
                 await self.page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_TIMEOUT)
                 self.logged_in = True
