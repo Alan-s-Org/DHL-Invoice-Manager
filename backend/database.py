@@ -79,3 +79,30 @@ def init_db():
     """Initialize database tables."""
     from . import models  # noqa
     Base.metadata.create_all(bind=engine)
+
+    # Run migrations for new columns
+    _run_migrations()
+
+
+def _run_migrations():
+    """Run any necessary migrations for new columns."""
+    from sqlalchemy import text, inspect
+
+    with engine.connect() as conn:
+        inspector = inspect(engine)
+
+        # Check and add access_token to fret_invoices
+        fret_columns = [c['name'] for c in inspector.get_columns('fret_invoices')]
+        if 'access_token' not in fret_columns:
+            print("[MIGRATION] Adding access_token column to fret_invoices...")
+            conn.execute(text("ALTER TABLE fret_invoices ADD COLUMN access_token VARCHAR(100)"))
+            conn.commit()
+            print("[MIGRATION] Done")
+
+        # Check and add access_token to fddq_invoices
+        fddq_columns = [c['name'] for c in inspector.get_columns('fddq_invoices')]
+        if 'access_token' not in fddq_columns:
+            print("[MIGRATION] Adding access_token column to fddq_invoices...")
+            conn.execute(text("ALTER TABLE fddq_invoices ADD COLUMN access_token VARCHAR(100)"))
+            conn.commit()
+            print("[MIGRATION] Done")
