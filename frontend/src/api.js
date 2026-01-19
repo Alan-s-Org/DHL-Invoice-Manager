@@ -127,6 +127,10 @@ export const updateFddqInvoice = (invoiceId, data) =>
     body: JSON.stringify(data)
   })
 
+// Get PayZen payment URL for an invoice
+export const getPaymentUrl = (invoiceType, invoiceId) =>
+  fetchApi(`/invoices/${invoiceType}/${invoiceId}/payment-url`)
+
 // AWB Search
 export const searchAwb = (awbNumber) => fetchApi(`/awb/${awbNumber}`)
 

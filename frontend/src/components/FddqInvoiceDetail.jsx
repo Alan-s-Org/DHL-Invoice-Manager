@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link } from 'react-router-dom'
-import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone } from '../api'
+import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, getPaymentUrl } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
 import AWBLink from './AWBLink'
@@ -15,6 +15,9 @@ function FddqInvoiceDetail() {
 
   // Upload state
   const [uploading, setUploading] = useState(false)
+
+  // Payment state
+  const [paymentLoading, setPaymentLoading] = useState(false)
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['fddq-invoice', id],
@@ -67,6 +70,22 @@ function FddqInvoiceDetail() {
 
   const openPdf = (url, title) => {
     setPdfModal({ isOpen: true, url, title })
+  }
+
+  const handlePay = async () => {
+    setPaymentLoading(true)
+    try {
+      const result = await getPaymentUrl('fddq', id)
+      if (result.payment_url) {
+        window.open(result.payment_url, '_blank')
+      } else {
+        alert('Impossible de récupérer le lien de paiement')
+      }
+    } catch (e) {
+      alert('Erreur: ' + e.message)
+    } finally {
+      setPaymentLoading(false)
+    }
   }
 
   const handleFileUpload = (e) => {
@@ -124,31 +143,22 @@ function FddqInvoiceDetail() {
           <h2 className="text-xl font-semibold mt-1">{invoice.invoice_number}</h2>
         </div>
         <div className="flex items-center gap-2">
-          {/* Pay button - only show for unpaid invoices with valid Odoo access */}
-          {invoice.status !== 'paid' && invoice.odoo_id && invoice.access_token && invoice.access_token.length > 10 && (
-            <a
-              href={`https://dhl.antelopesbh.fr/my/invoices/${invoice.odoo_id}?access_token=${invoice.access_token}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-4 py-2 bg-green-600 text-white rounded-lg text-sm hover:bg-green-700 flex items-center gap-2"
+          {/* Pay button - only show for unpaid invoices with Odoo ID */}
+          {invoice.status !== 'paid' && invoice.odoo_id && (
+            <button
+              onClick={handlePay}
+              disabled={paymentLoading}
+              className="px-4 py-2 bg-green-600 text-white rounded-lg text-sm hover:bg-green-700 disabled:bg-green-400 flex items-center gap-2"
             >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
-              </svg>
-              Payer
-            </a>
-          )}
-          {/* Show disabled pay button with tooltip when token missing */}
-          {invoice.status !== 'paid' && invoice.odoo_id && !invoice.access_token && (
-            <span
-              className="px-4 py-2 bg-gray-300 text-gray-500 rounded-lg text-sm cursor-not-allowed flex items-center gap-2"
-              title="Re-synchronisez les factures pour activer le paiement"
-            >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
-              </svg>
-              Payer
-            </span>
+              {paymentLoading ? (
+                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+                </svg>
+              )}
+              {paymentLoading ? 'Chargement...' : 'Payer'}
+            </button>
           )}
           <button
             onClick={() => openPdf(getFddqPdfUrl(invoice.id), invoice.invoice_number + '.pdf')}

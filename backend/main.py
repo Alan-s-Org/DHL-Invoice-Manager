@@ -2578,6 +2578,72 @@ def update_fddq_invoice(invoice_id: int, data: FddqUpdateRequest, db: Session = 
     }
 
 
+@app.get("/api/invoices/{invoice_type}/{invoice_id}/payment-url")
+async def get_payment_url(
+    invoice_type: str,
+    invoice_id: int,
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    Get the PayZen payment URL for an invoice.
+
+    This navigates through Odoo's payment flow to get the direct PayZen link.
+    """
+    from .odoo_client import OdooClient
+
+    # Validate invoice type
+    if invoice_type not in ["fret", "fddq"]:
+        raise HTTPException(status_code=400, detail="Invalid invoice type")
+
+    # Get invoice from database
+    if invoice_type == "fret":
+        invoice = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
+    else:
+        invoice = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    if not invoice.odoo_id:
+        raise HTTPException(status_code=400, detail="Invoice has no Odoo ID")
+
+    if invoice.status == "paid":
+        raise HTTPException(status_code=400, detail="Invoice is already paid")
+
+    # Get user credentials for multi-tenant mode
+    odoo_username = None
+    odoo_password = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+
+    # Get payment URL from Odoo
+    try:
+        client = OdooClient(username=odoo_username, password=odoo_password)
+        await client.connect()
+
+        payment_url = await client.get_payment_url(
+            invoice.odoo_id,
+            invoice.access_token
+        )
+
+        await client.disconnect()
+
+        if payment_url:
+            return {"payment_url": payment_url}
+        else:
+            raise HTTPException(
+                status_code=500,
+                detail="Could not retrieve payment URL from Odoo"
+            )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+
+
 @app.post("/api/invoices/fddq/{invoice_id}/resync-documents")
 async def resync_fddq_documents(invoice_id: int, db: Session = Depends(get_db)):
     """
