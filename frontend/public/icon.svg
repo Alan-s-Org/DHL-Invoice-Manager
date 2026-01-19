@@ -1,4 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
-  <rect width="192" height="192" fill="#FFCC00" rx="24"/>
-  <text x="96" y="130" font-family="Arial, sans-serif" font-size="100" font-weight="bold" text-anchor="middle" fill="#D40511">DHL</text>
+  <!-- Background -->
+  <rect width="192" height="192" rx="32" fill="#FFCC00"/>
+
+  <!-- Document icon -->
+  <g transform="translate(40, 25)">
+    <!-- Paper -->
+    <rect x="0" y="0" width="90" height="115" rx="8" fill="white"/>
+
+    <!-- Lines -->
+    <rect x="12" y="18" width="66" height="8" rx="3" fill="#E0E0E0"/>
+    <rect x="12" y="34" width="50" height="6" rx="2" fill="#EEEEEE"/>
+    <rect x="12" y="48" width="58" height="6" rx="2" fill="#EEEEEE"/>
+
+    <!-- Amount -->
+    <rect x="45" y="70" width="33" height="10" rx="3" fill="#D40511"/>
+
+    <!-- Checkmark -->
+    <circle cx="70" cy="95" r="12" fill="#4CAF50"/>
+    <path d="M63 95 L68 100 L78 88" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  </g>
+
+  <!-- DHL Banner -->
+  <rect x="20" y="145" width="152" height="32" rx="6" fill="#D40511"/>
+  <text x="96" y="168" font-family="Arial, sans-serif" font-size="20" font-weight="bold" text-anchor="middle" fill="#FFCC00">DHL</text>
 </svg>
