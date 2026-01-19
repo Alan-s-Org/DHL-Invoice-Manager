@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams, Link } from 'react-router-dom'
 import AWBLink from './AWBLink'
+import PdfViewerModal from './PdfViewerModal'
 import {
   fetchTrackedShipments,
   fetchTrackedShipment,
@@ -24,6 +25,7 @@ function Tracking() {
   const [editingId, setEditingId] = useState(null)
   const [editLabel, setEditLabel] = useState('')
   const [uploadingReceipt, setUploadingReceipt] = useState(null)
+  const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
   const queryClient = useQueryClient()
 
   // Form state for new tracking
@@ -619,17 +621,19 @@ function Tracking() {
                       <h4 className="font-medium text-sm mb-3">Recu DHL</h4>
                       {expandedDetail.receipt_pdf_path ? (
                         <div className="flex items-center gap-3">
-                          <a
-                            href={`/api/tracking/${item.id}/receipt`}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                          <button
+                            onClick={() => setPdfModal({
+                              isOpen: true,
+                              url: `/api/tracking/${item.id}/receipt`,
+                              title: `Recu DHL - ${item.awb_number}`
+                            })}
                             className="flex items-center gap-2 text-blue-600 hover:text-blue-700"
                           >
                             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
                             </svg>
                             Voir le recu PDF
-                          </a>
+                          </button>
                           <button
                             onClick={() => {
                               if (confirm('Supprimer le recu ?')) {
@@ -810,6 +814,14 @@ function Tracking() {
           {data.total} colis suivi{data.total > 1 ? 's' : ''}
         </div>
       )}
+
+      {/* PDF Viewer Modal */}
+      <PdfViewerModal
+        isOpen={pdfModal.isOpen}
+        onClose={() => setPdfModal({ isOpen: false, url: '', title: '' })}
+        pdfUrl={pdfModal.url}
+        title={pdfModal.title}
+      />
     </div>
   )
 }
