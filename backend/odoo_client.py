@@ -653,33 +653,38 @@ class OdooClient:
             except Exception as e:
                 logger.warning(f"[ODOO] Could not save screenshot: {e}")
 
-            # Step 2: Select PayZen payment provider if needed
+            # Step 2: Select PayZen payment provider - ALWAYS click to trigger JS handlers
             payment_provider_selectors = [
                 'input[name="o_payment_radio"]',
                 'input[name="payment_method"]',
                 '.o_payment_option input[type="radio"]',
             ]
 
-            provider_selected = False
+            provider_clicked = False
             for selector in payment_provider_selectors:
                 try:
                     elems = await self.page.query_selector_all(selector)
                     logger.info(f"[ODOO] Found {len(elems)} elements with selector: {selector}")
-                    for elem in elems:
-                        # Check if this is PayZen or first available option
+                    if elems:
+                        # Always click the first option to trigger JS initialization
+                        elem = elems[0]
                         is_checked = await elem.is_checked()
-                        logger.info(f"[ODOO] Payment option checked: {is_checked}")
-                        if not is_checked:
-                            await elem.click()
-                            provider_selected = True
-                            logger.info(f"[ODOO] Selected payment provider with selector: {selector}")
-                            await asyncio.sleep(1)
-                            break
-                    if provider_selected:
+                        logger.info(f"[ODOO] Payment option already checked: {is_checked}")
+
+                        # Click even if already checked to trigger JS handlers
+                        await elem.click()
+                        provider_clicked = True
+                        logger.info(f"[ODOO] Clicked payment provider to trigger JS handlers")
+
+                        # Wait for JS to initialize
+                        await asyncio.sleep(2)
                         break
                 except Exception as e:
                     logger.warning(f"[ODOO] Error selecting payment provider: {e}")
                     continue
+
+            if not provider_clicked:
+                logger.warning("[ODOO] No payment provider found to click")
 
             # Step 3: Click the "Payer" submit button and handle popup or redirect
             final_pay_selectors = [
