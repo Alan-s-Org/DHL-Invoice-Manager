@@ -1,18 +1,22 @@
 """Database configuration and session management."""
 import os
 from pathlib import Path
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker, declarative_base
+from sqlalchemy.pool import QueuePool
 from dotenv import load_dotenv
 
 load_dotenv()
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/invoices.db")
 
+# Determine database type
+is_sqlite = DATABASE_URL.startswith("sqlite:")
+is_mysql = DATABASE_URL.startswith("mysql")
+
 # Ensure data directory exists for SQLite
-if DATABASE_URL.startswith("sqlite:///"):
+if is_sqlite:
     db_path = DATABASE_URL.replace("sqlite:///", "")
-    # Handle absolute paths (sqlite:////app/data/...)
     if db_path.startswith("/"):
         db_dir = Path(db_path).parent
     else:
@@ -23,11 +27,39 @@ if DATABASE_URL.startswith("sqlite:///"):
 pdf_storage = Path(os.getenv("PDF_STORAGE_PATH", "./data/pdfs"))
 pdf_storage.mkdir(parents=True, exist_ok=True)
 
-# Create engine with SQLite-specific settings
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False}  # Needed for SQLite
-)
+# Create engine with appropriate settings
+if is_sqlite:
+    engine = create_engine(
+        DATABASE_URL,
+        connect_args={"check_same_thread": False}
+    )
+elif is_mysql:
+    # MariaDB/MySQL settings
+    engine = create_engine(
+        DATABASE_URL,
+        poolclass=QueuePool,
+        pool_size=10,
+        max_overflow=20,
+        pool_pre_ping=True,  # Verify connections before using
+        pool_recycle=3600,   # Recycle connections after 1 hour
+    )
+
+    # Set charset for MySQL connections
+    @event.listens_for(engine, "connect")
+    def set_charset(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("SET NAMES utf8mb4")
+        cursor.execute("SET CHARACTER SET utf8mb4")
+        cursor.close()
+else:
+    # PostgreSQL or other
+    engine = create_engine(
+        DATABASE_URL,
+        poolclass=QueuePool,
+        pool_size=10,
+        max_overflow=20,
+        pool_pre_ping=True,
+    )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 

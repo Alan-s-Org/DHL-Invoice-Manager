@@ -337,16 +337,52 @@ export const subscribeReparseProgress = (parseType, onMessage, onError) => {
 // Authentication API
 export const getAuthStatus = () => fetchApi('/auth/status')
 
-export const login = async (password) => {
+/**
+ * Login - supports both legacy (password only) and multi-tenant (Odoo credentials) modes
+ * @param {Object} credentials - { password } for legacy, { odooUrl, username, password } for multi-tenant
+ */
+export const login = async (credentials) => {
+  // Build body based on what's provided
+  const body = credentials.odooUrl
+    ? {
+        odoo_url: credentials.odooUrl,
+        username: credentials.username,
+        password: credentials.password,
+      }
+    : { password: credentials.password }
+
   const response = await fetch(`${API_BASE}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({ password }),
+    body: JSON.stringify(body),
   })
   if (!response.ok) {
-    const error = await response.json().catch(() => ({ detail: 'Invalid password' }))
-    throw new Error(error.detail || 'Login failed')
+    const error = await response.json().catch(() => ({ detail: 'Connexion echouee' }))
+    throw new Error(error.detail || 'Connexion echouee')
+  }
+  return response.json()
+}
+
+/**
+ * Register a new user (multi-tenant mode only)
+ * @param {Object} credentials - { odooUrl, username, password, email? }
+ */
+export const register = async (credentials) => {
+  const response = await fetch(`${API_BASE}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({
+      odoo_url: credentials.odooUrl,
+      username: credentials.username,
+      password: credentials.password,
+      email: credentials.email,
+    }),
+  })
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: 'Inscription echouee' }))
+    throw new Error(error.detail || 'Inscription echouee')
   }
   return response.json()
 }

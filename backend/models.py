@@ -9,12 +9,79 @@ from sqlalchemy.orm import relationship
 from .database import Base
 
 
+# ============== USER MODEL ==============
+
+class User(Base):
+    """User account for multi-tenant support."""
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(255), unique=True, nullable=False, index=True)
+
+    # Odoo connection info
+    odoo_url = Column(String(500), nullable=False)  # https://mycompany.odoo.com
+    odoo_db = Column(String(100))  # Database name (optional, some Odoo instances auto-detect)
+    odoo_username = Column(String(255), nullable=False)
+    odoo_password_encrypted = Column(String(500), nullable=False)  # Encrypted password
+
+    # User info (from Odoo or custom)
+    display_name = Column(String(255))
+    company_name = Column(String(255))
+
+    # Account status
+    is_active = Column(Boolean, default=True)
+    is_verified = Column(Boolean, default=False)  # Set True after first successful Odoo auth
+
+    # Tracking API keys (optional per-user override)
+    ship24_api_key = Column(String(255))
+    dhl_api_key = Column(String(255))
+    dhl_api_secret = Column(String(255))
+
+    # Settings
+    default_origin = Column(String(10), default="SBH")  # Default origin for shipments
+
+    # Timestamps
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_login_at = Column(DateTime)
+    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+
+    # Relationships
+    fret_invoices = relationship("FretInvoice", back_populates="user", cascade="all, delete-orphan")
+    fddq_invoices = relationship("FddqInvoice", back_populates="user", cascade="all, delete-orphan")
+    shipments = relationship("Shipment", back_populates="user", cascade="all, delete-orphan")
+    tracked_shipments = relationship("TrackedShipment", back_populates="user", cascade="all, delete-orphan")
+    sync_logs = relationship("SyncLog", back_populates="user", cascade="all, delete-orphan")
+    push_subscriptions = relationship("PushSubscription", back_populates="user", cascade="all, delete-orphan")
+
+    def __repr__(self):
+        return f"<User {self.email}>"
+
+
+class UserSession(Base):
+    """User sessions for authentication."""
+    __tablename__ = "user_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    token = Column(String(100), unique=True, nullable=False, index=True)
+    expires_at = Column(DateTime, nullable=False)
+    user_agent = Column(String(500))
+    ip_address = Column(String(50))
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User")
+
+    def __repr__(self):
+        return f"<UserSession {self.id} user={self.user_id}>"
+
+
 class FretInvoice(Base):
     """Factures FRET (transport) - format DHL25-xx-xxx or RDHL (credit notes/avoirs)."""
     __tablename__ = "fret_invoices"
 
     id = Column(Integer, primary_key=True, index=True)
-    invoice_number = Column(String(50), unique=True, nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)  # nullable for migration
+    invoice_number = Column(String(50), nullable=False, index=True)  # Unique per user now
     sequence_number = Column(String(50), index=True)  # ex: SBHR000009080 - links to OB
     invoice_date = Column(Date)
     due_date = Column(Date)
@@ -36,8 +103,14 @@ class FretInvoice(Base):
     updated_at = Column(DateTime, onupdate=datetime.utcnow)
 
     # Relationships
+    user = relationship("User", back_populates="fret_invoices")
     documents = relationship("FretDocument", back_populates="fret_invoice", cascade="all, delete-orphan")
     matches = relationship("InvoiceMatch", back_populates="fret_invoice", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        UniqueConstraint('user_id', 'invoice_number', name='uq_fret_user_invoice'),
+        Index('ix_fret_user_status', 'user_id', 'status'),
+    )
 
     def __repr__(self):
         return f"<FretInvoice {self.invoice_number}>"
@@ -115,7 +188,8 @@ class FddqInvoice(Base):
     __tablename__ = "fddq_invoices"
 
     id = Column(Integer, primary_key=True, index=True)
-    invoice_number = Column(String(50), unique=True, nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)  # nullable for migration
+    invoice_number = Column(String(50), nullable=False, index=True)  # Unique per user now
     awb_number = Column(String(20), index=True)  # Clé de matching
     ddq_reference = Column(String(50))  # DDQ202601-01594
     customs_value = Column(Numeric(10, 2))
@@ -145,8 +219,14 @@ class FddqInvoice(Base):
     updated_at = Column(DateTime, onupdate=datetime.utcnow)
 
     # Relationships
+    user = relationship("User", back_populates="fddq_invoices")
     matches = relationship("InvoiceMatch", back_populates="fddq_invoice", cascade="all, delete-orphan")
     documents = relationship("FddqDocument", back_populates="fddq_invoice", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        UniqueConstraint('user_id', 'invoice_number', name='uq_fddq_user_invoice'),
+        Index('ix_fddq_user_status', 'user_id', 'status'),
+    )
 
     def __repr__(self):
         return f"<FddqInvoice {self.invoice_number}>"
@@ -198,6 +278,7 @@ class SyncLog(Base):
     __tablename__ = "sync_logs"
 
     id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)  # nullable for migration
     started_at = Column(DateTime, default=datetime.utcnow)
     completed_at = Column(DateTime)
     status = Column(String(20))  # success, error, in_progress
@@ -205,6 +286,8 @@ class SyncLog(Base):
     fddq_synced = Column(Integer, default=0)
     new_matches = Column(Integer, default=0)
     error_message = Column(Text)
+
+    user = relationship("User", back_populates="sync_logs")
 
     def __repr__(self):
         return f"<SyncLog {self.id} - {self.status}>"
@@ -256,7 +339,8 @@ class Shipment(Base):
     __tablename__ = "shipments"
 
     id = Column(Integer, primary_key=True, index=True)
-    awb_number = Column(String(20), unique=True, nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)  # nullable for migration
+    awb_number = Column(String(20), nullable=False, index=True)  # Unique per user now
     custom_name = Column(String(200))  # User-defined name for easy identification
 
     # Shipment details
@@ -301,8 +385,14 @@ class Shipment(Base):
     updated_at = Column(DateTime, onupdate=datetime.utcnow)
 
     # Relationships
+    user = relationship("User", back_populates="shipments")
     costs = relationship("ShipmentCost", back_populates="shipment", cascade="all, delete-orphan")
     notes = relationship("ShipmentNote", back_populates="shipment", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        UniqueConstraint('user_id', 'awb_number', name='uq_shipment_user_awb'),
+        Index('ix_shipment_user_direction', 'user_id', 'direction'),
+    )
 
     def __repr__(self):
         return f"<Shipment AWB:{self.awb_number}>"
@@ -378,6 +468,7 @@ class SyncTask(Base):
     __tablename__ = "sync_tasks"
 
     id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)  # nullable for migration
     task_type = Column(String(50), default="odoo_sync")
     status = Column(String(20), default="pending")  # pending, running, completed, error
 
@@ -462,7 +553,8 @@ class TrackedShipment(Base):
     __tablename__ = "tracked_shipments"
 
     id = Column(Integer, primary_key=True, index=True)
-    awb_number = Column(String(20), unique=True, nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)  # nullable for migration
+    awb_number = Column(String(20), nullable=False, index=True)  # Unique per user now
 
     # Type: incoming (fournisseur -> nous) or outgoing (nous -> client)
     shipment_type = Column(String(20), nullable=False)  # 'incoming' or 'outgoing'
@@ -518,10 +610,16 @@ class TrackedShipment(Base):
     updated_at = Column(DateTime, onupdate=datetime.utcnow)
 
     # Relationships
+    user = relationship("User", back_populates="tracked_shipments")
     events = relationship("TrackingEvent", back_populates="tracked_shipment", cascade="all, delete-orphan", order_by="TrackingEvent.event_timestamp.desc()")
     fddq_invoice = relationship("FddqInvoice", foreign_keys=[fddq_invoice_id])
     fret_invoice = relationship("FretInvoice", foreign_keys=[fret_invoice_id])
     shipment = relationship("Shipment", foreign_keys=[shipment_id])
+
+    __table_args__ = (
+        UniqueConstraint('user_id', 'awb_number', name='uq_tracked_user_awb'),
+        Index('ix_tracked_user_active', 'user_id', 'is_active'),
+    )
 
     def __repr__(self):
         return f"<TrackedShipment AWB:{self.awb_number} ({self.shipment_type})>"
@@ -563,13 +661,20 @@ class PushSubscription(Base):
     __tablename__ = "push_subscriptions"
 
     id = Column(Integer, primary_key=True, index=True)
-    endpoint = Column(String(500), unique=True, nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)  # nullable for migration
+    endpoint = Column(String(500), nullable=False, index=True)  # Unique per user now
     p256dh_key = Column(String(200), nullable=False)
     auth_key = Column(String(100), nullable=False)
     user_agent = Column(String(300))
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     last_used_at = Column(DateTime)
+
+    user = relationship("User", back_populates="push_subscriptions")
+
+    __table_args__ = (
+        UniqueConstraint('user_id', 'endpoint', name='uq_push_user_endpoint'),
+    )
 
     def __repr__(self):
         return f"<PushSubscription {self.id} - active:{self.is_active}>"

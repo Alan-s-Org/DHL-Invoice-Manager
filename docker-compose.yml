@@ -10,22 +10,50 @@ services:
     volumes:
       - ./data:/app/data
     environment:
-      - ODOO_URL=https://dhl.antelopesbh.fr
-      - ODOO_USER=${ODOO_USER}
-      - ODOO_PASSWORD=${ODOO_PASSWORD}
-      - DHL_API_KEY=${DHL_API_KEY}
-      - DHL_API_SECRET=${DHL_API_SECRET}
-      - SHIP24_API_KEY=${SHIP24_API_KEY}
-      - TRACKING_PROVIDER=${TRACKING_PROVIDER}
+      # Database
+      - DATABASE_URL=mysql+pymysql://${DB_USER:-dhl}:${DB_PASSWORD:-dhlpassword}@mariadb:3306/${DB_NAME:-dhl_invoices}
+      # Legacy single-tenant Odoo (kept for backward compatibility, will be ignored in multi-tenant mode)
+      - ODOO_URL=${ODOO_URL:-}
+      - ODOO_USER=${ODOO_USER:-}
+      - ODOO_PASSWORD=${ODOO_PASSWORD:-}
+      # Tracking providers
+      - DHL_API_KEY=${DHL_API_KEY:-}
+      - DHL_API_SECRET=${DHL_API_SECRET:-}
+      - SHIP24_API_KEY=${SHIP24_API_KEY:-}
+      - TRACKING_PROVIDER=${TRACKING_PROVIDER:-ship24}
       # Web Push (VAPID keys for PWA notifications)
-      - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY}
-      - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY}
+      - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
+      - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:-}
       - VAPID_CLAIMS_EMAIL=${VAPID_CLAIMS_EMAIL:-mailto:admin@example.com}
-      # Authentication (leave empty to disable auth)
-      - APP_PASSWORD=${APP_PASSWORD}
+      # Encryption key for storing Odoo credentials
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
+      # Legacy single-user auth (deprecated in multi-tenant mode)
+      - APP_PASSWORD=${APP_PASSWORD:-}
+    depends_on:
+      mariadb:
+        condition: service_healthy
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 30s
       timeout: 10s
       retries: 3
+
+  mariadb:
+    image: mariadb:10.11
+    environment:
+      - MYSQL_ROOT_PASSWORD=${DB_ROOT_PASSWORD:-rootpassword}
+      - MYSQL_DATABASE=${DB_NAME:-dhl_invoices}
+      - MYSQL_USER=${DB_USER:-dhl}
+      - MYSQL_PASSWORD=${DB_PASSWORD:-dhlpassword}
+    volumes:
+      - mariadb_data:/var/lib/mysql
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  mariadb_data:
