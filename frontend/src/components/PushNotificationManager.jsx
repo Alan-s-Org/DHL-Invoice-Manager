@@ -114,13 +114,26 @@ function PushNotificationManager() {
       const { public_key } = await getVapidPublicKey()
       const applicationServerKey = urlBase64ToUint8Array(public_key)
 
-      // Register service worker if not already
-      const registration = await navigator.serviceWorker.ready
-
-      // Request notification permission
+      // Request notification permission first
       const permission = await Notification.requestPermission()
       if (permission !== 'granted') {
         setError('Permission de notification refusee')
+        setIsLoading(false)
+        return
+      }
+
+      // Get service worker registration with timeout
+      let registration
+      try {
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Service worker timeout')), 10000)
+        )
+        registration = await Promise.race([
+          navigator.serviceWorker.ready,
+          timeoutPromise
+        ])
+      } catch (e) {
+        setError('Service worker non disponible. Rechargez la page.')
         setIsLoading(false)
         return
       }
@@ -139,14 +152,13 @@ function PushNotificationManager() {
       })
 
       setIsSubscribed(true)
-      await checkPushSupport() // Refresh status
+      setIsLoading(false)
 
     } catch (e) {
       console.error('Subscribe error:', e)
       setError(`Erreur: ${e.message}`)
+      setIsLoading(false)
     }
-
-    setIsLoading(false)
   }
 
   const handleUnsubscribe = async () => {
@@ -279,7 +291,7 @@ function PushNotificationManager() {
           </div>
 
           <p className="text-xs text-gray-500">
-            Recevez une notification quand le statut d'un colis change (livraison, exception, etc.)
+            Recevez une notification pour: changement statut colis, nouvelles factures telechargees
           </p>
         </div>
       )}
