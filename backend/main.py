@@ -30,6 +30,7 @@ from .models import (
 )
 from .matcher import InvoiceMatcher
 from .dhl_tracking import tracking_service, DHLTrackingError, DHLRateLimitError
+from .push_notification import push_service
 from .odoo_client import OdooClient
 from .pdf_parser import PdfParser
 from .exchange_rate import get_usd_eur_rate, usd_to_eur, get_cached_rate
@@ -5780,8 +5781,15 @@ async def create_tracked_shipment(
     db.commit()
     db.refresh(tracked)
 
-    # Schedule immediate tracking refresh in background
-    background_tasks.add_task(refresh_tracking_task, tracked.id)
+    # Immediately refresh tracking (synchronous) to get current status
+    tracking_result = None
+    try:
+        tracking_result = await tracking_service.refresh_tracking(db, tracked)
+        await tracking_service.match_invoices(db, tracked)
+        db.refresh(tracked)
+    except Exception as e:
+        logger.warning(f"Initial tracking refresh failed for {clean_awb}: {e}")
+        # Continue anyway - tracking will be updated later
 
     return {
         "id": tracked.id,
@@ -5791,7 +5799,13 @@ async def create_tracked_shipment(
         "counterpart_name": tracked.counterpart_name,
         "quote_amount_usd": float(tracked.quote_amount_usd) if tracked.quote_amount_usd else None,
         "tracking_status": tracked.tracking_status,
-        "message": "Shipment added. Tracking will be updated shortly."
+        "tracking_status_detail": tracked.tracking_status_detail,
+        "tracking_location": tracked.tracking_location,
+        "origin": tracked.origin,
+        "destination": tracked.destination,
+        "estimated_delivery": tracked.estimated_delivery.isoformat() if tracked.estimated_delivery else None,
+        "tracking_error": tracked.tracking_error,
+        "message": "Shipment added and tracking updated." if not tracked.tracking_error else f"Shipment added. Tracking error: {tracked.tracking_error}"
     }
 
 
