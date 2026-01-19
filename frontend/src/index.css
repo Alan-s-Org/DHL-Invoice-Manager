@@ -154,6 +154,14 @@ input, select, textarea {
   .safe-bottom {
     padding-bottom: calc(1rem + env(safe-area-inset-bottom));
   }
+
+  .safe-bottom-nav {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .safe-bottom-spacer {
+    height: calc(4rem + env(safe-area-inset-bottom));
+  }
 }
 
 /* Prevent text size adjustment on orientation change */
