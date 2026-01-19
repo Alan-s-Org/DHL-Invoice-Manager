@@ -578,21 +578,31 @@ class OdooClient:
         # Try to intercept the navigation to PayZen
         payzen_url = None
         redirect_url = None
+        ajax_responses = []
 
-        # Set up response listener to capture redirects (including POST redirects)
+        # Set up response listener to capture redirects and AJAX responses
         def handle_response(response):
-            nonlocal payzen_url, redirect_url
+            nonlocal payzen_url, redirect_url, ajax_responses
             response_url = response.url.lower()
-            # Capture PayZen URL from response
+
+            # Capture PayZen URL from response URL
             if "payzen" in response_url:
                 payzen_url = response.url
                 logger.info(f"[ODOO] Intercepted PayZen response: {response.url}")
+
             # Capture redirect responses from Odoo payment
             if response.status in (301, 302, 303, 307, 308):
                 location = response.headers.get("location", "")
+                if location:
+                    logger.info(f"[ODOO] Redirect response: {response.url} -> {location}")
                 if "payzen" in location.lower():
                     redirect_url = location
                     logger.info(f"[ODOO] Intercepted redirect to PayZen: {location}")
+
+            # Log payment-related responses for debugging
+            if "payment" in response_url or "transaction" in response_url:
+                ajax_responses.append(response)
+                logger.info(f"[ODOO] Payment response: {response.url} (status={response.status})")
 
         self.page.on("response", handle_response)
 
@@ -720,6 +730,30 @@ class OdooClient:
                     continue
 
             self.page.remove_listener("response", handle_response)
+
+            # Process AJAX responses to find PayZen URL
+            logger.info(f"[ODOO] Processing {len(ajax_responses)} AJAX responses")
+            for resp in ajax_responses:
+                try:
+                    body = await resp.text()
+                    logger.info(f"[ODOO] Response body from {resp.url}: {body[:1000] if body else 'empty'}")
+                    # Look for PayZen URL in response
+                    match = re.search(r'(https?://[^"\'<>\s]*payzen[^"\'<>\s]*)', body, re.IGNORECASE)
+                    if match:
+                        payzen_url = match.group(1)
+                        logger.info(f"[ODOO] Found PayZen URL in AJAX response: {payzen_url}")
+                        break
+                    # Also check for redirect_url in JSON
+                    if 'redirect' in body.lower():
+                        match = re.search(r'"redirect[^"]*":\s*"([^"]+)"', body, re.IGNORECASE)
+                        if match:
+                            url = match.group(1).replace('\\/', '/')
+                            logger.info(f"[ODOO] Found redirect URL in JSON: {url}")
+                            if "payzen" in url.lower():
+                                payzen_url = url
+                                break
+                except Exception as e:
+                    logger.warning(f"[ODOO] Error reading response body: {e}")
 
             # Return the PayZen URL (from redirect or direct navigation)
             if payzen_url:
