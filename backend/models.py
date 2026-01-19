@@ -382,6 +382,9 @@ class Shipment(Base):
     # DDQ-only flag (user-declared: this shipment intentionally has no FRET)
     is_ddq_only = Column(Boolean, default=False)
 
+    # For outgoing: quote amount charged to client (USD)
+    quote_amount_usd = Column(Numeric(10, 2))
+
     # Metadata
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, onupdate=datetime.utcnow)

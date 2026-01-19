@@ -3748,6 +3748,7 @@ async def list_shipments(
             "total_fret_eur": float(ship.total_fret_eur) if ship.total_fret_eur else 0,
             "total_fddq_eur": float(ship.total_fddq_eur) if ship.total_fddq_eur else 0,
             "total_cost_eur": float(ship.total_cost_eur) if ship.total_cost_eur else 0,
+            "quote_amount_usd": float(ship.quote_amount_usd) if ship.quote_amount_usd else None,
             "fret_status": ship.fret_status,
             "fddq_status": ship.fddq_status,
             "fret_costs": [
@@ -6157,6 +6158,44 @@ async def create_tracked_shipment(
     except Exception as e:
         logger.warning(f"Initial tracking refresh failed for {clean_awb}: {e}")
         # Continue anyway - tracking will be updated later
+
+    # For outgoing shipments, create a corresponding Shipment record
+    # This makes it appear in OutgoingShipments with tracking info pre-filled
+    if data.shipment_type == 'outgoing':
+        # Check if Shipment already exists for this AWB
+        existing_shipment = db.query(Shipment).filter(
+            Shipment.awb_number == clean_awb
+        ).first()
+
+        if not existing_shipment:
+            shipment = Shipment(
+                awb_number=clean_awb,
+                custom_name=data.label.strip() if data.label else None,
+                direction='outgoing',
+                origin=tracked.origin,
+                destination=tracked.destination,
+                consignee_name=data.counterpart_name.strip() if data.counterpart_name else None,
+                pieces=tracked.pieces,
+                weight_kg=tracked.weight_kg,
+                service_type=tracked.service_type,
+                shipment_date=tracked.ship_date,
+                quote_amount_usd=data.quote_amount_usd,
+                fret_status='pending',  # No FRET invoice yet
+            )
+            db.add(shipment)
+            db.commit()
+            db.refresh(shipment)
+
+            # Link tracked shipment to the Shipment record
+            tracked.shipment_id = shipment.id
+            db.commit()
+
+            logger.info(f"[TRACKING] Created Shipment record for outgoing tracking AWB {clean_awb}")
+        else:
+            # Link to existing Shipment
+            tracked.shipment_id = existing_shipment.id
+            db.commit()
+            logger.info(f"[TRACKING] Linked tracking to existing Shipment for AWB {clean_awb}")
 
     return {
         "id": tracked.id,

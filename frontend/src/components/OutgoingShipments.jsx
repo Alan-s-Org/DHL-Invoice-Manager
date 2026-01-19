@@ -469,6 +469,16 @@ function OutgoingShipments() {
                           </span>
                           <span className="font-medium">{formatCurrency(shipment.total_fret_eur)}</span>
                         </div>
+                        {shipment.quote_amount_usd && (
+                          <div className="flex items-center gap-2">
+                            <span className="badge bg-green-50 text-green-700 border border-green-200">
+                              Quote
+                            </span>
+                            <span className="font-medium text-green-700">
+                              {new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'USD' }).format(shipment.quote_amount_usd)}
+                            </span>
+                          </div>
+                        )}
                         <div className="ml-auto">
                           <span className="font-bold text-lg">{formatCurrency(shipment.total_fret_eur)}</span>
                         </div>
