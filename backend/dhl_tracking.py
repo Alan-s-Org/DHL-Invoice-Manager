@@ -1,4 +1,4 @@
-"""DHL Tracking API client for shipment tracking."""
+"""DHL and Ship24 Tracking API clients for shipment tracking."""
 import os
 import json
 import logging
@@ -18,6 +18,13 @@ logger = logging.getLogger("dhl-tracking")
 DHL_API_BASE_URL = "https://api-eu.dhl.com/track/shipments"
 DHL_API_KEY = os.getenv("DHL_API_KEY", "")
 DHL_API_SECRET = os.getenv("DHL_API_SECRET", "")
+
+# Ship24 API Configuration (free alternative)
+SHIP24_API_BASE_URL = "https://api.ship24.com/public/v1"
+SHIP24_API_KEY = os.getenv("SHIP24_API_KEY", "")
+
+# Force tracking provider: "dhl", "ship24", or "" (auto-detect)
+TRACKING_PROVIDER = os.getenv("TRACKING_PROVIDER", "").lower()
 
 # Rate limiting: max 1 call per 5 seconds, 250 calls per day
 MIN_REQUEST_INTERVAL = 5  # seconds
@@ -280,11 +287,229 @@ class DHLTrackingClient:
         return "in_transit"
 
 
+# Ship24 status mapping
+SHIP24_STATUS_MAP = {
+    "pending": "pending",
+    "info_received": "pending",
+    "in_transit": "in_transit",
+    "out_for_delivery": "out_for_delivery",
+    "delivered": "delivered",
+    "available_for_pickup": "out_for_delivery",
+    "failed_attempt": "exception",
+    "exception": "exception",
+    "expired": "exception",
+}
+
+
+class Ship24TrackingClient:
+    """Client for Ship24 Tracking API (free alternative)."""
+
+    def __init__(self, api_key: str = None):
+        self.api_key = api_key or SHIP24_API_KEY
+        self.base_url = SHIP24_API_BASE_URL
+        self._last_request_time = None
+
+    async def track_shipment(self, awb_number: str) -> Dict[str, Any]:
+        """
+        Track a shipment by AWB number using Ship24 API.
+
+        Args:
+            awb_number: The AWB/tracking number (10 digits for DHL)
+
+        Returns:
+            Dictionary with tracking information
+        """
+        if not self.api_key:
+            raise DHLTrackingError(
+                "SHIP24_API_KEY not configured. Please add it to your .env file. "
+                "Get your free API key at https://www.ship24.com/tracking-api"
+            )
+
+        # Clean AWB number
+        clean_awb = awb_number.strip().replace(" ", "").replace("-", "")
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+        payload = {
+            "trackingNumber": clean_awb,
+            "courierCode": ["dhl"],  # Specify DHL as the courier
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                self._last_request_time = datetime.utcnow()
+
+                response = await client.post(
+                    f"{self.base_url}/trackers/track",
+                    headers=headers,
+                    json=payload
+                )
+
+                if response.status_code == 429:
+                    raise DHLRateLimitError("Ship24 API rate limit exceeded. Please wait.")
+
+                if response.status_code == 401:
+                    raise DHLTrackingError(
+                        "Ship24 API authentication failed. Please verify your SHIP24_API_KEY."
+                    )
+
+                if response.status_code == 402:
+                    raise DHLTrackingError(
+                        "Ship24 API quota exceeded. Free plan allows 100 requests/month."
+                    )
+
+                if response.status_code not in (200, 201):
+                    error_msg = f"Ship24 API error: {response.status_code}"
+                    try:
+                        error_data = response.json()
+                        if "message" in error_data:
+                            error_msg = error_data["message"]
+                    except:
+                        pass
+                    raise DHLTrackingError(error_msg)
+
+                data = response.json()
+                return self._parse_tracking_response(clean_awb, data)
+
+        except httpx.TimeoutException:
+            raise DHLTrackingError("Ship24 API request timed out")
+        except httpx.RequestError as e:
+            raise DHLTrackingError(f"Network error: {str(e)}")
+
+    def _parse_tracking_response(self, awb_number: str, data: Dict) -> Dict[str, Any]:
+        """Parse the Ship24 API response into our internal format."""
+        result = {
+            "found": True,
+            "awb_number": awb_number,
+            "shipments": [],
+        }
+
+        # Ship24 response structure
+        trackings = data.get("data", {}).get("trackings", [])
+        if not trackings:
+            return {
+                "found": False,
+                "awb_number": awb_number,
+                "error": "No tracking data returned from Ship24"
+            }
+
+        tracking = trackings[0]
+        shipment_data = tracking.get("shipment", {})
+        events = tracking.get("events", [])
+
+        # Extract basic info
+        result["tracking_id"] = tracking.get("tracker", {}).get("trackerId", awb_number)
+        result["service"] = shipment_data.get("delivery", {}).get("service", "DHL Express")
+
+        # Origin/Destination
+        origin_addr = shipment_data.get("origin", {})
+        dest_addr = shipment_data.get("destination", {})
+
+        result["origin"] = {
+            "code": origin_addr.get("countryCode", ""),
+            "city": origin_addr.get("city", ""),
+        }
+        result["destination"] = {
+            "code": dest_addr.get("countryCode", ""),
+            "city": dest_addr.get("city", ""),
+        }
+
+        # Current status from latest event
+        status_info = shipment_data.get("statusMilestone", "in_transit")
+        status_text = shipment_data.get("statusCode", status_info)
+
+        latest_event = events[0] if events else {}
+        result["status"] = {
+            "code": status_text,
+            "status": self._map_status(status_info),
+            "description": latest_event.get("status", status_text),
+            "timestamp": latest_event.get("datetime"),
+            "location": latest_event.get("location", ""),
+        }
+
+        # Estimated delivery
+        delivery_info = shipment_data.get("delivery", {})
+        if delivery_info.get("estimatedDeliveryDate"):
+            result["estimated_delivery"] = delivery_info["estimatedDeliveryDate"]
+
+        # Events
+        result["events"] = []
+        for event in events:
+            parsed_event = {
+                "timestamp": event.get("datetime"),
+                "status_code": event.get("statusCode", ""),
+                "status": event.get("status", ""),
+                "description": event.get("statusMilestone", event.get("status", "")),
+                "location": event.get("location", ""),
+                "location_code": event.get("country", ""),
+            }
+            result["events"].append(parsed_event)
+
+        return result
+
+    def _map_status(self, status_text: str) -> str:
+        """Map Ship24 status to our internal status."""
+        status_lower = status_text.lower() if status_text else ""
+
+        if status_lower in SHIP24_STATUS_MAP:
+            return SHIP24_STATUS_MAP[status_lower]
+
+        # Partial matches
+        if "deliver" in status_lower:
+            return "delivered"
+        if "transit" in status_lower:
+            return "in_transit"
+        if "exception" in status_lower or "fail" in status_lower:
+            return "exception"
+
+        return "in_transit"
+
+
+def get_tracking_client():
+    """
+    Get the appropriate tracking client based on configuration.
+
+    Use TRACKING_PROVIDER env var to force a specific provider:
+    - "ship24": Force Ship24 API
+    - "dhl": Force DHL API
+    - "" (empty): Auto-detect (DHL if configured, else Ship24)
+    """
+    # Check if provider is forced
+    if TRACKING_PROVIDER == "ship24":
+        if SHIP24_API_KEY:
+            logger.info("Using Ship24 Tracking API (forced by TRACKING_PROVIDER)")
+            return Ship24TrackingClient()
+        else:
+            raise DHLTrackingError(
+                "TRACKING_PROVIDER is set to 'ship24' but SHIP24_API_KEY is not configured."
+            )
+
+    if TRACKING_PROVIDER == "dhl":
+        logger.info("Using DHL Tracking API (forced by TRACKING_PROVIDER)")
+        return DHLTrackingClient()
+
+    # Auto-detect: prefer DHL if fully configured
+    if DHL_API_KEY and DHL_API_SECRET:
+        logger.info("Using DHL Tracking API")
+        return DHLTrackingClient()
+
+    # Check if Ship24 is configured
+    if SHIP24_API_KEY:
+        logger.info("Using Ship24 Tracking API (DHL not configured)")
+        return Ship24TrackingClient()
+
+    # Neither configured - return DHL client which will raise appropriate error
+    return DHLTrackingClient()
+
+
 class TrackingService:
     """High-level service for tracking operations."""
 
     def __init__(self):
-        self.client = DHLTrackingClient()
+        self.client = get_tracking_client()
 
     async def refresh_tracking(self, db, tracked_shipment) -> Dict[str, Any]:
         """
