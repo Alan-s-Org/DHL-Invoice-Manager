@@ -70,11 +70,11 @@ function Dashboard() {
       {/* Header with sync button */}
       <div className="flex items-center justify-between">
         <h2 className="text-lg md:text-xl font-semibold">Tableau de bord</h2>
-        <SyncButton onSyncComplete={refetchStats} />
+        <div className="flex items-center gap-2">
+          <PushNotificationManager compact />
+          <SyncButton onSyncComplete={refetchStats} />
+        </div>
       </div>
-
-      {/* Push Notifications */}
-      <PushNotificationManager />
 
       {/* Stats grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
