@@ -6527,6 +6527,46 @@ if FRONTEND_DIR.exists():
     # Mount static assets (JS, CSS, images)
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets"), name="assets")
 
+    # Serve service worker with correct MIME type
+    @app.get("/sw.js")
+    async def serve_service_worker():
+        """Serve the service worker script."""
+        sw_file = FRONTEND_DIR / "sw.js"
+        if sw_file.exists():
+            return FileResponse(sw_file, media_type="application/javascript")
+        raise HTTPException(status_code=404, detail="Service worker not found")
+
+    # Serve manifest.json
+    @app.get("/manifest.json")
+    async def serve_manifest():
+        """Serve the PWA manifest."""
+        manifest_file = FRONTEND_DIR / "manifest.json"
+        if manifest_file.exists():
+            return FileResponse(manifest_file, media_type="application/json")
+        raise HTTPException(status_code=404, detail="Manifest not found")
+
+    # Serve PWA icons
+    @app.get("/icon-192.png")
+    async def serve_icon_192():
+        icon_file = FRONTEND_DIR / "icon-192.png"
+        if icon_file.exists():
+            return FileResponse(icon_file, media_type="image/png")
+        raise HTTPException(status_code=404, detail="Icon not found")
+
+    @app.get("/icon-512.png")
+    async def serve_icon_512():
+        icon_file = FRONTEND_DIR / "icon-512.png"
+        if icon_file.exists():
+            return FileResponse(icon_file, media_type="image/png")
+        raise HTTPException(status_code=404, detail="Icon not found")
+
+    @app.get("/icon.svg")
+    async def serve_icon_svg():
+        icon_file = FRONTEND_DIR / "icon.svg"
+        if icon_file.exists():
+            return FileResponse(icon_file, media_type="image/svg+xml")
+        raise HTTPException(status_code=404, detail="Icon not found")
+
     # Serve index.html for all non-API routes (SPA routing)
     @app.get("/{full_path:path}")
     async def serve_spa(request: Request, full_path: str):
