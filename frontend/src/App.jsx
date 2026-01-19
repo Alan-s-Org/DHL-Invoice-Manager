@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { Routes, Route, Link, useLocation } from 'react-router-dom'
 import Dashboard from './components/Dashboard'
 import InvoiceList from './components/InvoiceList'
@@ -24,6 +24,13 @@ function App() {
     authenticated: false
   })
 
+  // Pull-to-refresh state
+  const [pullDistance, setPullDistance] = useState(0)
+  const [isRefreshing, setIsRefreshing] = useState(false)
+  const touchStartY = useRef(0)
+  const isPulling = useRef(false)
+  const PULL_THRESHOLD = 80
+
   // Detect if running as PWA (standalone mode)
   useEffect(() => {
     const checkPWA = () => {
@@ -37,6 +44,60 @@ function App() {
     mediaQuery.addEventListener('change', checkPWA)
     return () => mediaQuery.removeEventListener('change', checkPWA)
   }, [])
+
+  // Pull-to-refresh handlers (only in PWA mode)
+  const handleTouchStart = useCallback((e) => {
+    if (!isPWA || isRefreshing) return
+    // Only start pull if at top of page
+    if (window.scrollY === 0) {
+      touchStartY.current = e.touches[0].clientY
+      isPulling.current = true
+    }
+  }, [isPWA, isRefreshing])
+
+  const handleTouchMove = useCallback((e) => {
+    if (!isPulling.current || !isPWA || isRefreshing) return
+    const touchY = e.touches[0].clientY
+    const diff = touchY - touchStartY.current
+    // Only pull down, not up
+    if (diff > 0 && window.scrollY === 0) {
+      // Apply resistance to make it feel natural
+      const distance = Math.min(diff * 0.5, PULL_THRESHOLD * 1.5)
+      setPullDistance(distance)
+      // Prevent default scroll when pulling
+      if (distance > 10) {
+        e.preventDefault()
+      }
+    }
+  }, [isPWA, isRefreshing])
+
+  const handleTouchEnd = useCallback(() => {
+    if (!isPulling.current || !isPWA) return
+    isPulling.current = false
+    if (pullDistance >= PULL_THRESHOLD) {
+      setIsRefreshing(true)
+      setPullDistance(PULL_THRESHOLD)
+      // Reload the page
+      setTimeout(() => {
+        window.location.reload()
+      }, 300)
+    } else {
+      setPullDistance(0)
+    }
+  }, [isPWA, pullDistance])
+
+  // Add touch event listeners
+  useEffect(() => {
+    if (!isPWA) return
+    document.addEventListener('touchstart', handleTouchStart, { passive: true })
+    document.addEventListener('touchmove', handleTouchMove, { passive: false })
+    document.addEventListener('touchend', handleTouchEnd, { passive: true })
+    return () => {
+      document.removeEventListener('touchstart', handleTouchStart)
+      document.removeEventListener('touchmove', handleTouchMove)
+      document.removeEventListener('touchend', handleTouchEnd)
+    }
+  }, [isPWA, handleTouchStart, handleTouchMove, handleTouchEnd])
 
   useEffect(() => {
     checkAuth()
@@ -104,6 +165,24 @@ function App() {
 
   return (
     <div className="min-h-screen flex flex-col">
+      {/* Pull-to-refresh indicator (PWA only) */}
+      {isPWA && pullDistance > 0 && (
+        <div
+          className="fixed top-0 left-0 right-0 flex justify-center items-center z-50 bg-dhl-yellow transition-transform"
+          style={{ height: `${pullDistance}px` }}
+        >
+          <div className={`transition-transform ${isRefreshing ? 'animate-spin' : ''}`}
+            style={{ transform: `rotate(${Math.min(pullDistance / PULL_THRESHOLD * 180, 180)}deg)` }}>
+            <svg className="w-6 h-6 text-dhl-red" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          </div>
+          {pullDistance >= PULL_THRESHOLD && !isRefreshing && (
+            <span className="ml-2 text-sm text-gray-700">Relacher pour rafraichir</span>
+          )}
+        </div>
+      )}
+
       {/* Header */}
       <header className="bg-dhl-yellow border-b-4 border-dhl-red sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-3 md:px-4 py-3 md:py-4">
