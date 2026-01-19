@@ -653,38 +653,41 @@ class OdooClient:
             except Exception as e:
                 logger.warning(f"[ODOO] Could not save screenshot: {e}")
 
-            # Step 2: Select PayZen payment provider - ALWAYS click to trigger JS handlers
-            payment_provider_selectors = [
+            # Step 2: Select PayZen payment provider - click on the VISIBLE card element
+            # Odoo uses clickable cards/labels, not just hidden radio inputs
+            payment_card_selectors = [
+                # Click the visible card/label, not the hidden input
+                '.o_payment_option_card',
+                '.o_payment_form .card',
+                'label:has-text("carte bancaire")',
+                'label:has-text("Paiement par")',
+                'div:has-text("Paiement par carte"):not(:has-text("Payer"))',
+                '.o_payment_option',
+                # Fallback to input if nothing else works
                 'input[name="o_payment_radio"]',
-                'input[name="payment_method"]',
-                '.o_payment_option input[type="radio"]',
             ]
 
             provider_clicked = False
-            for selector in payment_provider_selectors:
+            for selector in payment_card_selectors:
                 try:
-                    elems = await self.page.query_selector_all(selector)
-                    logger.info(f"[ODOO] Found {len(elems)} elements with selector: {selector}")
-                    if elems:
-                        # Always click the first option to trigger JS initialization
-                        elem = elems[0]
-                        is_checked = await elem.is_checked()
-                        logger.info(f"[ODOO] Payment option already checked: {is_checked}")
+                    elem = await self.page.query_selector(selector)
+                    if elem and await elem.is_visible():
+                        logger.info(f"[ODOO] Found visible payment option with selector: {selector}")
 
-                        # Click even if already checked to trigger JS handlers
+                        # Click the visible element
                         await elem.click()
                         provider_clicked = True
-                        logger.info(f"[ODOO] Clicked payment provider to trigger JS handlers")
+                        logger.info(f"[ODOO] Clicked payment option card")
 
                         # Wait for JS to initialize
                         await asyncio.sleep(2)
                         break
                 except Exception as e:
-                    logger.warning(f"[ODOO] Error selecting payment provider: {e}")
+                    logger.warning(f"[ODOO] Error with selector {selector}: {e}")
                     continue
 
             if not provider_clicked:
-                logger.warning("[ODOO] No payment provider found to click")
+                logger.warning("[ODOO] No payment provider card found to click")
 
             # Step 3: Click the "Payer" submit button and handle popup or redirect
             final_pay_selectors = [
