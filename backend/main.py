@@ -165,31 +165,28 @@ run_migrations()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan - start/stop background tasks."""
-    # Start auto-sync scheduler only in single-tenant mode
-    # In multi-tenant mode, each user has their own credentials
-    if not is_multi_tenant_mode():
-        async def auto_sync_callback():
-            db = SessionLocal()
-            try:
-                sync_log = SyncLog(status="in_progress")
-                db.add(sync_log)
-                db.commit()
-                db.refresh(sync_log)
-                asyncio.create_task(run_sync_task_with_progress(sync_log.id))
-            finally:
-                db.close()
+    # Start auto-sync scheduler
+    # In multi-tenant mode, auto-sync will use env credentials (ODOO_USER/ODOO_PASSWORD) if available
+    async def auto_sync_callback():
+        db = SessionLocal()
+        try:
+            sync_log = SyncLog(status="in_progress")
+            db.add(sync_log)
+            db.commit()
+            db.refresh(sync_log)
+            # Use env credentials for auto-sync
+            asyncio.create_task(run_sync_task_with_progress(sync_log.id))
+        finally:
+            db.close()
 
-        await sync_manager.start_scheduler(auto_sync_callback)
-        print("Auto-sync scheduler started (single-tenant mode)")
-    else:
-        print("Auto-sync scheduler disabled (multi-tenant mode - users must sync manually)")
+    await sync_manager.start_scheduler(auto_sync_callback)
+    print("Auto-sync scheduler started")
 
     yield
 
     # Cleanup
-    if not is_multi_tenant_mode():
-        sync_manager.stop_scheduler()
-        print("Auto-sync scheduler stopped")
+    sync_manager.stop_scheduler()
+    print("Auto-sync scheduler stopped")
 
 
 app = FastAPI(
