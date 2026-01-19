@@ -255,8 +255,15 @@ async def sync_invoices(
     db.commit()
     db.refresh(sync_log)
 
+    # Get user_id for multi-tenant mode
+    user_id = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            user_id = user.id
+
     # Run sync in background with progress tracking
-    asyncio.create_task(run_sync_task_with_progress(sync_log.id, odoo_username, odoo_password))
+    asyncio.create_task(run_sync_task_with_progress(sync_log.id, odoo_username, odoo_password, user_id))
 
     return {
         "status": "started",
@@ -300,7 +307,14 @@ async def sync_fetch_only(
     db.commit()
     db.refresh(sync_log)
 
-    asyncio.create_task(run_fetch_only_task(sync_log.id, odoo_username, odoo_password))
+    # Get user_id for multi-tenant mode
+    user_id = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            user_id = user.id
+
+    asyncio.create_task(run_fetch_only_task(sync_log.id, odoo_username, odoo_password, user_id))
 
     return {
         "status": "started",
@@ -311,6 +325,7 @@ async def sync_fetch_only(
 
 @app.post("/api/sync/match-parse")
 async def sync_match_parse(
+    request: Request,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ):
@@ -331,7 +346,14 @@ async def sync_match_parse(
     db.commit()
     db.refresh(sync_log)
 
-    asyncio.create_task(run_match_parse_task(sync_log.id))
+    # Get user_id for multi-tenant mode
+    user_id = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            user_id = user.id
+
+    asyncio.create_task(run_match_parse_task(sync_log.id, user_id))
 
     return {
         "status": "started",
@@ -955,7 +977,7 @@ async def create_shipments_from_data(db: Session) -> int:
     return shipments_count
 
 
-async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = None, odoo_password: str = None):
+async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = None, odoo_password: str = None, user_id: int = None):
     """Background task to run full sync with real-time progress updates."""
     import logging
     logger = logging.getLogger("sync")
@@ -970,7 +992,8 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
         phase="connecting",
         message="Initialisation...",
         progress_percent=0,
-        started_at=datetime.utcnow()
+        started_at=datetime.utcnow(),
+        user_id=user_id
     )
     db.add(sync_task)
     db.commit()
@@ -1655,7 +1678,7 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
         db.close()
 
 
-async def run_fetch_only_task(sync_log_id: int, odoo_username: str = None, odoo_password: str = None):
+async def run_fetch_only_task(sync_log_id: int, odoo_username: str = None, odoo_password: str = None, user_id: int = None):
     """Background task to fetch invoices from Odoo without parsing/matching."""
     import logging
     logger = logging.getLogger("sync")
@@ -1670,7 +1693,8 @@ async def run_fetch_only_task(sync_log_id: int, odoo_username: str = None, odoo_
         phase="connecting",
         message="Initialisation...",
         progress_percent=0,
-        started_at=datetime.utcnow()
+        started_at=datetime.utcnow(),
+        user_id=user_id
     )
     db.add(sync_task)
     db.commit()
@@ -1953,7 +1977,7 @@ async def run_fetch_only_task(sync_log_id: int, odoo_username: str = None, odoo_
         db.close()
 
 
-async def run_match_parse_task(sync_log_id: int):
+async def run_match_parse_task(sync_log_id: int, user_id: int = None):
     """Background task to parse documents and run matching (no Odoo fetch)."""
     import logging
     logger = logging.getLogger("sync")
@@ -1968,7 +1992,8 @@ async def run_match_parse_task(sync_log_id: int):
         phase="parsing_documents",
         message="Initialisation...",
         progress_percent=0,
-        started_at=datetime.utcnow()
+        started_at=datetime.utcnow(),
+        user_id=user_id
     )
     db.add(sync_task)
     db.commit()
@@ -2086,22 +2111,6 @@ async def run_match_parse_task(sync_log_id: int):
     finally:
         sync_manager._current_sync = None
         db.close()
-
-
-@app.get("/api/sync/current")
-def get_current_sync_status():
-    """Get status of the currently running sync operation with time estimates."""
-    current = sync_manager.get_current_sync()
-    if not current:
-        return {
-            "running": False,
-            "message": "No sync currently running"
-        }
-
-    return {
-        "running": sync_manager.is_syncing(),
-        **current.to_dict()
-    }
 
 
 @app.get("/api/sync/status/{sync_id}")
@@ -4097,14 +4106,25 @@ async def get_accounting_summary_v2(
 
 
 @app.get("/api/sync/current")
-def get_current_sync(db: Session = Depends(get_db)):
+def get_current_sync(request: Request, db: Session = Depends(get_db)):
     """Get current running sync task (persists across page reloads)."""
+    # Build query based on multi-tenant mode
+    query = db.query(SyncTask)
+
+    # In multi-tenant mode, filter by current user
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            query = query.filter(SyncTask.user_id == user.id)
+        else:
+            return {"status": "idle", "task": None}
+
     # Check for running sync
-    running_sync = db.query(SyncTask).filter(SyncTask.status == "running").first()
+    running_sync = query.filter(SyncTask.status == "running").first()
 
     if not running_sync:
         # Check for recently completed/cancelled
-        recent = db.query(SyncTask).filter(
+        recent = query.filter(
             SyncTask.status.in_(["completed", "error", "cancelled"])
         ).order_by(desc(SyncTask.completed_at)).first()
 
