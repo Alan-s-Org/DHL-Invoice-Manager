@@ -494,12 +494,13 @@ async def fast_sync_fddq(
                 existing.due_date = inv_data.get("due_date")
 
             # Check if we need to fetch details (missing PDF, AWB, amount, or documents)
-            # Also check if there are no attached documents yet (first sync may have missed them)
-            has_documents = db.query(FddqDocument).filter(
-                FddqDocument.fddq_invoice_id == existing.id
+            # Check for documents WITH pdf_path (downloaded), not just existing records
+            has_downloaded_documents = db.query(FddqDocument).filter(
+                FddqDocument.fddq_invoice_id == existing.id,
+                FddqDocument.pdf_path.isnot(None)
             ).count() > 0
 
-            if not existing.pdf_path or not existing.awb_number or not existing.amount or not has_documents:
+            if not existing.pdf_path or not existing.awb_number or not existing.amount or not has_downloaded_documents:
                 needs_data_map[inv_data.get("odoo_id")] = existing
                 stats["updated"] += 1
             else:
@@ -600,10 +601,14 @@ async def fast_sync_fddq(
             })
 
         # Queue attached documents (all FDDQ documents except OB/IB which are FRET-specific)
-        for doc_data in details.get("documents", []):
+        docs_list = details.get("documents", [])
+        logger.info(f"[FDDQ] Invoice {fddq.invoice_number} has {len(docs_list)} attached documents from Odoo")
+        for doc_data in docs_list:
             doc_type = doc_data.get("type", "OTHER")
+            logger.info(f"[FDDQ] Document: {doc_data.get('name')} (type={doc_type})")
             # Skip OB/IB documents which are FRET-specific
             if doc_type in ("OB", "IB"):
+                logger.info(f"[FDDQ] Skipping OB/IB document: {doc_data.get('name')}")
                 continue
 
             # Check if document already exists
