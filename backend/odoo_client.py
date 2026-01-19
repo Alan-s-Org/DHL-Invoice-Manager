@@ -650,7 +650,7 @@ class OdooClient:
                 except Exception as e:
                     continue
 
-            # Step 3: Click the "Payer" submit button and handle the redirect
+            # Step 3: Click the "Payer" submit button and handle popup or redirect
             final_pay_selectors = [
                 'button[name="o_payment_submit_button"]',
                 'button:has-text("Payer"):not(:has-text("maintenant"))',
@@ -669,21 +669,30 @@ class OdooClient:
 
                         logger.info(f"[ODOO] Clicking final 'Payer' button with selector: {selector}")
 
-                        # Use expect_navigation to properly wait for the redirect
+                        # Try to detect popup first (PayZen might open in new window)
                         try:
-                            async with self.page.expect_navigation(timeout=20000, wait_until="domcontentloaded"):
+                            async with self.page.context.expect_page(timeout=10000) as popup_info:
                                 await elem.click()
-                        except Exception as nav_err:
-                            logger.info(f"[ODOO] Navigation: {nav_err}")
+                            popup = await popup_info.value
+                            popup_url = popup.url
+                            logger.info(f"[ODOO] Popup opened with URL: {popup_url}")
+
+                            # Wait for popup to load
+                            await popup.wait_for_load_state("domcontentloaded", timeout=10000)
+                            popup_url = popup.url
+                            logger.info(f"[ODOO] Popup final URL: {popup_url}")
+
+                            if "payzen" in popup_url.lower():
+                                payzen_url = popup_url
+                            await popup.close()
+                        except Exception as popup_err:
+                            logger.info(f"[ODOO] No popup detected: {popup_err}")
+                            # Try waiting for navigation instead
                             await asyncio.sleep(3)
-
-                        # Check where we ended up
-                        current_url = self.page.url
-                        logger.info(f"[ODOO] Current URL after click: {current_url}")
-
-                        if "payzen" in current_url.lower():
-                            payzen_url = current_url
-                            logger.info(f"[ODOO] Arrived at PayZen: {payzen_url}")
+                            current_url = self.page.url
+                            logger.info(f"[ODOO] Current URL after click: {current_url}")
+                            if "payzen" in current_url.lower():
+                                payzen_url = current_url
 
                         break
                 except Exception as e:

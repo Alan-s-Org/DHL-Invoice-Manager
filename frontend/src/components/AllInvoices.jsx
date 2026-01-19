@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { getFretPdfUrl, getFddqPdfUrl } from '../api'
+import { getFretPdfUrl, getFddqPdfUrl, getPaymentUrl } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import AWBLink from './AWBLink'
 
@@ -29,6 +29,23 @@ function AllInvoices() {
   const [search, setSearch] = useState(searchParams.get('search') || '')
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
   const [showFilters, setShowFilters] = useState(false)
+  const [paymentLoading, setPaymentLoading] = useState(null) // Track which invoice is loading
+
+  const handlePay = async (invoice) => {
+    setPaymentLoading(invoice.id)
+    try {
+      const result = await getPaymentUrl(invoice.type, invoice.id)
+      if (result.payment_url) {
+        window.open(result.payment_url, '_blank')
+      } else {
+        alert('Impossible de récupérer le lien de paiement')
+      }
+    } catch (e) {
+      alert('Erreur: ' + e.message)
+    } finally {
+      setPaymentLoading(null)
+    }
+  }
 
   const type = searchParams.get('type') || ''
   const status = searchParams.get('status') || ''
@@ -263,15 +280,14 @@ function AllInvoices() {
                   <span className="font-bold">
                     {formatCurrency(invoice.amount_eur || invoice.amount, invoice.currency || 'EUR')}
                   </span>
-                  {invoice.payment_link && invoice.status !== 'paid' && (
-                    <a
-                      href={invoice.payment_link}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn-pay text-xs"
+                  {invoice.odoo_id && invoice.status !== 'paid' && (
+                    <button
+                      onClick={() => handlePay(invoice)}
+                      disabled={paymentLoading === invoice.id}
+                      className="btn-pay text-xs disabled:opacity-50"
                     >
-                      Payer
-                    </a>
+                      {paymentLoading === invoice.id ? '...' : 'Payer'}
+                    </button>
                   )}
                   <button
                     onClick={() => openPdf(
@@ -390,15 +406,14 @@ function AllInvoices() {
                     </td>
                     <td>
                       <div className="flex items-center gap-2">
-                        {invoice.payment_link && invoice.status !== 'paid' && (
-                          <a
-                            href={invoice.payment_link}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="btn-pay text-xs"
+                        {invoice.odoo_id && invoice.status !== 'paid' && (
+                          <button
+                            onClick={() => handlePay(invoice)}
+                            disabled={paymentLoading === invoice.id}
+                            className="btn-pay text-xs disabled:opacity-50"
                           >
-                            Payer
-                          </a>
+                            {paymentLoading === invoice.id ? '...' : 'Payer'}
+                          </button>
                         )}
                         <button
                           onClick={() => openPdf(

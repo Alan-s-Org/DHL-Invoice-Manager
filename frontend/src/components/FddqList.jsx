@@ -1,7 +1,7 @@
 import { useState, useRef, Fragment } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { fetchFddqInvoices, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, updateFddqInvoice } from '../api'
+import { fetchFddqInvoices, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, updateFddqInvoice, getPaymentUrl } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import InvoiceLink from './InvoiceLink'
 import AWBLink from './AWBLink'
@@ -14,8 +14,25 @@ function FddqList() {
   const [proofModal, setProofModal] = useState({ isOpen: false, invoice: null })
   const [editingId, setEditingId] = useState(null)
   const [editData, setEditData] = useState({ external_fret_amount: '', origin_override: '', destination_override: '' })
+  const [paymentLoading, setPaymentLoading] = useState(null)
   const fileInputRef = useRef(null)
   const queryClient = useQueryClient()
+
+  const handlePay = async (invoice) => {
+    setPaymentLoading(invoice.id)
+    try {
+      const result = await getPaymentUrl('fddq', invoice.id)
+      if (result.payment_url) {
+        window.open(result.payment_url, '_blank')
+      } else {
+        alert('Impossible de récupérer le lien de paiement')
+      }
+    } catch (e) {
+      alert('Erreur: ' + e.message)
+    } finally {
+      setPaymentLoading(null)
+    }
+  }
 
   const matched = searchParams.get('matched')
   const status = searchParams.get('status') || ''
@@ -378,15 +395,14 @@ function FddqList() {
                       {doc.document_type === 'declaration' ? 'D' : 'F'}
                     </button>
                   ))}
-                  {invoice.payment_link && invoice.status !== 'paid' && (
-                    <a
-                      href={invoice.payment_link}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn-pay text-xs"
+                  {invoice.odoo_id && invoice.status !== 'paid' && (
+                    <button
+                      onClick={() => handlePay(invoice)}
+                      disabled={paymentLoading === invoice.id}
+                      className="btn-pay text-xs disabled:opacity-50"
                     >
-                      Payer
-                    </a>
+                      {paymentLoading === invoice.id ? '...' : 'Payer'}
+                    </button>
                   )}
                   <button
                     onClick={() => openPdf(getFddqPdfUrl(invoice.id), invoice.invoice_number + '.pdf')}
@@ -579,18 +595,21 @@ function FddqList() {
                     </td>
                     <td>
                       <div className="flex items-center gap-2">
-                        {invoice.payment_link && invoice.status !== 'paid' && (
-                          <a
-                            href={invoice.payment_link}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="btn-pay"
+                        {invoice.odoo_id && invoice.status !== 'paid' && (
+                          <button
+                            onClick={() => handlePay(invoice)}
+                            disabled={paymentLoading === invoice.id}
+                            className="btn-pay disabled:opacity-50"
                           >
-                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
-                            </svg>
+                            {paymentLoading === invoice.id ? (
+                              <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            ) : (
+                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+                              </svg>
+                            )}
                             Payer
-                          </a>
+                          </button>
                         )}
                         <button
                           onClick={() => setProofModal({ isOpen: true, invoice })}
