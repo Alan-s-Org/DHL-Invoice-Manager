@@ -363,7 +363,31 @@ class OdooClient:
             "currency": "EUR",
             "partner_name": None,
             "payment_state": None,
+            "access_token": None,
         }
+
+        # Try to extract access_token from URL or page content
+        current_url = self.page.url
+        token_match = re.search(r"access_token=([a-f0-9-]+)", current_url)
+        if token_match:
+            details["access_token"] = token_match.group(1)
+        else:
+            # Try to find access_token in page content (share links, forms, etc.)
+            try:
+                page_content = await self.page.content()
+                # Look for access_token in links or hidden fields
+                token_patterns = [
+                    r'access_token=([a-f0-9-]{36})',  # UUID format
+                    r'"access_token":\s*"([a-f0-9-]{36})"',  # JSON format
+                    r"'access_token':\s*'([a-f0-9-]{36})'",  # JSON with single quotes
+                ]
+                for pattern in token_patterns:
+                    match = re.search(pattern, page_content)
+                    if match:
+                        details["access_token"] = match.group(1)
+                        break
+            except Exception as e:
+                logger.warning(f"[ODOO] Could not extract access_token: {e}")
 
         # Get full page text for pattern matching
         page_text = await self.page.inner_text("body")

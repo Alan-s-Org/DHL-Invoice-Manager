@@ -1240,6 +1240,9 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
                             fret.status = compute_invoice_status(
                                 db, "fret", fret.id, details["status"]
                             )
+                        # Update access_token from details if found
+                        if details.get("access_token"):
+                            fret.access_token = details["access_token"]
 
                         # Download PDF and parse for amounts
                         try:
@@ -1489,6 +1492,9 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
                             )
                         if details.get("payment_link"):
                             fddq.payment_link = details["payment_link"]
+                        # Update access_token from details if found
+                        if details.get("access_token"):
+                            fddq.access_token = details["access_token"]
 
                         # Download PDF and parse for amounts
                         try:
@@ -1919,6 +1925,9 @@ async def run_fetch_only_task(sync_log_id: int, odoo_username: str = None, odoo_
                         # Only use Odoo for payment_link - NOT amounts
                         if details.get("payment_link"):
                             fddq.payment_link = details["payment_link"]
+                        # Update access_token from details if found
+                        if details.get("access_token"):
+                            fddq.access_token = details["access_token"]
 
                         # Download PDF and parse for amounts
                         try:
