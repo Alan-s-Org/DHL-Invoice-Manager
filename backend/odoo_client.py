@@ -529,13 +529,13 @@ class OdooClient:
                 elif "IB_" in doc_name_clean or "IB " in doc_name_clean:
                     doc_type = "IB"
                 elif "declaration" in doc_name_lower:
-                    doc_type = "declaration"  # FDDQ customs declaration
-                elif "_invoice" in doc_name_lower or doc_name_lower.endswith("_invoice.pdf"):
-                    doc_type = "fddq_invoice"  # FDDQ invoice document
+                    doc_type = "Declaration DDQ"
+                elif "invoice" in doc_name_lower:
+                    doc_type = "Facture"  # Matches _invoice, _invoices, invoice.pdf, etc.
                 elif "awb" in doc_name_lower:
-                    doc_type = "awb"  # AWB label document
+                    doc_type = "AWB"
                 else:
-                    doc_type = "OTHER"
+                    doc_type = "Autre"
 
                 details["documents"].append({
                     "name": doc_name_clean,

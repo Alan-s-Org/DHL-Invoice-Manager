@@ -157,6 +157,12 @@ def run_migrations():
     add_column_if_missing('shipment_costs', 'is_refunded', 'BOOLEAN DEFAULT FALSE')
     add_column_if_missing('shipment_costs', 'refunded_by_invoice', 'VARCHAR(50)')
 
+    # Shipments table - quote amount for outgoing shipments
+    add_column_if_missing('shipments', 'quote_amount_usd', 'NUMERIC(10,2)')
+
+    # TrackedShipments table - receipt PDF path
+    add_column_if_missing('tracked_shipments', 'receipt_pdf_path', 'VARCHAR(500)')
+
 
 # Run migrations
 run_migrations()
