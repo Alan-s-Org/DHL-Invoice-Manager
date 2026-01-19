@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Routes, Route, Link, useLocation } from 'react-router-dom'
 import Dashboard from './components/Dashboard'
 import InvoiceList from './components/InvoiceList'
@@ -11,10 +11,67 @@ import ShipmentList from './components/ShipmentList'
 import OutgoingShipments from './components/OutgoingShipments'
 import AllInvoices from './components/AllInvoices'
 import Tracking from './components/Tracking'
+import LoginPage from './components/LoginPage'
+import { getAuthStatus, logout } from './api'
 
 function App() {
   const location = useLocation()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [authState, setAuthState] = useState({
+    loading: true,
+    authEnabled: false,
+    authenticated: false
+  })
+
+  useEffect(() => {
+    checkAuth()
+  }, [])
+
+  const checkAuth = async () => {
+    try {
+      const status = await getAuthStatus()
+      setAuthState({
+        loading: false,
+        authEnabled: status.auth_enabled,
+        authenticated: status.authenticated
+      })
+    } catch (error) {
+      // If we get a 401, auth is required
+      if (error.message.includes('401') || error.message.includes('Authentication')) {
+        setAuthState({
+          loading: false,
+          authEnabled: true,
+          authenticated: false
+        })
+      } else {
+        // Network error or server down - assume no auth
+        setAuthState({
+          loading: false,
+          authEnabled: false,
+          authenticated: true
+        })
+      }
+    }
+  }
+
+  const handleLogout = async () => {
+    await logout()
+    setAuthState(prev => ({ ...prev, authenticated: false }))
+  }
+
+  // Show loading while checking auth
+  if (authState.loading) {
+    return (
+      <div className="min-h-screen bg-gray-100 flex items-center justify-center">
+        <div className="text-gray-500">Chargement...</div>
+      </div>
+    )
+  }
+
+  // Show login page if auth is required and not authenticated
+  if (authState.authEnabled && !authState.authenticated) {
+    return <LoginPage onLoginSuccess={() => setAuthState(prev => ({ ...prev, authenticated: true }))} />
+  }
 
   const navLinks = [
     { path: '/', label: 'Accueil', icon: '📊' },
@@ -44,6 +101,19 @@ function App() {
             </div>
 
             <div className="flex items-center gap-2">
+              {/* Logout button (desktop) */}
+              {authState.authEnabled && (
+                <button
+                  onClick={handleLogout}
+                  className="hidden md:flex items-center gap-1 px-3 py-1.5 text-sm text-gray-700 hover:bg-yellow-400 rounded"
+                  title="Deconnexion"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+                  </svg>
+                  Deconnexion
+                </button>
+              )}
               {/* Mobile menu button */}
               <button
                 onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -102,6 +172,16 @@ function App() {
                 {link.label}
               </Link>
             ))}
+            {/* Logout button in mobile menu */}
+            {authState.authEnabled && (
+              <button
+                onClick={() => { handleLogout(); setMobileMenuOpen(false); }}
+                className="flex flex-col items-center justify-center p-3 rounded-lg text-xs font-medium text-red-600 hover:bg-red-50"
+              >
+                <span className="text-lg mb-1">🚪</span>
+                Deconnexion
+              </button>
+            )}
           </div>
         </div>
       )}

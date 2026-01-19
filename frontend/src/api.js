@@ -333,6 +333,29 @@ export const subscribeReparseProgress = (parseType, onMessage, onError) => {
   return eventSource
 }
 
+// Authentication API
+export const getAuthStatus = () => fetchApi('/auth/status')
+
+export const login = async (password) => {
+  const response = await fetch(`${API_BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ password }),
+  })
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: 'Invalid password' }))
+    throw new Error(error.detail || 'Login failed')
+  }
+  return response.json()
+}
+
+export const logout = () =>
+  fetch(`${API_BASE}/auth/logout`, {
+    method: 'POST',
+    credentials: 'include',
+  }).then(r => r.json())
+
 // Push Notifications API
 export const getVapidPublicKey = () => fetchApi('/push/vapid-public-key')
 

@@ -35,6 +35,10 @@ from .odoo_client import OdooClient
 from .pdf_parser import PdfParser
 from .exchange_rate import get_usd_eur_rate, usd_to_eur, get_cached_rate
 from .sync_manager import sync_manager, SyncProgress, SyncPhase
+from .auth import (
+    AuthMiddleware, is_auth_enabled, verify_password,
+    create_session, validate_session, invalidate_session, get_session_token
+)
 from pydantic import BaseModel
 
 load_dotenv()
@@ -195,6 +199,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Auth middleware - must be added after CORS
+app.add_middleware(AuthMiddleware)
 
 PDF_STORAGE_PATH = Path(os.getenv("PDF_STORAGE_PATH", "./data/pdfs"))
 PROOFS_STORAGE_PATH = PDF_STORAGE_PATH / "proofs"
@@ -1560,6 +1567,8 @@ async def run_sync_task_with_progress(sync_log_id: int):
         # Send notification for new unpaid invoices
         if new_unpaid_invoices:
             await sync_manager.notify_new_unpaid(new_unpaid_invoices)
+            # Send push notification
+            await push_service.notify_new_invoices(db, new_unpaid_invoices)
 
         total_sync_time = time.time() - sync_start_time
         logger.info(f"[SYNC {sync_task.id}] ====== FULL SYNC COMPLETED ======")
@@ -3047,6 +3056,69 @@ def get_all_matches(db: Session = Depends(get_db)):
 def health_check():
     """Health check endpoint."""
     return {"status": "healthy", "timestamp": datetime.utcnow().isoformat()}
+
+
+# ============== Authentication ==============
+
+class LoginRequest(BaseModel):
+    password: str
+
+
+@app.get("/api/auth/status")
+async def auth_status(request: Request):
+    """Check authentication status."""
+    auth_enabled = is_auth_enabled()
+
+    if not auth_enabled:
+        return {
+            "auth_enabled": False,
+            "authenticated": True,
+            "message": "Authentication disabled"
+        }
+
+    token = get_session_token(request)
+    authenticated = token and validate_session(token)
+
+    return {
+        "auth_enabled": True,
+        "authenticated": authenticated
+    }
+
+
+@app.post("/api/auth/login")
+async def login(request: Request, data: LoginRequest, response: Response):
+    """Login with password."""
+    if not is_auth_enabled():
+        return {"success": True, "message": "Authentication disabled"}
+
+    if not verify_password(data.password):
+        raise HTTPException(status_code=401, detail="Invalid password")
+
+    # Create session
+    token = create_session()
+
+    # Set cookie
+    response.set_cookie(
+        key="session_token",
+        value=token,
+        httponly=True,
+        secure=True,  # Set to False if not using HTTPS
+        samesite="lax",
+        max_age=24 * 60 * 60  # 24 hours
+    )
+
+    return {"success": True, "token": token}
+
+
+@app.post("/api/auth/logout")
+async def logout(request: Request, response: Response):
+    """Logout and invalidate session."""
+    token = get_session_token(request)
+    if token:
+        invalidate_session(token)
+
+    response.delete_cookie(key="session_token")
+    return {"success": True}
 
 
 # ============== Exchange Rate ==============

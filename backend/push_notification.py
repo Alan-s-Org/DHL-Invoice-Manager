@@ -198,6 +198,43 @@ class PushNotificationService:
             data={"awb": awb_number, "status": new_status, "url": "/tracking"}
         )
 
+    async def notify_new_invoices(
+        self,
+        db,
+        invoices: list
+    ) -> Dict[str, int]:
+        """
+        Send notification for new unpaid invoices from Odoo sync.
+        """
+        if not invoices:
+            return {"sent": 0, "failed": 0, "removed": 0}
+
+        # Count by type
+        fret_count = sum(1 for inv in invoices if inv.get("type") == "fret")
+        fddq_count = sum(1 for inv in invoices if inv.get("type") == "fddq")
+
+        # Calculate total amount
+        total_amount = sum(inv.get("amount", 0) or 0 for inv in invoices)
+
+        # Build message
+        parts = []
+        if fret_count:
+            parts.append(f"{fret_count} FRET")
+        if fddq_count:
+            parts.append(f"{fddq_count} FDDQ")
+
+        title = "Nouvelles factures"
+        body = f"{', '.join(parts)} - Total: {total_amount:.2f} EUR"
+
+        return await self.send_to_all(
+            db=db,
+            title=title,
+            body=body,
+            notification_type="new_invoices",
+            tag="new-invoices",
+            data={"count": len(invoices), "url": "/invoices"}
+        )
+
 
 # Global service instance
 push_service = PushNotificationService()
