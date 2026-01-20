@@ -430,155 +430,6 @@ async def reset_sync_state(db: Session = Depends(get_db)):
     }
 
 
-@app.post("/api/sync/fast")
-async def fast_sync(background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    """
-    Ultra-fast sync with parallel downloads and parsing.
-    - Downloads PDFs concurrently (10 at a time)
-    - Parses PDFs in parallel using all CPU cores
-    - Batches database operations
-    """
-    import time
-    from .fast_sync import (
-        fetch_all_invoices_concurrent,
-        fast_sync_fret,
-        fast_sync_fddq
-    )
-    from .odoo_client import OdooClient
-    from .sync_manager import SyncProgress, SyncPhase
-
-    # Check if already syncing
-    if sync_manager.is_syncing():
-        current = sync_manager.get_current_sync()
-        return {
-            "status": "already_running",
-            "sync_id": current.sync_id if current else None,
-            "message": "Sync already in progress"
-        }
-
-    start_time = time.time()
-    logger.info("Starting fast parallel sync...")
-
-    # Create sync log
-    sync_log = SyncLog(
-        started_at=datetime.utcnow(),
-        status="running"
-    )
-    db.add(sync_log)
-    db.commit()
-    db.refresh(sync_log)
-
-    # Initialize sync progress for cancel support
-    progress = SyncProgress(
-        sync_id=sync_log.id,
-        phase=SyncPhase.CONNECTING,
-        message="Démarrage de la synchronisation rapide...",
-        started_at=datetime.utcnow().isoformat()
-    )
-    sync_manager._current_sync = progress
-    sync_manager.clear_cancel()
-
-    try:
-        async with OdooClient() as client:
-            # Set up cancellation callback so Playwright operations can be interrupted
-            client.set_cancel_check(check_cancel)
-
-            # Phase 1: Fetch all invoice lists concurrently
-            fret_invoices, fddq_invoices = await fetch_all_invoices_concurrent(client)
-
-            # Phase 2: Process FRET with parallel downloads/parsing
-            logger.info(f"Processing {len(fret_invoices)} FRET invoices...")
-            fret_stats = await fast_sync_fret(client, db, fret_invoices)
-
-            # Phase 3: Process FDDQ with parallel downloads/parsing
-            logger.info(f"Processing {len(fddq_invoices)} FDDQ invoices...")
-            fddq_stats = await fast_sync_fddq(client, db, fddq_invoices)
-
-        # Phase 4: Run matching
-        logger.info("Running invoice matching...")
-        matcher = InvoiceMatcher(db)
-        match_stats = matcher.run_matching()
-
-        # Phase 5: Create/update shipments
-        logger.info("Creating shipments...")
-        shipments_created = await create_shipments_from_data(db)
-
-        # Update sync log
-        sync_log.status = "success"
-        sync_log.completed_at = datetime.utcnow()
-        sync_log.fret_count = fret_stats["new"] + fret_stats["updated"]
-        sync_log.fddq_count = fddq_stats["new"] + fddq_stats["updated"]
-        sync_log.new_fret = fret_stats["new"]
-        sync_log.new_fddq = fddq_stats["new"]
-        sync_log.new_matches = match_stats.get("new_matches_created", 0)
-        db.commit()
-
-        elapsed = time.time() - start_time
-        logger.info(f"Fast sync completed in {elapsed:.2f}s")
-
-        fret_skipped = fret_stats.get("skipped", 0)
-        fddq_skipped = fddq_stats.get("skipped", 0)
-        total_skipped = fret_skipped + fddq_skipped
-
-        # Clear sync state on success
-        sync_manager._current_sync = None
-
-        return {
-            "status": "success",
-            "elapsed_seconds": round(elapsed, 2),
-            "fret": {
-                "new": fret_stats["new"],
-                "updated": fret_stats["updated"],
-                "skipped": fret_skipped,
-                "pdfs_downloaded": fret_stats["pdfs_downloaded"],
-                "documents_downloaded": fret_stats["documents_downloaded"]
-            },
-            "fddq": {
-                "new": fddq_stats["new"],
-                "updated": fddq_stats["updated"],
-                "skipped": fddq_skipped,
-                "pdfs_downloaded": fddq_stats["pdfs_downloaded"]
-            },
-            "matching": match_stats,
-            "shipments_created": shipments_created,
-            "message": f"Sync en {elapsed:.1f}s: {fret_stats['new']} new FRET, {fddq_stats['new']} new FDDQ, {total_skipped} skipped"
-        }
-
-    except asyncio.CancelledError:
-        logger.info("Fast sync cancelled by user")
-        sync_log.status = "cancelled"
-        sync_log.completed_at = datetime.utcnow()
-        db.commit()
-        sync_manager._current_sync = None
-        sync_manager.clear_cancel()
-        return {
-            "status": "cancelled",
-            "message": "Synchronisation annulée par l'utilisateur"
-        }
-
-    except Exception as e:
-        import traceback
-        error_trace = traceback.format_exc()
-        error_msg = str(e)
-        logger.error(f"Fast sync error: {error_msg}\n{error_trace}")
-
-        sync_log.status = "error"
-        sync_log.error_message = f"{error_msg}\n{error_trace}"
-        sync_log.completed_at = datetime.utcnow()
-        db.commit()
-
-        # Update progress with error for UI
-        if sync_manager._current_sync:
-            sync_manager._current_sync.phase = SyncPhase.ERROR
-            sync_manager._current_sync.error = error_msg
-            sync_manager._current_sync.completed_at = datetime.utcnow().isoformat()
-
-        sync_manager._current_sync = None
-        sync_manager.clear_cancel()
-
-        raise HTTPException(status_code=500, detail=error_msg)
-
-
 def compute_invoice_status(db: Session, invoice_type: str, invoice_id: int, odoo_status: str) -> str:
     """
     Compute the effective status of an invoice.
@@ -908,8 +759,18 @@ async def create_shipments_from_data(db: Session) -> int:
 
 
 async def run_sync_task_with_progress(sync_log_id: int):
-    """Background task to run full sync with real-time progress updates."""
+    """
+    Background task to run full sync with real-time progress updates.
+    Uses parallel downloads and parsing for maximum performance.
+    """
     import logging
+    import time
+    from .fast_sync import (
+        download_pdfs_concurrent,
+        parse_pdfs_parallel,
+        check_cancel,
+        DETAIL_FETCH_TIMEOUT
+    )
     logger = logging.getLogger("sync")
 
     db = SessionLocal()
@@ -1004,247 +865,242 @@ async def run_sync_task_with_progress(sync_log_id: int):
             progress.current_action = "Liste chargée"
             await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
-            # Phase 3: Processing FRET
+            # Phase 3: Processing FRET with parallel downloads/parsing
             fret_count = 0
             fret_updated = 0
             fret_skipped = 0
             fret_processing_start = time.time()
 
-            # Pre-count how many PDFs need downloading
+            # Build maps of existing invoices
             existing_numbers = {inv['invoice_number'] for inv in fret_invoices}
             existing_frets = db.query(FretInvoice).filter(
                 FretInvoice.invoice_number.in_(existing_numbers)
             ).all()
             existing_map = {f.invoice_number: f for f in existing_frets}
 
-            fret_pdfs_needed = 0
-            for inv_data in fret_invoices:
-                existing = existing_map.get(inv_data['invoice_number'])
-                if existing:
-                    # Existing invoice - needs PDF if missing
-                    if not existing.pdf_path and inv_data.get('odoo_id'):
-                        fret_pdfs_needed += 1
-                else:
-                    # New invoice - always needs PDF
-                    if inv_data.get('odoo_id'):
-                        fret_pdfs_needed += 1
+            # First pass: create/update records and collect download tasks
+            fret_download_tasks = []
+            fret_invoices_to_parse = {}  # fret_id -> pdf_path
+            invoices_needing_details = []  # (odoo_id, inv_data, fret) tuples
 
-            progress.fret_pdfs_needed = fret_pdfs_needed
-            logger.info(f"[SYNC {sync_task.id}] Starting FRET processing loop for {len(fret_invoices)} invoices ({fret_pdfs_needed} PDFs to download)...")
+            progress.phase = SyncPhase.PROCESSING_FRET
+            progress.message = "Analyse des factures FRET..."
+            await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
             for idx, inv_data in enumerate(fret_invoices):
-                # Check for cancellation
                 if sync_manager.is_cancel_requested():
-                    logger.info(f"[SYNC {sync_task.id}] Cancellation requested during FRET processing")
                     raise asyncio.CancelledError("Sync cancelled by user")
 
                 inv_number = inv_data['invoice_number']
                 progress.fret_processed = idx + 1
-                progress.progress_percent = 10 + int((idx / max(len(fret_invoices), 1)) * 25)
-                progress.current_item = inv_number
-                progress.phase = SyncPhase.PROCESSING_FRET
-                progress.message = f"FRET {idx + 1}/{len(fret_invoices)}: {inv_number}"
-                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+                progress.progress_percent = 10 + int((idx / max(len(fret_invoices), 1)) * 5)
+                if idx % 20 == 0:
+                    await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
-                # Log every 10 invoices or at milestones
-                if idx % 10 == 0 or idx == len(fret_invoices) - 1:
-                    elapsed = time.time() - fret_processing_start
-                    rate = (idx + 1) / elapsed if elapsed > 0 else 0
-                    logger.info(f"[SYNC {sync_task.id}] FRET {idx + 1}/{len(fret_invoices)} ({progress.progress_percent}%) - {rate:.1f} inv/s - new:{fret_count} updated:{fret_updated} skipped:{fret_skipped}")
-
-                existing = db.query(FretInvoice).filter(
-                    FretInvoice.invoice_number == inv_number
-                ).first()
+                existing = existing_map.get(inv_number)
 
                 if existing:
-                    # Check if invoice is complete (has PDF and amount)
                     is_complete = existing.pdf_path and existing.amount is not None
+                    existing.odoo_status = inv_data.get("status")
+                    existing.status = compute_invoice_status(db, "fret", existing.id, inv_data.get("status"))
 
                     if is_complete:
-                        # Just update status from Odoo
-                        progress.current_action = "Mise à jour statut"
-                        await sync_manager.broadcast(sync_log_id, progress.to_dict())
-
-                        existing.odoo_status = inv_data.get("status")
-                        existing.status = compute_invoice_status(
-                            db, "fret", existing.id, inv_data.get("status")
-                        )
-                        db.commit()
                         fret_skipped += 1
                         progress.fret_skipped = fret_skipped
                     else:
-                        # Need to fix missing data
-                        progress.current_action = "Correction données manquantes"
-                        await sync_manager.broadcast(sync_log_id, progress.to_dict())
-
-                        existing.odoo_status = inv_data.get("status")
-                        existing.status = compute_invoice_status(
-                            db, "fret", existing.id, inv_data.get("status")
-                        )
                         if inv_data.get("invoice_date"):
                             existing.invoice_date = inv_data.get("invoice_date")
                         if inv_data.get("due_date"):
                             existing.due_date = inv_data.get("due_date")
 
                         if inv_data.get("odoo_id"):
-                            logger.info(f"[SYNC] FRET {existing.invoice_number} missing data (pdf={bool(existing.pdf_path)}, amount={existing.amount}), attempting to fix...")
-                            try:
-                                # Download PDF if not already present
-                                if not existing.pdf_path:
-                                    progress.current_action = "Téléchargement PDF"
-                                    progress.fret_downloading = 1
-                                    await sync_manager.broadcast(sync_log_id, progress.to_dict())
-
-                                    pdf_path = await client.download_invoice_pdf(
-                                        inv_data["odoo_id"],
-                                        inv_number
-                                    )
-                                    existing.pdf_path = pdf_path
-                                    progress.fret_downloading = 0
-                                    if pdf_path:
-                                        progress.fret_pdfs_downloaded += 1
-
-                                # Parse Antelope invoice PDF for amounts
-                                if existing.pdf_path and existing.amount is None:
-                                    progress.current_action = "Analyse PDF"
-                                    progress.fret_parsing = 1
-                                    await sync_manager.broadcast(sync_log_id, progress.to_dict())
-
-                                    parsed = PdfParser.parse_antelope_invoice(existing.pdf_path)
-                                    if parsed.get("total_eur"):
-                                        existing.amount = parsed["total_eur"]
-                                        logger.info(f"[SYNC] FRET {existing.invoice_number} amount fixed: {existing.amount}€")
-                                    if parsed.get("exchange_rate") and not existing.exchange_rate:
-                                        existing.exchange_rate = parsed["exchange_rate"]
-                                    if parsed.get("sequence_number") and not existing.sequence_number:
-                                        existing.sequence_number = parsed["sequence_number"]
-                                    progress.fret_parsing = 0
-                            except Exception as e:
-                                logger.warning(f"[SYNC] Failed to fix FRET {existing.invoice_number}: {e}")
-                                progress.fret_downloading = 0
-                                progress.fret_parsing = 0
-
-                        db.commit()
+                            if not existing.pdf_path:
+                                fret_download_tasks.append({
+                                    "key": f"fret:{inv_data['odoo_id']}",
+                                    "func": client.download_invoice_pdf,
+                                    "args": [inv_data["odoo_id"], inv_number],
+                                    "target": ("fret", existing.id)
+                                })
+                            elif existing.amount is None:
+                                fret_invoices_to_parse[existing.id] = existing.pdf_path
                         fret_updated += 1
                         progress.fret_updated = fret_updated
                 else:
                     # New invoice
-                    progress.current_action = "Nouvelle facture"
-                    await sync_manager.broadcast(sync_log_id, progress.to_dict())
-
-                    # Determine if this is a credit note (RDHL prefix = avoir)
-                    is_credit = inv_data["invoice_number"].startswith("RDHL")
-
+                    is_credit = inv_number.startswith("RDHL")
                     fret = FretInvoice(
-                        invoice_number=inv_data["invoice_number"],
+                        invoice_number=inv_number,
                         odoo_id=inv_data.get("odoo_id"),
                         invoice_date=inv_data.get("invoice_date"),
                         due_date=inv_data.get("due_date"),
-                        amount=None,  # Will be set from PDF parsing
                         odoo_status=inv_data.get("status"),
                         status=inv_data.get("status") or "unpaid",
                         is_credit_note=is_credit,
                     )
                     db.add(fret)
-                    db.commit()
-                    db.refresh(fret)
+                    db.flush()
                     fret_count += 1
                     progress.fret_new = fret_count
 
                     if inv_data.get("odoo_id"):
-                        # Get invoice details from Odoo
-                        progress.current_action = "Récupération détails"
+                        invoices_needing_details.append((inv_data["odoo_id"], inv_data, fret))
+
+            db.commit()
+
+            # Refresh new invoices to get IDs
+            for _, _, fret in invoices_needing_details:
+                db.refresh(fret)
+
+            logger.info(f"[SYNC {sync_task.id}] FRET first pass: {fret_count} new, {fret_updated} updated, {fret_skipped} skipped, {len(invoices_needing_details)} need details")
+
+            # Fetch details for new invoices (sequential - Playwright limitation)
+            if invoices_needing_details:
+                progress.message = f"Récupération détails pour {len(invoices_needing_details)} nouvelles factures..."
+                progress.progress_percent = 15
+                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                for idx, (odoo_id, inv_data, fret) in enumerate(invoices_needing_details):
+                    if sync_manager.is_cancel_requested():
+                        raise asyncio.CancelledError("Sync cancelled by user")
+
+                    progress.current_item = fret.invoice_number
+                    progress.current_action = f"Détails {idx + 1}/{len(invoices_needing_details)}"
+                    if idx % 5 == 0:
                         await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
-                        details = await client.get_invoice_details(inv_data["odoo_id"])
+                    try:
+                        details = await asyncio.wait_for(
+                            client.get_invoice_details(odoo_id),
+                            timeout=DETAIL_FETCH_TIMEOUT
+                        )
 
-                        # Only use Odoo for sequence_number, partner_name, status - NOT amounts
                         if details.get("sequence_number"):
                             fret.sequence_number = details["sequence_number"]
                         if details.get("partner_name"):
                             fret.partner_name = details["partner_name"]
                         if details.get("status"):
                             fret.odoo_status = details["status"]
-                            fret.status = compute_invoice_status(
-                                db, "fret", fret.id, details["status"]
-                            )
+                            fret.status = compute_invoice_status(db, "fret", fret.id, details["status"])
 
-                        # Download PDF and parse for amounts
-                        try:
-                            progress.current_action = "Téléchargement PDF facture"
-                            progress.fret_downloading = 1
-                            await sync_manager.broadcast(sync_log_id, progress.to_dict())
+                        # Queue invoice PDF download
+                        fret_download_tasks.append({
+                            "key": f"fret:{odoo_id}",
+                            "func": client.download_invoice_pdf,
+                            "args": [odoo_id, fret.invoice_number],
+                            "target": ("fret", fret.id)
+                        })
 
-                            pdf_path = await client.download_invoice_pdf(
-                                inv_data["odoo_id"],
-                                inv_data["invoice_number"]
-                            )
-                            fret.pdf_path = pdf_path
-                            progress.fret_downloading = 0
-                            if pdf_path:
-                                progress.fret_pdfs_downloaded += 1
-
-                            # Parse Antelope invoice PDF for amounts
-                            if pdf_path:
-                                progress.current_action = "Analyse PDF facture"
-                                progress.fret_parsing = 1
-                                await sync_manager.broadcast(sync_log_id, progress.to_dict())
-
-                                parsed = PdfParser.parse_antelope_invoice(pdf_path)
-                                if parsed.get("total_eur"):
-                                    fret.amount = parsed["total_eur"]
-                                if parsed.get("exchange_rate"):
-                                    fret.exchange_rate = parsed["exchange_rate"]
-                                if parsed.get("sequence_number") and not fret.sequence_number:
-                                    fret.sequence_number = parsed["sequence_number"]
-                                logger.info(f"[SYNC] FRET {fret.invoice_number} parsed: amount={fret.amount}€, rate={fret.exchange_rate}")
-                                progress.fret_parsing = 0
-                        except Exception as e:
-                            print(f"Error downloading/parsing PDF: {e}")
-                            progress.fret_downloading = 0
-                            progress.fret_parsing = 0
-
-                        # Download OB/IB documents for ALL invoices (not just unpaid)
-                        docs = details.get("documents", [])
-                        for doc_idx, doc_data in enumerate(docs):
-                            progress.current_action = f"Téléchargement doc {doc_idx + 1}/{len(docs)}"
-                            progress.documents_total += 1
-                            await sync_manager.broadcast(sync_log_id, progress.to_dict())
-
+                        # Queue document downloads
+                        for doc_data in details.get("documents", []):
                             doc = FretDocument(
                                 fret_invoice_id=fret.id,
                                 document_name=doc_data["name"],
                                 document_type=doc_data["type"],
                             )
                             db.add(doc)
-                            db.commit()
-                            db.refresh(doc)
+                            db.flush()
 
-                            try:
-                                doc_path = await client.download_pdf(
-                                    doc_data["url"],
-                                    doc_data["name"],
-                                    f"fret/{fret.invoice_number}"
-                                )
-                                doc.pdf_path = doc_path
-                                progress.documents_downloaded += 1
-                            except Exception as e:
-                                print(f"Error downloading document: {e}")
+                            fret_download_tasks.append({
+                                "key": f"doc:{doc.id}",
+                                "func": client.download_pdf,
+                                "args": [doc_data["url"], doc_data["name"], f"fret/{fret.invoice_number}"],
+                                "target": ("doc", doc.id)
+                            })
+                            progress.documents_total += 1
 
-                        db.commit()
+                    except asyncio.TimeoutError:
+                        logger.warning(f"[SYNC] Timeout fetching details for FRET {fret.invoice_number}")
+                    except Exception as e:
+                        logger.warning(f"[SYNC] Error fetching details for FRET {fret.invoice_number}: {e}")
 
-                    # Track new unpaid FRET (after parsing for correct amount)
-                    if fret.status in ["unpaid", "overdue"]:
-                        new_unpaid_invoices.append({
-                            "type": "fret",
-                            "id": fret.id,
-                            "invoice_number": fret.invoice_number,
-                            "amount": float(fret.amount) if fret.amount else 0,
-                            "status": fret.status
-                        })
+                db.commit()
+
+            # Parallel PDF downloads
+            if fret_download_tasks:
+                fret_pdf_count = len([t for t in fret_download_tasks if t["key"].startswith("fret:")])
+                doc_count = len([t for t in fret_download_tasks if t["key"].startswith("doc:")])
+                progress.fret_pdfs_needed = fret_pdf_count
+                progress.phase = SyncPhase.DOWNLOADING_FRET
+                progress.message = f"Téléchargement parallèle: {fret_pdf_count} factures + {doc_count} documents..."
+                progress.progress_percent = 20
+                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                logger.info(f"[SYNC {sync_task.id}] Downloading {len(fret_download_tasks)} FRET files in parallel...")
+
+                async def fret_download_progress(completed, total):
+                    progress.fret_pdfs_downloaded = min(completed, fret_pdf_count)
+                    progress.fret_downloading = min(10, total - completed)
+                    progress.progress_percent = 20 + int((completed / max(total, 1)) * 10)
+                    await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                pdf_results = await download_pdfs_concurrent(client, fret_download_tasks, fret_download_progress)
+
+                # Update records with PDF paths
+                for task in fret_download_tasks:
+                    path = pdf_results.get(task["key"])
+                    if not path:
+                        continue
+
+                    target_type, target_id = task["target"]
+                    if target_type == "fret":
+                        fret_obj = db.query(FretInvoice).filter(FretInvoice.id == target_id).first()
+                        if fret_obj:
+                            fret_obj.pdf_path = path
+                            fret_invoices_to_parse[fret_obj.id] = path
+                    elif target_type == "doc":
+                        doc = db.query(FretDocument).filter(FretDocument.id == target_id).first()
+                        if doc:
+                            doc.pdf_path = path
+                            progress.documents_downloaded += 1
+
+                db.commit()
+                progress.fret_downloading = 0
+                logger.info(f"[SYNC {sync_task.id}] Downloaded {len(pdf_results)} files")
+
+            # Parallel PDF parsing for invoice amounts
+            if fret_invoices_to_parse:
+                progress.phase = SyncPhase.PARSING_FRET
+                progress.message = f"Analyse parallèle de {len(fret_invoices_to_parse)} factures FRET..."
+                progress.progress_percent = 32
+                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                logger.info(f"[SYNC {sync_task.id}] Parsing {len(fret_invoices_to_parse)} FRET invoices in parallel...")
+                paths_to_parse = list(fret_invoices_to_parse.values())
+                parse_results = parse_pdfs_parallel(paths_to_parse, "antelope")
+
+                parsed_count = 0
+                for fret_id, pdf_path in fret_invoices_to_parse.items():
+                    result = parse_results.get(pdf_path)
+                    if result and result.get("data"):
+                        data = result["data"]
+                        fret_obj = db.query(FretInvoice).filter(FretInvoice.id == fret_id).first()
+                        if fret_obj:
+                            if data.get("total_eur"):
+                                fret_obj.amount = data["total_eur"]
+                            if data.get("exchange_rate") and not fret_obj.exchange_rate:
+                                fret_obj.exchange_rate = data["exchange_rate"]
+                            if data.get("sequence_number") and not fret_obj.sequence_number:
+                                fret_obj.sequence_number = data["sequence_number"]
+                            parsed_count += 1
+
+                db.commit()
+                logger.info(f"[SYNC {sync_task.id}] Parsed {parsed_count} FRET invoices")
+
+            # Track new unpaid FRET
+            for _, _, fret in invoices_needing_details:
+                db.refresh(fret)
+                if fret.status in ["unpaid", "overdue"]:
+                    new_unpaid_invoices.append({
+                        "type": "fret",
+                        "id": fret.id,
+                        "invoice_number": fret.invoice_number,
+                        "amount": float(fret.amount) if fret.amount else 0,
+                        "status": fret.status
+                    })
 
             # End of FRET phase
             fret_total_time = time.time() - fret_start_time
+            progress.fret_skipped = fret_skipped
             logger.info(f"[SYNC {sync_task.id}] ====== PHASE FRET END ======")
             logger.info(f"[SYNC {sync_task.id}] FRET completed in {fret_total_time:.2f}s: {fret_count} new, {fret_updated} updated, {fret_skipped} skipped")
 
@@ -1266,215 +1122,221 @@ async def run_sync_task_with_progress(sync_log_id: int):
             progress.current_action = "Liste chargée"
             await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
-            # Phase 5: Processing FDDQ
+            # Phase 5: Processing FDDQ with parallel downloads/parsing
             fddq_count = 0
             fddq_updated = 0
             fddq_skipped = 0
             fddq_processing_start = time.time()
 
-            # Pre-count how many FDDQ PDFs need downloading
+            # Build maps of existing invoices
             fddq_existing_numbers = {inv['invoice_number'] for inv in fddq_invoices}
             existing_fddqs = db.query(FddqInvoice).filter(
                 FddqInvoice.invoice_number.in_(fddq_existing_numbers)
             ).all()
             fddq_existing_map = {f.invoice_number: f for f in existing_fddqs}
 
-            fddq_pdfs_needed = 0
-            for inv_data in fddq_invoices:
-                existing = fddq_existing_map.get(inv_data['invoice_number'])
-                if existing:
-                    # Existing invoice - needs PDF if missing
-                    if not existing.pdf_path and inv_data.get('odoo_id'):
-                        fddq_pdfs_needed += 1
-                else:
-                    # New invoice - always needs PDF
-                    if inv_data.get('odoo_id'):
-                        fddq_pdfs_needed += 1
+            # First pass: create/update records and collect download tasks
+            fddq_download_tasks = []
+            fddq_invoices_to_parse = {}  # fddq_id -> pdf_path
+            fddq_needing_details = []  # (odoo_id, inv_data, fddq) tuples
 
-            progress.fddq_pdfs_needed = fddq_pdfs_needed
-            logger.info(f"[SYNC {sync_task.id}] Starting FDDQ processing loop for {len(fddq_invoices)} invoices ({fddq_pdfs_needed} PDFs to download)...")
+            progress.phase = SyncPhase.PROCESSING_FDDQ
+            progress.message = "Analyse des factures FDDQ..."
+            await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
             for idx, inv_data in enumerate(fddq_invoices):
-                # Check for cancellation
                 if sync_manager.is_cancel_requested():
-                    logger.info(f"[SYNC {sync_task.id}] Cancellation requested during FDDQ processing")
                     raise asyncio.CancelledError("Sync cancelled by user")
 
+                inv_number = inv_data['invoice_number']
                 progress.fddq_processed = idx + 1
-                progress.progress_percent = 40 + int((idx / max(len(fddq_invoices), 1)) * 30)
-                progress.message = f"Traitement FDDQ {idx + 1}/{len(fddq_invoices)}: {inv_data['invoice_number']}"
-                progress.phase = SyncPhase.PROCESSING_FDDQ
-                progress.current_item = inv_data['invoice_number']
-                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+                progress.progress_percent = 40 + int((idx / max(len(fddq_invoices), 1)) * 5)
+                if idx % 20 == 0:
+                    await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
-                # Log every 10 invoices or at milestones
-                if idx % 10 == 0 or idx == len(fddq_invoices) - 1:
-                    elapsed = time.time() - fddq_processing_start
-                    rate = (idx + 1) / elapsed if elapsed > 0 else 0
-                    logger.info(f"[SYNC {sync_task.id}] FDDQ {idx + 1}/{len(fddq_invoices)} ({progress.progress_percent}%) - {rate:.1f} inv/s - new:{fddq_count} updated:{fddq_updated} skipped:{fddq_skipped}")
-
-                existing = db.query(FddqInvoice).filter(
-                    FddqInvoice.invoice_number == inv_data["invoice_number"]
-                ).first()
+                existing = fddq_existing_map.get(inv_number)
 
                 if existing:
+                    is_complete = existing.pdf_path and existing.awb_number and existing.amount is not None
                     existing.odoo_status = inv_data.get("status")
-                    existing.status = compute_invoice_status(
-                        db, "fddq", existing.id, inv_data.get("status")
-                    )
-                    # Don't update amount from Odoo - use parsed PDF amounts only
+                    existing.status = compute_invoice_status(db, "fddq", existing.id, inv_data.get("status"))
+
                     if inv_data.get("invoice_date"):
                         existing.invoice_date = inv_data.get("invoice_date")
                     if inv_data.get("due_date"):
                         existing.due_date = inv_data.get("due_date")
 
-                    # FIX: If data is missing, try to download and parse PDF
-                    needs_data = not existing.pdf_path or not existing.awb_number or existing.amount is None
-                    if needs_data and inv_data.get("odoo_id"):
-                        progress.current_action = "Correction donnees manquantes"
-                        await sync_manager.broadcast(sync_log_id, progress.to_dict())
-                        logger.info(f"[SYNC] FDDQ {existing.invoice_number} missing data (pdf={bool(existing.pdf_path)}, awb={bool(existing.awb_number)}, amount={existing.amount}), attempting to fix...")
-                        try:
-                            # Download PDF if not already present
+                    if is_complete:
+                        fddq_skipped += 1
+                        progress.fddq_skipped = fddq_skipped
+                    else:
+                        if inv_data.get("odoo_id"):
                             if not existing.pdf_path:
-                                progress.current_action = "Telechargement PDF"
-                                progress.fddq_downloading = 1
-                                await sync_manager.broadcast(sync_log_id, progress.to_dict())
-                                logger.info(f"[SYNC {sync_task.id}] Downloading PDF for FDDQ {existing.invoice_number}...")
-                                pdf_start = time.time()
-                                pdf_path = await client.download_invoice_pdf(
-                                    inv_data["odoo_id"],
-                                    inv_data["invoice_number"]
-                                )
-                                existing.pdf_path = pdf_path
-                                progress.fddq_downloading = 0
-                                if pdf_path:
-                                    progress.fddq_pdfs_downloaded += 1
-                                logger.info(f"[SYNC {sync_task.id}] PDF downloaded in {time.time() - pdf_start:.2f}s")
-
-                            # Parse FDDQ PDF for amounts and AWB
-                            if existing.pdf_path and (not existing.awb_number or existing.amount is None):
-                                progress.current_action = "Analyse PDF"
-                                progress.fddq_parsing = 1
-                                await sync_manager.broadcast(sync_log_id, progress.to_dict())
-                                parsed = PdfParser.parse_fddq(existing.pdf_path)
-                                progress.fddq_parsing = 0
-                                if parsed.get("total_amount") is not None and existing.amount is None:
-                                    existing.amount = parsed["total_amount"]
-                                if parsed.get("awb_number") and not existing.awb_number:
-                                    existing.awb_number = parsed["awb_number"]
-                                if parsed.get("ddq_reference") and not existing.ddq_reference:
-                                    existing.ddq_reference = parsed["ddq_reference"]
-                                if parsed.get("customs_value") and not existing.customs_value:
-                                    existing.customs_value = parsed["customs_value"]
-                                logger.info(f"[SYNC] FDDQ {existing.invoice_number} fixed: amount={existing.amount}€, AWB={existing.awb_number}")
-                        except Exception as e:
-                            logger.warning(f"[SYNC] Failed to fix FDDQ {existing.invoice_number}: {e}")
-                            progress.fddq_downloading = 0
-                            progress.fddq_parsing = 0
-
-                    db.commit()
-                    fddq_updated += 1
-                    progress.fddq_updated = fddq_updated
+                                fddq_download_tasks.append({
+                                    "key": f"fddq:{inv_data['odoo_id']}",
+                                    "func": client.download_invoice_pdf,
+                                    "args": [inv_data["odoo_id"], inv_number],
+                                    "target": ("fddq", existing.id)
+                                })
+                            elif not existing.awb_number or existing.amount is None:
+                                fddq_invoices_to_parse[existing.id] = existing.pdf_path
+                        fddq_updated += 1
+                        progress.fddq_updated = fddq_updated
                 else:
-                    # New FDDQ invoice
-                    logger.info(f"[SYNC {sync_task.id}] New FDDQ: {inv_data['invoice_number']}")
-                    progress.current_action = "Nouvelle facture"
-                    await sync_manager.broadcast(sync_log_id, progress.to_dict())
-
+                    # New invoice
                     fddq = FddqInvoice(
-                        invoice_number=inv_data["invoice_number"],
+                        invoice_number=inv_number,
                         odoo_id=inv_data.get("odoo_id"),
                         invoice_date=inv_data.get("invoice_date"),
                         due_date=inv_data.get("due_date"),
-                        amount=None,  # Will be set from PDF parsing
                         odoo_status=inv_data.get("status"),
                         status=inv_data.get("status") or "unpaid",
                     )
                     db.add(fddq)
-                    db.commit()
-                    db.refresh(fddq)
+                    db.flush()
                     fddq_count += 1
                     progress.fddq_new = fddq_count
 
                     if inv_data.get("odoo_id"):
-                        # Fetch invoice details from Odoo
-                        progress.current_action = "Chargement details Odoo"
-                        await sync_manager.broadcast(sync_log_id, progress.to_dict())
-                        details_start = time.time()
-                        logger.info(f"[SYNC {sync_task.id}] Fetching details for FDDQ {fddq.invoice_number}...")
-                        details = await client.get_invoice_details(inv_data["odoo_id"])
-                        logger.info(f"[SYNC {sync_task.id}] Details fetched in {time.time() - details_start:.2f}s")
+                        fddq_needing_details.append((inv_data["odoo_id"], inv_data, fddq))
 
-                        # Only use Odoo for partner_name, payment_link, status - NOT amounts
+            db.commit()
+
+            # Refresh new invoices to get IDs
+            for _, _, fddq in fddq_needing_details:
+                db.refresh(fddq)
+
+            logger.info(f"[SYNC {sync_task.id}] FDDQ first pass: {fddq_count} new, {fddq_updated} updated, {fddq_skipped} skipped, {len(fddq_needing_details)} need details")
+
+            # Fetch details for new invoices (sequential - Playwright limitation)
+            if fddq_needing_details:
+                progress.message = f"Récupération détails pour {len(fddq_needing_details)} nouvelles factures FDDQ..."
+                progress.progress_percent = 45
+                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                for idx, (odoo_id, inv_data, fddq) in enumerate(fddq_needing_details):
+                    if sync_manager.is_cancel_requested():
+                        raise asyncio.CancelledError("Sync cancelled by user")
+
+                    progress.current_item = fddq.invoice_number
+                    progress.current_action = f"Détails {idx + 1}/{len(fddq_needing_details)}"
+                    if idx % 5 == 0:
+                        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                    try:
+                        details = await asyncio.wait_for(
+                            client.get_invoice_details(odoo_id),
+                            timeout=DETAIL_FETCH_TIMEOUT
+                        )
+
                         if details.get("partner_name"):
                             fddq.partner_name = details["partner_name"]
                         if details.get("status"):
                             fddq.odoo_status = details["status"]
-                            fddq.status = compute_invoice_status(
-                                db, "fddq", fddq.id, details["status"]
-                            )
+                            fddq.status = compute_invoice_status(db, "fddq", fddq.id, details["status"])
                         if details.get("payment_link"):
                             fddq.payment_link = details["payment_link"]
 
-                        # Download PDF and parse for amounts
-                        try:
-                            progress.current_action = "Telechargement PDF"
-                            progress.fddq_downloading = 1
-                            await sync_manager.broadcast(sync_log_id, progress.to_dict())
-                            pdf_start = time.time()
-                            logger.info(f"[SYNC {sync_task.id}] Downloading PDF for new FDDQ {fddq.invoice_number}...")
-                            pdf_path = await client.download_invoice_pdf(
-                                inv_data["odoo_id"],
-                                inv_data["invoice_number"]
-                            )
-                            fddq.pdf_path = pdf_path
-                            progress.fddq_downloading = 0
-                            if pdf_path:
-                                progress.fddq_pdfs_downloaded += 1
-                            logger.info(f"[SYNC {sync_task.id}] PDF downloaded in {time.time() - pdf_start:.2f}s")
-
-                            # Parse FDDQ PDF for amounts and AWB
-                            if pdf_path:
-                                progress.current_action = "Analyse PDF"
-                                progress.fddq_parsing = 1
-                                await sync_manager.broadcast(sync_log_id, progress.to_dict())
-                                parse_start = time.time()
-                                parsed = PdfParser.parse_fddq(pdf_path)
-                                progress.fddq_parsing = 0
-                                logger.info(f"[SYNC {sync_task.id}] PDF parsed in {time.time() - parse_start:.2f}s")
-                                if parsed.get("total_amount") is not None:
-                                    fddq.amount = parsed["total_amount"]
-                                if parsed.get("awb_number"):
-                                    fddq.awb_number = parsed["awb_number"]
-                                if parsed.get("ddq_reference"):
-                                    fddq.ddq_reference = parsed["ddq_reference"]
-                                if parsed.get("customs_value"):
-                                    fddq.customs_value = parsed["customs_value"]
-                                if parsed.get("shipper_name"):
-                                    fddq.shipper_name = parsed["shipper_name"]
-                                logger.info(f"[SYNC] FDDQ {fddq.invoice_number} parsed: amount={fddq.amount}€, AWB={fddq.awb_number}")
-                            db.commit()
-                        except Exception as e:
-                            logger.error(f"[SYNC {sync_task.id}] Error downloading/parsing FDDQ PDF: {e}")
-                            progress.fddq_downloading = 0
-                            progress.fddq_parsing = 0
-
-                    # Track new unpaid FDDQ (after parsing for correct amount)
-                    if fddq.status in ["unpaid", "overdue"]:
-                        new_unpaid_invoices.append({
-                            "type": "fddq",
-                            "id": fddq.id,
-                            "invoice_number": fddq.invoice_number,
-                            "amount": float(fddq.amount) if fddq.amount else 0,
-                            "status": fddq.status
+                        # Queue invoice PDF download
+                        fddq_download_tasks.append({
+                            "key": f"fddq:{odoo_id}",
+                            "func": client.download_invoice_pdf,
+                            "args": [odoo_id, fddq.invoice_number],
+                            "target": ("fddq", fddq.id)
                         })
 
+                    except asyncio.TimeoutError:
+                        logger.warning(f"[SYNC] Timeout fetching details for FDDQ {fddq.invoice_number}")
+                    except Exception as e:
+                        logger.warning(f"[SYNC] Error fetching details for FDDQ {fddq.invoice_number}: {e}")
+
+                db.commit()
+
+            # Parallel PDF downloads
+            if fddq_download_tasks:
+                progress.fddq_pdfs_needed = len(fddq_download_tasks)
+                progress.phase = SyncPhase.DOWNLOADING_FDDQ
+                progress.message = f"Téléchargement parallèle: {len(fddq_download_tasks)} factures FDDQ..."
+                progress.progress_percent = 50
+                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                logger.info(f"[SYNC {sync_task.id}] Downloading {len(fddq_download_tasks)} FDDQ files in parallel...")
+
+                async def fddq_download_progress(completed, total):
+                    progress.fddq_pdfs_downloaded = completed
+                    progress.fddq_downloading = min(10, total - completed)
+                    progress.progress_percent = 50 + int((completed / max(total, 1)) * 15)
+                    await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                pdf_results = await download_pdfs_concurrent(client, fddq_download_tasks, fddq_download_progress)
+
+                # Update records with PDF paths
+                for task in fddq_download_tasks:
+                    path = pdf_results.get(task["key"])
+                    if not path:
+                        continue
+
+                    target_type, target_id = task["target"]
+                    if target_type == "fddq":
+                        fddq_obj = db.query(FddqInvoice).filter(FddqInvoice.id == target_id).first()
+                        if fddq_obj:
+                            fddq_obj.pdf_path = path
+                            fddq_invoices_to_parse[fddq_obj.id] = path
+
+                db.commit()
+                progress.fddq_downloading = 0
+                logger.info(f"[SYNC {sync_task.id}] Downloaded {len(pdf_results)} FDDQ files")
+
+            # Parallel PDF parsing for FDDQ
+            if fddq_invoices_to_parse:
+                progress.phase = SyncPhase.PARSING_FDDQ
+                progress.message = f"Analyse parallèle de {len(fddq_invoices_to_parse)} factures FDDQ..."
+                progress.progress_percent = 67
+                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+                logger.info(f"[SYNC {sync_task.id}] Parsing {len(fddq_invoices_to_parse)} FDDQ invoices in parallel...")
+                paths_to_parse = list(fddq_invoices_to_parse.values())
+                parse_results = parse_pdfs_parallel(paths_to_parse, "fddq")
+
+                parsed_count = 0
+                for fddq_id, pdf_path in fddq_invoices_to_parse.items():
+                    result = parse_results.get(pdf_path)
+                    if result and result.get("data"):
+                        data = result["data"]
+                        fddq_obj = db.query(FddqInvoice).filter(FddqInvoice.id == fddq_id).first()
+                        if fddq_obj:
+                            if data.get("total_amount") is not None and fddq_obj.amount is None:
+                                fddq_obj.amount = data["total_amount"]
+                            if data.get("awb_number") and not fddq_obj.awb_number:
+                                fddq_obj.awb_number = data["awb_number"]
+                            if data.get("ddq_reference") and not fddq_obj.ddq_reference:
+                                fddq_obj.ddq_reference = data["ddq_reference"]
+                            if data.get("customs_value") and not fddq_obj.customs_value:
+                                fddq_obj.customs_value = data["customs_value"]
+                            if data.get("shipper_name") and not fddq_obj.shipper_name:
+                                fddq_obj.shipper_name = data["shipper_name"]
+                            parsed_count += 1
+
+                db.commit()
+                logger.info(f"[SYNC {sync_task.id}] Parsed {parsed_count} FDDQ invoices")
+
+            # Track new unpaid FDDQ
+            for _, _, fddq in fddq_needing_details:
+                db.refresh(fddq)
+                if fddq.status in ["unpaid", "overdue"]:
+                    new_unpaid_invoices.append({
+                        "type": "fddq",
+                        "id": fddq.id,
+                        "invoice_number": fddq.invoice_number,
+                        "amount": float(fddq.amount) if fddq.amount else 0,
+                        "status": fddq.status
+                    })
+
             # End of FDDQ phase
-            fddq_total_time = time.time() - fddq_start_time
+            fddq_total_time = time.time() - fddq_processing_start
+            progress.fddq_skipped = fddq_skipped
             logger.info(f"[SYNC {sync_task.id}] ====== PHASE FDDQ END ======")
             logger.info(f"[SYNC {sync_task.id}] FDDQ completed in {fddq_total_time:.2f}s: {fddq_count} new, {fddq_updated} updated, {fddq_skipped} skipped")
-            progress.fddq_skipped = fddq_skipped
 
         # Phase 6: Parsing documents
         docs_start = time.time()
