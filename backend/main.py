@@ -541,7 +541,8 @@ async def fast_sync(request: Request, background_tasks: BackgroundTasks, db: Ses
     from .fast_sync import (
         fetch_all_invoices_concurrent,
         fast_sync_fret,
-        fast_sync_fddq
+        fast_sync_fddq,
+        check_cancel
     )
     from .odoo_client import OdooClient
     from .sync_manager import SyncProgress, SyncPhase
