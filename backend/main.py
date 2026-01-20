@@ -6860,6 +6860,179 @@ async def delete_tracking_receipt(
     return {"status": "deleted", "id": tracking_id}
 
 
+@app.post("/api/tracking/import-receipt")
+async def import_tracking_from_receipt(
+    file: UploadFile = File(...),
+    label: str = Form(None),
+    db: Session = Depends(get_db)
+):
+    """
+    Import a DHL shipping receipt PDF and create a tracked outgoing shipment.
+
+    This parses the receipt to extract:
+    - AWB number
+    - Estimated rate (tarif estimé) - stored as quote_amount_usd
+    - Shipping/delivery dates
+    - Consignee info (customer)
+    - Service type, weight, etc.
+
+    The estimated rate will be compared with the actual FRET invoice
+    when it arrives, and a notification will be sent if there's a discrepancy.
+    """
+    from .pdf_parser import PdfParser
+
+    # Validate file type
+    if not file.filename.lower().endswith('.pdf'):
+        raise HTTPException(status_code=400, detail="Only PDF files are allowed")
+
+    # Save file temporarily for parsing
+    receipts_dir = Path(os.getenv("PDF_STORAGE_PATH", "./data/pdfs")) / "receipts"
+    receipts_dir.mkdir(parents=True, exist_ok=True)
+
+    # Create a temporary filename
+    temp_filename = f"temp_receipt_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{file.filename}"
+    temp_path = receipts_dir / temp_filename
+
+    try:
+        content = await file.read()
+        with open(temp_path, "wb") as f:
+            f.write(content)
+
+        # Parse the receipt
+        receipt_data = PdfParser.parse_shipping_receipt(str(temp_path))
+
+        if not receipt_data.get("awb_number"):
+            # Clean up temp file
+            temp_path.unlink(missing_ok=True)
+            raise HTTPException(
+                status_code=400,
+                detail="Could not extract AWB number from receipt. Please verify it's a valid DHL shipping receipt."
+            )
+
+        awb_number = receipt_data["awb_number"]
+
+        # Check for duplicate AWB
+        existing = db.query(TrackedShipment).filter(
+            TrackedShipment.awb_number == awb_number
+        ).first()
+
+        if existing:
+            # Clean up temp file
+            temp_path.unlink(missing_ok=True)
+            raise HTTPException(
+                status_code=400,
+                detail=f"AWB {awb_number} is already being tracked (ID: {existing.id})"
+            )
+
+        # Rename temp file to final name
+        final_filename = f"receipt_{awb_number}.pdf"
+        final_path = receipts_dir / final_filename
+        temp_path.rename(final_path)
+
+        # Create TrackedShipment
+        tracked = TrackedShipment(
+            awb_number=awb_number,
+            shipment_type='outgoing',
+            label=label.strip() if label else receipt_data.get("description"),
+            counterpart_name=receipt_data.get("consignee_name"),
+            quote_amount_usd=receipt_data.get("estimated_rate_usd"),
+            tracking_status="pending",
+            ship_date=receipt_data.get("ship_date"),
+            estimated_delivery=receipt_data.get("estimated_delivery"),
+            service_type=receipt_data.get("service_type"),
+            pieces=receipt_data.get("pieces"),
+            weight_kg=receipt_data.get("weight_billable"),
+            receipt_pdf_path=str(final_path),
+        )
+
+        db.add(tracked)
+        db.commit()
+        db.refresh(tracked)
+
+        # Create corresponding Shipment record for outgoing
+        existing_shipment = db.query(Shipment).filter(
+            Shipment.awb_number == awb_number
+        ).first()
+
+        if not existing_shipment:
+            shipment = Shipment(
+                awb_number=awb_number,
+                custom_name=tracked.label,
+                direction='outgoing',
+                consignee_name=receipt_data.get("consignee_name"),
+                consignee_address=receipt_data.get("consignee_address"),
+                shipper_name=receipt_data.get("shipper_name"),
+                shipper_address=receipt_data.get("shipper_address"),
+                pieces=receipt_data.get("pieces"),
+                weight_kg=receipt_data.get("weight_billable"),
+                service_type=receipt_data.get("service_type"),
+                shipment_date=receipt_data.get("ship_date"),
+                quote_amount_usd=receipt_data.get("estimated_rate_usd"),
+                declared_value_usd=receipt_data.get("declared_value_usd"),
+                fret_status='pending',
+            )
+            db.add(shipment)
+            db.commit()
+            db.refresh(shipment)
+
+            # Link tracked shipment to Shipment
+            tracked.shipment_id = shipment.id
+            db.commit()
+
+            logger.info(f"[RECEIPT-IMPORT] Created Shipment and TrackedShipment for AWB {awb_number}")
+        else:
+            tracked.shipment_id = existing_shipment.id
+            # Update shipment with receipt data if not already set
+            if not existing_shipment.quote_amount_usd and receipt_data.get("estimated_rate_usd"):
+                existing_shipment.quote_amount_usd = receipt_data.get("estimated_rate_usd")
+            db.commit()
+            logger.info(f"[RECEIPT-IMPORT] Linked to existing Shipment for AWB {awb_number}")
+
+        # Try to refresh tracking (get current status from DHL)
+        tracking_result = None
+        try:
+            tracking_result = await tracking_service.refresh_tracking(db, tracked)
+            await tracking_service.match_invoices(db, tracked)
+            db.refresh(tracked)
+        except Exception as e:
+            logger.warning(f"[RECEIPT-IMPORT] Initial tracking refresh failed for {awb_number}: {e}")
+
+        return {
+            "status": "imported",
+            "tracking_id": tracked.id,
+            "shipment_id": tracked.shipment_id,
+            "awb_number": awb_number,
+            "quote_amount_usd": float(receipt_data.get("estimated_rate_usd")) if receipt_data.get("estimated_rate_usd") else None,
+            "consignee_name": receipt_data.get("consignee_name"),
+            "ship_date": receipt_data.get("ship_date").isoformat() if receipt_data.get("ship_date") else None,
+            "estimated_delivery": receipt_data.get("estimated_delivery").isoformat() if receipt_data.get("estimated_delivery") else None,
+            "tracking_status": tracked.tracking_status,
+            "receipt_data": {
+                "declared_value_usd": receipt_data.get("declared_value_usd"),
+                "insured_value_usd": receipt_data.get("insured_value_usd"),
+                "service_type": receipt_data.get("service_type"),
+                "weight_actual": receipt_data.get("weight_actual"),
+                "weight_volumetric": receipt_data.get("weight_volumetric"),
+                "weight_billable": receipt_data.get("weight_billable"),
+                "pieces": receipt_data.get("pieces"),
+                "description": receipt_data.get("description"),
+                "incoterm": receipt_data.get("incoterm"),
+            },
+            "message": "Shipping receipt imported successfully. Estimated rate will be compared with FRET invoice when it arrives."
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        # Clean up temp file on error
+        if temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+        logger.error(f"[RECEIPT-IMPORT] Error importing receipt: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Failed to import receipt: {str(e)}")
+
+
 @app.get("/api/tracking/{tracking_id}/receipt")
 async def download_tracking_receipt(
     tracking_id: int,

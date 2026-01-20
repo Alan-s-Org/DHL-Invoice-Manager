@@ -348,6 +348,28 @@ export const uploadTrackingReceipt = async (trackingId, file) => {
 export const deleteTrackingReceipt = (trackingId) =>
   fetchApi(`/tracking/${trackingId}/receipt`, { method: 'DELETE' })
 
+// Import receipt PDF and create tracking
+export const importTrackingReceipt = async (file, label = null) => {
+  const formData = new FormData()
+  formData.append('file', file)
+  if (label) {
+    formData.append('label', label)
+  }
+
+  const response = await fetch(`${API_BASE}/tracking/import-receipt`, {
+    method: 'POST',
+    credentials: 'include',
+    body: formData,
+  })
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: 'Import failed' }))
+    throw new Error(error.detail || `HTTP ${response.status}`)
+  }
+
+  return response.json()
+}
+
 // Reparse with streaming progress
 export const subscribeReparseProgress = (parseType, onMessage, onError) => {
   const eventSource = new EventSource(`${API_BASE}/reparse-stream/${parseType}`)

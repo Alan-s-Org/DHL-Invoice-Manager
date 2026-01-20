@@ -665,11 +665,13 @@ class TrackingService:
             Dictionary with match results
         """
         from .models import FddqInvoice, FretInvoice, AwbEntry, Shipment
+        from .push_notification import push_service
 
         matches = {
             "fddq_matched": False,
             "fret_matched": False,
             "shipment_linked": False,
+            "price_comparison": None,
         }
 
         awb = tracked_shipment.awb_number
@@ -688,6 +690,10 @@ class TrackingService:
                 logger.info(f"Matched FDDQ {fddq.invoice_number} to tracked AWB {awb}")
 
         # Match FRET invoice (via AWB entries)
+        fret_just_matched = False
+        actual_amount_usd = None
+        fret_invoice_number = None
+
         if not tracked_shipment.fret_invoice_id:
             awb_entry = db.query(AwbEntry).filter(
                 AwbEntry.awb_number == awb
@@ -700,6 +706,9 @@ class TrackingService:
                     tracked_shipment.fret_matched_at = datetime.utcnow()
                     matches["fret_matched"] = True
                     matches["fret_invoice_number"] = fret.invoice_number
+                    fret_just_matched = True
+                    fret_invoice_number = fret.invoice_number
+                    actual_amount_usd = float(awb_entry.total_amount) if awb_entry.total_amount else None
                     logger.info(f"Matched FRET {fret.invoice_number} to tracked AWB {awb}")
 
         # Link to unified Shipment record
@@ -713,6 +722,57 @@ class TrackingService:
                 matches["shipment_linked"] = True
                 matches["shipment_id"] = shipment.id
                 logger.info(f"Linked Shipment {shipment.id} to tracked AWB {awb}")
+
+        # Price comparison for outgoing shipments when FRET is matched
+        if fret_just_matched and tracked_shipment.shipment_type == "outgoing":
+            quote_amount = tracked_shipment.quote_amount_usd
+
+            # Also check the linked Shipment for quote amount
+            if not quote_amount and tracked_shipment.shipment_id:
+                shipment = db.query(Shipment).filter(
+                    Shipment.id == tracked_shipment.shipment_id
+                ).first()
+                if shipment and shipment.quote_amount_usd:
+                    quote_amount = shipment.quote_amount_usd
+
+            if quote_amount and actual_amount_usd:
+                quote_float = float(quote_amount)
+                difference = actual_amount_usd - quote_float
+                diff_percent = (difference / quote_float * 100) if quote_float else 0
+
+                matches["price_comparison"] = {
+                    "quote_amount_usd": quote_float,
+                    "actual_amount_usd": actual_amount_usd,
+                    "difference_usd": round(difference, 2),
+                    "difference_percent": round(diff_percent, 1),
+                }
+
+                # Notify if there's a significant difference (> 1% or > $5)
+                if abs(difference) > 5 or abs(diff_percent) > 1:
+                    logger.info(
+                        f"[PRICE-CHECK] AWB {awb}: Quote {quote_float:.2f} USD vs Actual {actual_amount_usd:.2f} USD "
+                        f"(diff: {difference:+.2f} USD, {diff_percent:+.1f}%)"
+                    )
+
+                    # Send push notification
+                    try:
+                        await push_service.notify_price_discrepancy(
+                            db=db,
+                            awb_number=awb,
+                            quote_amount_usd=quote_float,
+                            actual_amount_usd=actual_amount_usd,
+                            invoice_number=fret_invoice_number,
+                            shipment_type="outgoing"
+                        )
+                    except Exception as e:
+                        logger.warning(f"[PRICE-CHECK] Failed to send notification: {e}")
+
+                    matches["price_discrepancy_notified"] = True
+                else:
+                    logger.info(
+                        f"[PRICE-CHECK] AWB {awb}: Price matches within tolerance "
+                        f"(Quote: {quote_float:.2f}, Actual: {actual_amount_usd:.2f})"
+                    )
 
         # Check if fully processed
         if tracked_shipment.tracking_status == "delivered":

@@ -1068,6 +1068,503 @@ class PdfParser:
             return "IB"
         return "OTHER"
 
+    @staticmethod
+    def parse_shipping_receipt(pdf_path: str) -> dict:
+        """
+        Parse a DHL shipping receipt (Reçu d'expédition) PDF.
+
+        These are the receipts generated when creating a shipment on MyDHL+.
+        They contain estimated pricing that can be compared with actual invoice amounts.
+
+        Extracts:
+        - awb_number: N° de bordereau (10 digits)
+        - ship_date: Date de l'envoi
+        - estimated_delivery: Date de livraison estimée
+        - estimated_rate_usd: Tarif estimé (USD)
+        - origin info: shipper name, address, city, country
+        - destination info: consignee name, address, city, country
+        - weight_actual: Poids total
+        - weight_volumetric: Poids volumétrique
+        - weight_billable: Poids facturable
+        - insured_value_usd: Montant assuré
+        - declared_value_usd: Valeur déclarée
+        - service_type: Express Worldwide, etc.
+        - description: Description du contenu
+        """
+        result = {
+            "awb_number": None,
+            "ship_date": None,
+            "estimated_delivery": None,
+            "estimated_rate_usd": None,
+            "shipper_name": None,
+            "shipper_address": None,
+            "shipper_city": None,
+            "shipper_country": None,
+            "consignee_name": None,
+            "consignee_address": None,
+            "consignee_city": None,
+            "consignee_country": None,
+            "weight_actual": None,
+            "weight_volumetric": None,
+            "weight_billable": None,
+            "insured_value_usd": None,
+            "declared_value_usd": None,
+            "service_type": None,
+            "pieces": None,
+            "description": None,
+            "incoterm": None,
+        }
+
+        try:
+            logger.info(f"[RECEIPT] Parsing shipping receipt: {pdf_path}")
+
+            # Extract text from PDF
+            full_text = ""
+            try:
+                doc = fitz.open(pdf_path)
+                for page in doc:
+                    full_text += page.get_text() + "\n"
+                doc.close()
+            except Exception as e:
+                logger.warning(f"[RECEIPT] PyMuPDF failed, falling back to pdfplumber: {e}")
+                with pdfplumber.open(pdf_path) as pdf:
+                    for page in pdf.pages:
+                        full_text += (page.extract_text() or "") + "\n"
+
+            # Fix doubled characters if needed
+            full_text = _fix_doubled_text(full_text)
+            logger.debug(f"[RECEIPT] Full text:\n{full_text[:2000]}")
+
+            # ============ AWB NUMBER ============
+            # N° de bordereau: 1179837223 or Numéro de bordereau
+            # Handle both same-line and multi-line formats
+            awb_patterns = [
+                r"N[°o]\s*de\s*bordereau\s*[:\s]*(\d{10})",
+                r"Num[ée]ro\s*de\s*bordereau\s*[:\s]*(\d{10})",
+                r"Waybill\s*(?:Number|No\.?)[:\s]*(\d{10})",
+                # Multi-line: label on one line, value on next
+                r"N[°o]\s*de\s*bordereau\s*:\s*\n\s*(\d{10})",
+            ]
+            for pattern in awb_patterns:
+                match = re.search(pattern, full_text, re.IGNORECASE | re.MULTILINE)
+                if match:
+                    result["awb_number"] = match.group(1)
+                    logger.info(f"[RECEIPT] AWB: {result['awb_number']}")
+                    break
+
+            # Fallback: look for 10-digit number after "bordereau" line
+            if not result["awb_number"]:
+                lines = full_text.split('\n')
+                for i, line in enumerate(lines):
+                    if 'bordereau' in line.lower() and i + 1 < len(lines):
+                        next_line = lines[i + 1].strip()
+                        if re.match(r'^\d{10}$', next_line):
+                            result["awb_number"] = next_line
+                            logger.info(f"[RECEIPT] AWB (fallback): {result['awb_number']}")
+                            break
+
+            # ============ SHIP DATE ============
+            # Date de l'envoi: 2026-01-20 or Date of Shipment
+            date_patterns = [
+                r"Date\s*de\s*l['\u2019]?\s*envoi\s*[:\s]*(\d{4}-\d{2}-\d{2})",
+                r"Date\s*de\s*l['\u2019]?\s*envoi\s*[:\s]*(\d{2}/\d{2}/\d{4})",
+                r"Date\s*of\s*Shipment\s*[:\s]*(\d{4}-\d{2}-\d{2})",
+                r"Date\s*of\s*Shipment\s*[:\s]*(\d{2}/\d{2}/\d{4})",
+            ]
+            for pattern in date_patterns:
+                match = re.search(pattern, full_text, re.IGNORECASE)
+                if match:
+                    date_str = match.group(1)
+                    try:
+                        if "-" in date_str:
+                            result["ship_date"] = datetime.strptime(date_str, "%Y-%m-%d").date()
+                        else:
+                            result["ship_date"] = datetime.strptime(date_str, "%d/%m/%Y").date()
+                        logger.info(f"[RECEIPT] Ship date: {result['ship_date']}")
+                    except ValueError:
+                        pass
+                    break
+
+            # Fallback for multi-line format: look for date after "envoi" line
+            if not result["ship_date"]:
+                lines = full_text.split('\n')
+                for i, line in enumerate(lines):
+                    if 'envoi' in line.lower() and 'date' in line.lower() and i + 1 < len(lines):
+                        next_line = lines[i + 1].strip()
+                        # Try YYYY-MM-DD format
+                        date_match = re.match(r'^(\d{4}-\d{2}-\d{2})$', next_line)
+                        if date_match:
+                            try:
+                                result["ship_date"] = datetime.strptime(date_match.group(1), "%Y-%m-%d").date()
+                                logger.info(f"[RECEIPT] Ship date (fallback): {result['ship_date']}")
+                            except ValueError:
+                                pass
+                            break
+                        # Try DD/MM/YYYY format
+                        date_match = re.match(r'^(\d{2}/\d{2}/\d{4})$', next_line)
+                        if date_match:
+                            try:
+                                result["ship_date"] = datetime.strptime(date_match.group(1), "%d/%m/%Y").date()
+                                logger.info(f"[RECEIPT] Ship date (fallback): {result['ship_date']}")
+                            except ValueError:
+                                pass
+                            break
+
+            # ============ ESTIMATED DELIVERY ============
+            # Date de livraison estimée: Thursday, 22 Jan, 2026
+            delivery_patterns = [
+                r"Date\s*de\s*livraison\s*estim[ée]e\s*[:\s]*(?:\w+,\s*)?(\d{1,2}\s+\w+,?\s*\d{4})",
+                r"Estimated\s*Delivery\s*Date\s*[:\s]*(?:\w+,\s*)?(\d{1,2}\s+\w+,?\s*\d{4})",
+            ]
+            for pattern in delivery_patterns:
+                match = re.search(pattern, full_text, re.IGNORECASE)
+                if match:
+                    date_str = match.group(1).replace(",", "")
+                    # Parse "22 Jan 2026" format
+                    try:
+                        result["estimated_delivery"] = datetime.strptime(date_str, "%d %b %Y").date()
+                        logger.info(f"[RECEIPT] Estimated delivery: {result['estimated_delivery']}")
+                    except ValueError:
+                        try:
+                            result["estimated_delivery"] = datetime.strptime(date_str, "%d %B %Y").date()
+                            logger.info(f"[RECEIPT] Estimated delivery: {result['estimated_delivery']}")
+                        except ValueError:
+                            pass
+                    break
+
+            # ============ ESTIMATED RATE ============
+            # Tarif estimé: 209.72 USD or Estimated Rate
+            rate_patterns = [
+                r"Tarif\s*estim[ée]\s*[:\s]*([\d\s,\.]+)\s*USD",
+                r"Estimated\s*Rate\s*[:\s]*([\d\s,\.]+)\s*USD",
+            ]
+            for pattern in rate_patterns:
+                match = re.search(pattern, full_text, re.IGNORECASE)
+                if match:
+                    amount = _parse_amount(match.group(1))
+                    if amount and amount < 50000:  # Sanity check
+                        result["estimated_rate_usd"] = amount
+                        logger.info(f"[RECEIPT] Estimated rate: {result['estimated_rate_usd']} USD")
+                    break
+
+            # ============ DECLARED VALUE ============
+            # Valeur déclarée: 380.00 USD
+            declared_patterns = [
+                r"Valeur\s*d[ée]clar[ée]e\s*[:\s]*([\d\s,\.]+)\s*USD",
+                r"Declared\s*Value\s*[:\s]*([\d\s,\.]+)\s*USD",
+            ]
+            for pattern in declared_patterns:
+                match = re.search(pattern, full_text, re.IGNORECASE)
+                if match:
+                    amount = _parse_amount(match.group(1))
+                    if amount:
+                        result["declared_value_usd"] = amount
+                        logger.info(f"[RECEIPT] Declared value: {result['declared_value_usd']} USD")
+                    break
+
+            # ============ INSURED VALUE ============
+            # Montant assuré: 380.00 USD
+            insured_patterns = [
+                r"Montant\s*assur[ée]\s*[:\s]*([\d\s,\.]+)\s*USD",
+                r"Insured\s*(?:Amount|Value)\s*[:\s]*([\d\s,\.]+)\s*USD",
+            ]
+            for pattern in insured_patterns:
+                match = re.search(pattern, full_text, re.IGNORECASE)
+                if match:
+                    amount = _parse_amount(match.group(1))
+                    if amount:
+                        result["insured_value_usd"] = amount
+                        logger.info(f"[RECEIPT] Insured value: {result['insured_value_usd']} USD")
+                    break
+
+            # ============ SERVICE TYPE ============
+            # Service: EXPRESS WORLDWIDE
+            service_patterns = [
+                r"Service\s*[:\s]*([A-Z][A-Z\s]+(?:WORLDWIDE|EXPRESS|DOCUMENT|FREIGHT))",
+                r"Service\s*[:\s]*(EXPRESS\s+\w+)",
+            ]
+            for pattern in service_patterns:
+                match = re.search(pattern, full_text, re.IGNORECASE)
+                if match:
+                    result["service_type"] = match.group(1).strip()
+                    logger.info(f"[RECEIPT] Service: {result['service_type']}")
+                    break
+
+            # ============ WEIGHTS ============
+            # Poids total: 5.95lbs, Poids volumétrique: 21.48lbs, Poids facturable: 22.00lbs
+            weight_actual_match = re.search(r"Poids\s*total\s*[:\s]*([\d,\.]+)\s*(?:lbs?|kg)", full_text, re.IGNORECASE)
+            if weight_actual_match:
+                result["weight_actual"] = _parse_amount(weight_actual_match.group(1))
+
+            weight_vol_match = re.search(r"Poids\s*volum[ée]trique\s*[:\s]*([\d,\.]+)\s*(?:lbs?|kg)", full_text, re.IGNORECASE)
+            if weight_vol_match:
+                result["weight_volumetric"] = _parse_amount(weight_vol_match.group(1))
+
+            weight_bill_match = re.search(r"Poids\s*facturable\s*[:\s]*([\d,\.]+)\s*(?:lbs?|kg)", full_text, re.IGNORECASE)
+            if weight_bill_match:
+                result["weight_billable"] = _parse_amount(weight_bill_match.group(1))
+
+            # ============ PIECES ============
+            # Nombre de colis: 1
+            pieces_match = re.search(r"Nombre\s*de\s*colis\s*[:\s]*(\d+)", full_text, re.IGNORECASE)
+            if pieces_match:
+                result["pieces"] = int(pieces_match.group(1))
+
+            # ============ INCOTERM ============
+            # Incoterm: DAP
+            incoterm_match = re.search(r"Incoterm\s*[:\s]*(\w+)", full_text, re.IGNORECASE)
+            if incoterm_match:
+                result["incoterm"] = incoterm_match.group(1).upper()
+
+            # ============ DESCRIPTION ============
+            # Description du contenu: handbag
+            desc_patterns = [
+                r"Description\s*du\s*contenu\s*[:\s]*([^\n]+)",
+                r"Content\s*Description\s*[:\s]*([^\n]+)",
+            ]
+            for pattern in desc_patterns:
+                match = re.search(pattern, full_text, re.IGNORECASE)
+                if match:
+                    result["description"] = match.group(1).strip()
+                    logger.info(f"[RECEIPT] Description: {result['description']}")
+                    break
+
+            # ============ ORIGIN (SHIPPER) ============
+            # Origine de l'envoi section
+            origin_match = re.search(
+                r"Origine\s*de\s*l['\u2019]?\s*envoi\s*(.*?)(?:Destination|D[ée]tails)",
+                full_text,
+                re.DOTALL | re.IGNORECASE
+            )
+            if origin_match:
+                origin_text = origin_match.group(1).strip()
+                origin_lines = [l.strip() for l in origin_text.split('\n') if l.strip()]
+                if len(origin_lines) >= 2:
+                    result["shipper_name"] = origin_lines[0]
+                    # Look for country in last non-empty lines
+                    for i, line in enumerate(origin_lines[1:]):
+                        if '@' in line or '+' in line:
+                            continue  # Skip email/phone
+                        if result["shipper_address"] is None:
+                            result["shipper_address"] = line
+                        elif any(c in line.upper() for c in ['FRANCE', 'USA', 'BARTHELEMY', 'AMERICA', 'UNITED']):
+                            result["shipper_country"] = line
+                        elif re.match(r'^\d{5}', line):
+                            result["shipper_city"] = line
+
+            # ============ DESTINATION (CONSIGNEE) ============
+            # Destination de l'envoi section
+            dest_match = re.search(
+                r"Destination\s*de\s*l['\u2019]?\s*envoi\s*(.*?)(?:D[ée]tails|Informations)",
+                full_text,
+                re.DOTALL | re.IGNORECASE
+            )
+            if dest_match:
+                dest_text = dest_match.group(1).strip()
+                dest_lines = [l.strip() for l in dest_text.split('\n') if l.strip()]
+                if len(dest_lines) >= 2:
+                    result["consignee_name"] = dest_lines[0]
+                    for i, line in enumerate(dest_lines[1:]):
+                        if '@' in line or line.startswith('+'):
+                            continue  # Skip email/phone
+                        if result["consignee_address"] is None:
+                            result["consignee_address"] = line
+                        elif any(c in line.upper() for c in ['FRANCE', 'USA', 'AMERICA', 'UNITED', 'STATES']):
+                            result["consignee_country"] = line
+                        elif re.match(r'^\d{5}', line):
+                            result["consignee_city"] = line
+
+            # ============ COLUMN-BASED PARSER ============
+            # The PDF has labels in one column, values in another column
+            # They appear as: Label1, Label2, ... LabelN, Value1, Value2, ... ValueN
+            lines = [l.strip() for l in full_text.split('\n') if l.strip()]
+
+            # Find "Détails de l'envoi" section - labels then values
+            detail_labels = []
+            detail_values = []
+            in_details = False
+            collecting_labels = True
+
+            for i, line in enumerate(lines):
+                if "Détails de l'envoi" in line or "Détails de l\u2019envoi" in line:
+                    in_details = True
+                    collecting_labels = True
+                    continue
+                elif "Informations internationales" in line or "Facturation" in line:
+                    in_details = False
+                    continue
+
+                if in_details:
+                    # Labels end with ":" and values don't
+                    if line.endswith(':'):
+                        if not collecting_labels:
+                            # We've moved past labels, stop collecting
+                            in_details = False
+                            continue
+                        detail_labels.append(line[:-1])  # Remove trailing ":"
+                    else:
+                        collecting_labels = False
+                        detail_values.append(line)
+
+            # Map labels to values (1:1 correspondence)
+            label_field_map = {
+                "Date de l'envoi": "ship_date",
+                "N° de bordereau": "awb_number",
+                "Service": "service_type",
+                "Nombre de colis": "pieces",
+                "Poids total": "weight_actual",
+                "Poids volumétrique": "weight_volumetric",
+                "Poids facturable": "weight_billable",
+                "Montant assuré": "insured_value_usd",
+                "Incoterm": "incoterm",
+            }
+
+            for idx, label in enumerate(detail_labels):
+                if idx >= len(detail_values):
+                    break
+                value = detail_values[idx]
+                field_name = label_field_map.get(label)
+
+                if not field_name or result.get(field_name):
+                    continue
+
+                if field_name == "awb_number" and re.match(r'^\d{10}$', value):
+                    result["awb_number"] = value
+                    logger.info(f"[RECEIPT] AWB (column): {value}")
+                elif field_name == "ship_date":
+                    try:
+                        if "-" in value:
+                            result["ship_date"] = datetime.strptime(value, "%Y-%m-%d").date()
+                        else:
+                            result["ship_date"] = datetime.strptime(value, "%d/%m/%Y").date()
+                        logger.info(f"[RECEIPT] Ship date (column): {result['ship_date']}")
+                    except ValueError:
+                        pass
+                elif field_name == "service_type":
+                    result["service_type"] = value
+                elif field_name == "pieces":
+                    try:
+                        result["pieces"] = int(value)
+                    except ValueError:
+                        pass
+                elif field_name in ("weight_actual", "weight_volumetric", "weight_billable"):
+                    weight_match = re.match(r'^([\d,\.]+)\s*(?:lbs?|kg)?', value, re.IGNORECASE)
+                    if weight_match:
+                        result[field_name] = _parse_amount(weight_match.group(1))
+                elif field_name == "insured_value_usd":
+                    amount_match = re.match(r'^([\d,\.]+)\s*USD', value, re.IGNORECASE)
+                    if amount_match:
+                        result[field_name] = _parse_amount(amount_match.group(1))
+                elif field_name == "incoterm" and re.match(r'^[A-Z]{3,4}$', value):
+                    result["incoterm"] = value
+
+            # ============ INTERNATIONAL INFO SECTION ============
+            # Parse "Informations internationales" section for delivery date, declared value
+            intl_labels = []
+            intl_values = []
+            in_intl = False
+            collecting_labels = True
+
+            for line in lines:
+                if "Informations internationales" in line:
+                    in_intl = True
+                    collecting_labels = True
+                    continue
+                elif "Facturation" in line:
+                    in_intl = False
+                    continue
+
+                if in_intl:
+                    if line.endswith(':'):
+                        if not collecting_labels:
+                            in_intl = False
+                            continue
+                        intl_labels.append(line[:-1])
+                    else:
+                        collecting_labels = False
+                        intl_values.append(line)
+
+            intl_field_map = {
+                "Valeur déclarée": "declared_value_usd",
+                "Date de livraison estimée": "estimated_delivery",
+            }
+
+            for idx, label in enumerate(intl_labels):
+                if idx >= len(intl_values):
+                    break
+                value = intl_values[idx]
+                field_name = intl_field_map.get(label)
+
+                if not field_name or result.get(field_name):
+                    continue
+
+                if field_name == "declared_value_usd":
+                    amount_match = re.match(r'^([\d,\.]+)\s*USD', value, re.IGNORECASE)
+                    if amount_match:
+                        result["declared_value_usd"] = _parse_amount(amount_match.group(1))
+                elif field_name == "estimated_delivery":
+                    # Parse "Thursday, 22 Jan, 2026" format
+                    date_match = re.match(r'(?:\w+,\s*)?(\d{1,2})\s+(\w+),?\s*(\d{4})', value)
+                    if date_match:
+                        day, month, year = date_match.groups()
+                        try:
+                            result["estimated_delivery"] = datetime.strptime(
+                                f"{day} {month} {year}", "%d %b %Y"
+                            ).date()
+                            logger.info(f"[RECEIPT] Est. delivery (column): {result['estimated_delivery']}")
+                        except ValueError:
+                            pass
+
+            # ============ EXTRACT SHIPPER/CONSIGNEE FROM STRUCTURE ============
+            # Parse "Origine de l'envoi" and "Destination de l'envoi" sections
+            in_origin = False
+            in_destination = False
+            origin_lines = []
+            dest_lines = []
+
+            for line in lines:
+                if "Origine de l'envoi" in line or "Origine de l\u2019envoi" in line:
+                    in_origin = True
+                    in_destination = False
+                    continue
+                elif "Destination de l'envoi" in line or "Destination de l\u2019envoi" in line:
+                    in_origin = False
+                    in_destination = True
+                    continue
+                elif "Détails de l'envoi" in line or "Détails de l\u2019envoi" in line:
+                    in_origin = False
+                    in_destination = False
+                    continue
+
+                if in_origin:
+                    origin_lines.append(line)
+                elif in_destination:
+                    dest_lines.append(line)
+
+            # Parse origin (shipper) - the company info
+            if origin_lines and not result.get('shipper_name'):
+                result['shipper_name'] = origin_lines[0]
+                if len(origin_lines) > 1:
+                    result['shipper_address'] = origin_lines[1]
+
+            # Parse destination (consignee) - the customer
+            if dest_lines and not result.get('consignee_name'):
+                result['consignee_name'] = dest_lines[0]
+                if len(dest_lines) > 1:
+                    result['consignee_address'] = dest_lines[1]
+                for dl in dest_lines:
+                    if any(c in dl for c in ['United States', 'France', 'America']):
+                        result['consignee_country'] = dl
+
+            logger.info(f"[RECEIPT] Parsing complete: AWB={result['awb_number']}, Rate={result['estimated_rate_usd']} USD")
+
+        except Exception as e:
+            logger.error(f"[RECEIPT] Error parsing shipping receipt {pdf_path}: {e}")
+            import traceback
+            traceback.print_exc()
+
+        return result
+
 
 def test_parser():
     """Test PDF parsing on sample files."""

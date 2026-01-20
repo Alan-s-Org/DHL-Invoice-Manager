@@ -198,6 +198,48 @@ class PushNotificationService:
             data={"awb": awb_number, "status": new_status, "url": "/tracking"}
         )
 
+    async def notify_price_discrepancy(
+        self,
+        db,
+        awb_number: str,
+        quote_amount_usd: float,
+        actual_amount_usd: float,
+        invoice_number: str,
+        shipment_type: str = "outgoing"
+    ) -> Dict[str, int]:
+        """
+        Send notification when there's a discrepancy between quoted and actual invoice amount.
+        """
+        difference = actual_amount_usd - quote_amount_usd
+        diff_percent = (difference / quote_amount_usd * 100) if quote_amount_usd else 0
+
+        if difference > 0:
+            emoji = ""
+            diff_text = f"+{difference:.2f} USD (+{diff_percent:.1f}%)"
+        else:
+            emoji = ""
+            diff_text = f"{difference:.2f} USD ({diff_percent:.1f}%)"
+
+        title = f"{emoji} Ecart de prix detecte"
+        body = f"AWB {awb_number}: Estime {quote_amount_usd:.2f} USD vs Facture {actual_amount_usd:.2f} USD ({diff_text})"
+
+        return await self.send_to_all(
+            db=db,
+            title=title,
+            body=body,
+            notification_type="price_discrepancy",
+            tag=f"price-{awb_number}",
+            data={
+                "awb": awb_number,
+                "quote_amount_usd": quote_amount_usd,
+                "actual_amount_usd": actual_amount_usd,
+                "difference": difference,
+                "difference_percent": diff_percent,
+                "invoice_number": invoice_number,
+                "url": "/tracking"
+            }
+        )
+
     async def notify_new_invoices(
         self,
         db,

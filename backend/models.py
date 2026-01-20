@@ -385,6 +385,9 @@ class Shipment(Base):
     # For outgoing: quote amount charged to client (USD)
     quote_amount_usd = Column(Numeric(10, 2))
 
+    # Declared/insured value (from shipping receipt)
+    declared_value_usd = Column(Numeric(10, 2))
+
     # Metadata
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, onupdate=datetime.utcnow)
