@@ -49,6 +49,11 @@ class OdooClient:
         self._password = password or ODOO_PASSWORD
         PDF_STORAGE_PATH.mkdir(parents=True, exist_ok=True)
 
+        # Pool of additional pages for concurrent operations
+        self._page_pool: list[Page] = []
+        self._page_pool_lock = asyncio.Lock()
+        self._max_concurrent_pages = 5  # Number of concurrent pages for detail fetching
+
         if not self._username or not self._password:
             raise ValueError("Odoo credentials required: provide username/password or set ODOO_USER/ODOO_PASSWORD env vars")
 
@@ -81,6 +86,14 @@ class OdooClient:
     async def disconnect(self):
         """Close browser connection."""
         logger.info("[ODOO] Disconnecting...")
+        # Close pooled pages first
+        for page in self._page_pool:
+            try:
+                await page.close()
+            except Exception as e:
+                logger.warning(f"[ODOO] Error closing pooled page: {e}")
+        self._page_pool = []
+
         if self.browser:
             try:
                 await self.browser.close()
@@ -106,6 +119,264 @@ class OdooClient:
             logger.warning("[ODOO] Connection lost, reconnecting...")
             await self.disconnect()
             await self.connect()
+
+    async def _create_authenticated_page(self) -> Page:
+        """Create a new page that shares the browser context (cookies/session)."""
+        if not self.browser:
+            raise RuntimeError("Browser not initialized")
+        new_page = await self.browser.new_page()
+        new_page.set_default_timeout(DEFAULT_TIMEOUT)
+        return new_page
+
+    async def _get_page_from_pool(self) -> Page:
+        """Get a page from the pool or create a new one."""
+        async with self._page_pool_lock:
+            if self._page_pool:
+                return self._page_pool.pop()
+            return await self._create_authenticated_page()
+
+    async def _return_page_to_pool(self, page: Page):
+        """Return a page to the pool for reuse."""
+        async with self._page_pool_lock:
+            if len(self._page_pool) < self._max_concurrent_pages:
+                self._page_pool.append(page)
+            else:
+                await page.close()
+
+    async def get_invoice_details_concurrent(
+        self,
+        odoo_ids: list[int],
+        progress_callback=None
+    ) -> dict[int, dict]:
+        """
+        Fetch invoice details for multiple invoices CONCURRENTLY using multiple pages.
+        This is MUCH faster than fetching one by one.
+
+        Args:
+            odoo_ids: List of Odoo invoice IDs to fetch
+            progress_callback: Optional async callback(completed, total) for progress updates
+
+        Returns:
+            Dict mapping odoo_id -> details dict
+        """
+        if not odoo_ids:
+            return {}
+
+        results = {}
+        total = len(odoo_ids)
+        completed = 0
+        semaphore = asyncio.Semaphore(self._max_concurrent_pages)
+
+        async def fetch_one(odoo_id: int) -> tuple[int, dict]:
+            nonlocal completed
+            self._check_cancel()
+            page = await self._get_page_from_pool()
+            try:
+                details = await self._get_invoice_details_with_page(page, odoo_id)
+                completed += 1
+                if progress_callback:
+                    await progress_callback(completed, total)
+                return odoo_id, details
+            finally:
+                await self._return_page_to_pool(page)
+
+        async def fetch_with_semaphore(odoo_id: int) -> tuple[int, dict]:
+            async with semaphore:
+                return await fetch_one(odoo_id)
+
+        tasks = [fetch_with_semaphore(oid) for oid in odoo_ids]
+        task_results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        for result in task_results:
+            if isinstance(result, Exception):
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
+                logger.error(f"[ODOO] Detail fetch error: {result}")
+                continue
+            odoo_id, details = result
+            results[odoo_id] = details
+
+        return results
+
+    async def _get_invoice_details_with_page(self, page: Page, odoo_id: int) -> dict:
+        """Get invoice details using a specific page (for concurrent fetching)."""
+        self._check_cancel()
+
+        url = f"{ODOO_URL}/my/invoices/{odoo_id}"
+
+        # Navigate with retry logic
+        for attempt in range(MAX_RETRIES):
+            self._check_cancel()
+            try:
+                await page.goto(url, timeout=PAGE_LOAD_TIMEOUT)
+                await page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_TIMEOUT)
+                break
+            except PlaywrightTimeout:
+                logger.warning(f"[ODOO] Timeout loading invoice {odoo_id} (attempt {attempt + 1}/{MAX_RETRIES})")
+                if attempt < MAX_RETRIES - 1:
+                    await asyncio.sleep(RETRY_DELAY * (attempt + 1))
+            except Exception as e:
+                logger.error(f"[ODOO] Error loading invoice {odoo_id}: {e}")
+                if attempt == MAX_RETRIES - 1:
+                    return {"odoo_id": odoo_id, "error": str(e)}
+                await asyncio.sleep(RETRY_DELAY * (attempt + 1))
+        else:
+            return {"odoo_id": odoo_id, "error": "Failed to load page after retries"}
+
+        # Parse details (same logic as get_invoice_details but using provided page)
+        details = {
+            "odoo_id": odoo_id,
+            "documents": [],
+            "line_items": [],
+            "status": None,
+            "amount_total": None,
+            "amount_untaxed": None,
+            "amount_tax": None,
+            "currency": "EUR",
+            "partner_name": None,
+            "payment_state": None,
+            "access_token": None,
+        }
+
+        # Extract access_token
+        current_url = page.url
+        token_match = re.search(r"access_token=([a-f0-9-]+)", current_url)
+        if token_match:
+            details["access_token"] = token_match.group(1)
+        else:
+            try:
+                page_content = await page.content()
+                token_patterns = [
+                    r'access_token=([a-f0-9-]{36})',
+                    r'"access_token":\s*"([a-f0-9-]{36})"',
+                    r"'access_token':\s*'([a-f0-9-]{36})'",
+                ]
+                for pattern in token_patterns:
+                    match = re.search(pattern, page_content)
+                    if match:
+                        details["access_token"] = match.group(1)
+                        break
+            except Exception as e:
+                logger.warning(f"[ODOO] Could not extract access_token: {e}")
+
+        # Get page text for pattern matching
+        page_text = await page.inner_text("body")
+
+        header = await page.query_selector(".card-header, .o_portal_sidebar, #portal_sidebar")
+        if header:
+            header_text = await header.inner_text()
+            page_text = header_text + "\n" + page_text
+
+        # Extract sequence number (FRET)
+        seq_match = re.search(r"(SBHIR\d+)", page_text)
+        if seq_match:
+            details["sequence_number"] = seq_match.group(1)
+
+        # Extract AWB (FDDQ)
+        awb_match = re.search(r"AWB[:\s]*(\d{10})", page_text, re.IGNORECASE)
+        if awb_match:
+            details["awb_number"] = awb_match.group(1)
+
+        # DDQ reference
+        ddq_match = re.search(r"(DDQ\d+-\d+)", page_text)
+        if ddq_match:
+            details["ddq_reference"] = ddq_match.group(1)
+
+        # Payment status
+        status_selectors = [
+            ".o_portal_sidebar .badge",
+            "#portal_sidebar .badge",
+            ".card-header .badge",
+            "span.badge",
+            ".o_payment_state",
+        ]
+        for selector in status_selectors:
+            status_elem = await page.query_selector(selector)
+            if status_elem:
+                status_text = await status_elem.inner_text()
+                details["payment_state"] = status_text.strip()
+                details["status"] = self._parse_status(status_text)
+                break
+
+        # Amounts
+        total_patterns = [
+            (r"Total\s*[:\s]*([€\d\s,\.]+)", "amount_total"),
+            (r"Montant\s+Total\s*[:\s]*([€\d\s,\.]+)", "amount_total"),
+            (r"Total\s+TTC\s*[:\s]*([€\d\s,\.]+)", "amount_total"),
+            (r"Total\s+HT\s*[:\s]*([€\d\s,\.]+)", "amount_untaxed"),
+            (r"Sous-?total\s*[:\s]*([€\d\s,\.]+)", "amount_untaxed"),
+            (r"TVA\s*[:\s]*([€\d\s,\.]+)", "amount_tax"),
+            (r"Taxes?\s*[:\s]*([€\d\s,\.]+)", "amount_tax"),
+        ]
+        for pattern, field in total_patterns:
+            match = re.search(pattern, page_text, re.IGNORECASE)
+            if match and details[field] is None:
+                amount = self._parse_amount(match.group(1))
+                if amount is not None:
+                    details[field] = amount
+
+        # Partner name
+        partner_patterns = [
+            r"Client\s*[:\s]*([^\n]+)",
+            r"Facturé\s+à\s*[:\s]*([^\n]+)",
+            r"Destinataire\s*[:\s]*([^\n]+)",
+        ]
+        for pattern in partner_patterns:
+            match = re.search(pattern, page_text, re.IGNORECASE)
+            if match:
+                details["partner_name"] = match.group(1).strip()
+                break
+
+        # Documents
+        doc_selectors = [
+            'a[href*="/web/content/"]',
+            'a[href*="/documents/"]',
+            'a.o_download',
+            'a[download]',
+            '.o_portal_chatter_attachment a',
+            '.o_attachment a',
+        ]
+        doc_links = []
+        for selector in doc_selectors:
+            links = await page.query_selector_all(selector)
+            if links:
+                doc_links.extend(links)
+
+        seen_hrefs = set()
+        unique_links = []
+        for link in doc_links:
+            href = await link.get_attribute("href")
+            if href and href not in seen_hrefs:
+                seen_hrefs.add(href)
+                unique_links.append(link)
+
+        for link in unique_links:
+            doc_name = await link.inner_text()
+            doc_href = await link.get_attribute("href")
+            if doc_name and doc_href:
+                doc_name_clean = doc_name.strip()
+                doc_name_lower = doc_name_clean.lower()
+
+                if "OB_" in doc_name_clean or "OB " in doc_name_clean:
+                    doc_type = "OB"
+                elif "IB_" in doc_name_clean or "IB " in doc_name_clean:
+                    doc_type = "IB"
+                elif "declaration" in doc_name_lower:
+                    doc_type = "Declaration DDQ"
+                elif "invoice" in doc_name_lower:
+                    doc_type = "Facture"
+                elif "awb" in doc_name_lower:
+                    doc_type = "AWB"
+                else:
+                    doc_type = "Autre"
+
+                details["documents"].append({
+                    "name": doc_name_clean,
+                    "url": doc_href,
+                    "type": doc_type
+                })
+
+        return details
 
     async def _safe_goto(self, url: str, retries: int = MAX_RETRIES) -> bool:
         """Navigate to URL with retry logic and timeout."""

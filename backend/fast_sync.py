@@ -271,48 +271,27 @@ async def fast_sync_fret(
         logger.info(f"[FRET] Toutes les {stats['skipped']} factures existantes ont deja leurs PDFs - rien a faire")
         return stats
 
-    # Phase 2: Fetch details ONLY for new invoices and those missing PDFs
-    logger.info(f"[FRET] Fetching details for {len(invoices_to_fetch)} invoices ({stats['new']} new, {len(needs_pdf_map)} need PDF)... Skipping {stats['skipped']} complete invoices.")
+    # Phase 2: Fetch details CONCURRENTLY using multiple pages
+    logger.info(f"[FRET] Fetching details for {len(invoices_to_fetch)} invoices CONCURRENTLY ({stats['new']} new, {len(needs_pdf_map)} need PDF)... Skipping {stats['skipped']} complete invoices.")
 
-    async def fetch_details(odoo_id):
-        check_cancel()
-        try:
-            result = await asyncio.wait_for(
-                client.get_invoice_details(odoo_id),
-                timeout=DETAIL_FETCH_TIMEOUT
-            )
-            return odoo_id, result
-        except asyncio.TimeoutError:
-            logger.error(f"[TIMEOUT] Fetch details for FRET {odoo_id} timed out after {DETAIL_FETCH_TIMEOUT}s")
-            stats["errors"].append(f"Timeout fetching details for {odoo_id}")
-            return odoo_id, None
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            logger.error(f"[ERROR] Error fetching details for {odoo_id}: {e}\n{traceback.format_exc()}")
-            stats["errors"].append(f"Error fetching details for {odoo_id}: {str(e)}")
-            return odoo_id, None
+    stats["current_action"] = "Récupération détails factures"
+    await notify_progress(total_invoices)
 
-    logger.info(f"[FRET] Fetching details for {len(invoices_to_fetch)} invoices...")
-    detail_tasks = [
-        fetch_details(odoo_id)
-        for odoo_id in invoices_to_fetch.keys()
-        if odoo_id
-    ]
+    # Use concurrent detail fetching with multiple pages
+    odoo_ids_to_fetch = [oid for oid in invoices_to_fetch.keys() if oid]
 
-    detail_results = await asyncio.gather(*detail_tasks, return_exceptions=True)
+    async def detail_progress_callback(completed: int, total: int):
+        stats["current_action"] = f"Détails {completed}/{total}"
+        await notify_progress(total_invoices)
 
-    # Filter out exceptions
-    valid_results = []
-    for result in detail_results:
-        if isinstance(result, Exception):
-            if isinstance(result, asyncio.CancelledError):
-                raise result
-            logger.error(f"[ERROR] Detail fetch exception: {result}")
-            stats["errors"].append(str(result))
-        else:
-            valid_results.append(result)
-    detail_results = valid_results
+    detail_results_map = await client.get_invoice_details_concurrent(
+        odoo_ids_to_fetch,
+        progress_callback=detail_progress_callback
+    )
+
+    # Convert to list of tuples for compatibility with existing code
+    detail_results = [(odoo_id, details) for odoo_id, details in detail_results_map.items()]
+    logger.info(f"[FRET] Fetched details for {len(detail_results)} invoices")
 
     # Phase 3: Collect PDF download tasks (only for invoices that need them)
     for odoo_id, details in detail_results:
@@ -573,47 +552,27 @@ async def fast_sync_fddq(
         logger.info(f"[FDDQ] Toutes les {stats['skipped']} factures existantes sont completes - rien a faire")
         return stats
 
-    # Phase 2: Fetch details ONLY for new invoices and those needing data
-    logger.info(f"[FDDQ] Fetching details for {len(invoices_to_fetch)} invoices ({stats['new']} new, {len(needs_data_map)} need data)... Skipping {stats['skipped']} complete invoices.")
+    # Phase 2: Fetch details CONCURRENTLY using multiple pages
+    logger.info(f"[FDDQ] Fetching details for {len(invoices_to_fetch)} invoices CONCURRENTLY ({stats['new']} new, {len(needs_data_map)} need data)... Skipping {stats['skipped']} complete invoices.")
 
-    async def fetch_and_queue(odoo_id):
-        check_cancel()
-        try:
-            details = await asyncio.wait_for(
-                client.get_invoice_details(odoo_id),
-                timeout=DETAIL_FETCH_TIMEOUT
-            )
-            return odoo_id, details
-        except asyncio.TimeoutError:
-            logger.error(f"[TIMEOUT] Fetch details for FDDQ {odoo_id} timed out after {DETAIL_FETCH_TIMEOUT}s")
-            stats["errors"].append(f"Timeout fetching FDDQ details for {odoo_id}")
-            return odoo_id, None
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            logger.error(f"[ERROR] Error fetching FDDQ details for {odoo_id}: {e}")
-            stats["errors"].append(f"Error fetching FDDQ details for {odoo_id}: {str(e)}")
-            return odoo_id, None
+    stats["current_action"] = "Récupération détails factures"
+    await notify_progress(total_invoices)
 
-    detail_tasks = [
-        fetch_and_queue(odoo_id)
-        for odoo_id in invoices_to_fetch.keys()
-        if odoo_id
-    ]
+    # Use concurrent detail fetching with multiple pages
+    odoo_ids_to_fetch = [oid for oid in invoices_to_fetch.keys() if oid]
 
-    detail_results = await asyncio.gather(*detail_tasks, return_exceptions=True)
+    async def detail_progress_callback(completed: int, total: int):
+        stats["current_action"] = f"Détails {completed}/{total}"
+        await notify_progress(total_invoices)
 
-    # Filter out exceptions
-    valid_results = []
-    for result in detail_results:
-        if isinstance(result, Exception):
-            if isinstance(result, asyncio.CancelledError):
-                raise result
-            logger.error(f"[ERROR] FDDQ detail fetch exception: {result}")
-            stats["errors"].append(str(result))
-        else:
-            valid_results.append(result)
-    detail_results = valid_results
+    detail_results_map = await client.get_invoice_details_concurrent(
+        odoo_ids_to_fetch,
+        progress_callback=detail_progress_callback
+    )
+
+    # Convert to list of tuples for compatibility with existing code
+    detail_results = [(odoo_id, details) for odoo_id, details in detail_results_map.items()]
+    logger.info(f"[FDDQ] Fetched details for {len(detail_results)} invoices")
 
     # Collect PDF download tasks (only for invoices that need them)
     for odoo_id, details in detail_results:
