@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useSearchParams } from 'react-router-dom'
-import { fetchShipmentsV2, updateShipment, addShipmentNote, deleteShipmentNote, fetchShipmentDetail, getFretPdfUrl, getDocumentPdfUrl } from '../api'
+import { useSearchParams, Link } from 'react-router-dom'
+import { fetchOutgoingShipments, updateShipment, addShipmentNote, deleteShipmentNote, fetchShipmentDetail, getFretPdfUrl, getDocumentPdfUrl } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import SyncButton from './SyncButton'
 import InvoiceLink from './InvoiceLink'
@@ -20,14 +20,14 @@ function OutgoingShipments() {
   const queryClient = useQueryClient()
   const status = searchParams.get('status') || ''
 
-  // Always fetch outgoing shipments only
+  // Fetch outgoing shipments including tracked ones without FRET yet
   const { data, isLoading } = useQuery({
     queryKey: ['outgoing-shipments', status, searchParams.get('search')],
     queryFn: () =>
-      fetchShipmentsV2({
+      fetchOutgoingShipments({
         status: status || undefined,
-        direction: 'outgoing',
         search: searchParams.get('search') || undefined,
+        include_tracked: true,
       }),
   })
 
@@ -193,11 +193,18 @@ function OutgoingShipments() {
 
       {/* Summary Cards */}
       {data && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           <div className="card p-4 text-center bg-blue-50 border-blue-200">
             <p className="text-xs text-blue-600 font-medium">ENVOIS</p>
             <p className="text-2xl font-bold text-blue-700">{data.total || 0}</p>
           </div>
+          {data.total_tracked_pending > 0 && (
+            <div className="card p-4 text-center bg-indigo-50 border-indigo-200">
+              <p className="text-xs text-indigo-600 font-medium">EN ATTENTE</p>
+              <p className="text-2xl font-bold text-indigo-700">{data.total_tracked_pending}</p>
+              <p className="text-xs text-indigo-500">Sans facture</p>
+            </div>
+          )}
           <div className="card p-4 text-center">
             <p className="text-xs text-gray-500">Clients</p>
             <p className="text-2xl font-bold">{clientNames.length}</p>
@@ -285,7 +292,14 @@ function OutgoingShipments() {
               {/* Client Shipments */}
               <div className="space-y-2">
                 {shipmentsByClient[clientName].map((shipment) => (
-                  <div key={shipment.id} className="card overflow-hidden border-l-4 border-l-blue-400">
+                  <div
+                    key={shipment.id}
+                    className={`card overflow-hidden border-l-4 ${
+                      shipment.is_tracked && !shipment.fret_costs?.length
+                        ? 'border-l-indigo-400 bg-indigo-50/30'
+                        : 'border-l-blue-400'
+                    }`}
+                  >
                     {/* Header */}
                     <div
                       className="p-4 cursor-pointer hover:bg-gray-50"
@@ -298,6 +312,26 @@ function OutgoingShipments() {
                             <span className="text-sm px-2 py-1 bg-gray-100 rounded font-medium">
                               → {shipment.destination || '?'}
                             </span>
+                            {/* Tracking status badge for tracked shipments */}
+                            {shipment.is_tracked && !shipment.fret_costs?.length && (
+                              <Link
+                                to={`/tracking?search=${shipment.awb_number}`}
+                                className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded bg-indigo-100 text-indigo-700 hover:bg-indigo-200 transition-colors"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+                                </svg>
+                                {shipment.tracking_status === 'delivered' ? 'Livre' :
+                                 shipment.tracking_status === 'in_transit' ? 'En transit' :
+                                 shipment.tracking_status === 'pending' ? 'En attente' : 'Suivi'}
+                              </Link>
+                            )}
+                            {shipment.is_tracked && !shipment.fret_costs?.length && (
+                              <span className="text-xs px-2 py-1 rounded bg-orange-100 text-orange-700">
+                                FRET en attente
+                              </span>
+                            )}
                             {shipment.is_ddq_only && (
                               <button
                                 onClick={(e) => {
@@ -463,12 +497,22 @@ function OutgoingShipments() {
 
                       {/* Cost summary - FRET only for outgoing */}
                       <div className="flex items-center gap-4 pt-3 border-t">
-                        <div className="flex items-center gap-2">
-                          <span className={`badge ${shipment.fret_status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
-                            FRET
-                          </span>
-                          <span className="font-medium">{formatCurrency(shipment.total_fret_eur)}</span>
-                        </div>
+                        {shipment.is_tracked && !shipment.fret_costs?.length ? (
+                          // Tracked shipment without invoice yet
+                          <div className="flex items-center gap-2">
+                            <span className="badge bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              Suivi
+                            </span>
+                            <span className="text-sm text-gray-500">Facture FRET non recue</span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            <span className={`badge ${shipment.fret_status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
+                              FRET
+                            </span>
+                            <span className="font-medium">{formatCurrency(shipment.total_fret_eur)}</span>
+                          </div>
+                        )}
                         {shipment.quote_amount_usd && (
                           <div className="flex items-center gap-2">
                             <span className="badge bg-green-50 text-green-700 border border-green-200">
@@ -479,8 +523,32 @@ function OutgoingShipments() {
                             </span>
                           </div>
                         )}
+                        {shipment.estimated_delivery && !shipment.actual_delivery && (
+                          <div className="flex items-center gap-1 text-sm text-gray-500">
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                            Livraison: {formatDate(shipment.estimated_delivery)}
+                          </div>
+                        )}
+                        {shipment.actual_delivery && (
+                          <div className="flex items-center gap-1 text-sm text-green-600">
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                            </svg>
+                            Livre le {formatDate(shipment.actual_delivery)}
+                          </div>
+                        )}
                         <div className="ml-auto">
-                          <span className="font-bold text-lg">{formatCurrency(shipment.total_fret_eur)}</span>
+                          {shipment.fret_costs?.length > 0 ? (
+                            <span className="font-bold text-lg">{formatCurrency(shipment.total_fret_eur)}</span>
+                          ) : shipment.quote_amount_usd ? (
+                            <span className="font-bold text-lg text-green-700">
+                              {new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'USD' }).format(shipment.quote_amount_usd)}
+                            </span>
+                          ) : (
+                            <span className="text-gray-400">-</span>
+                          )}
                         </div>
                       </div>
                     </div>

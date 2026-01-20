@@ -217,6 +217,17 @@ export const fetchShipmentsV2 = (params = {}) => {
   return fetchApi(`/v2/shipments${query ? `?${query}` : ''}`)
 }
 
+export const fetchOutgoingShipments = (params = {}) => {
+  const searchParams = new URLSearchParams()
+  if (params.status) searchParams.set('status', params.status)
+  if (params.search) searchParams.set('search', params.search)
+  if (params.include_tracked !== undefined) searchParams.set('include_tracked', params.include_tracked)
+  if (params.skip) searchParams.set('skip', params.skip)
+  if (params.limit) searchParams.set('limit', params.limit)
+  const query = searchParams.toString()
+  return fetchApi(`/v2/outgoing-shipments${query ? `?${query}` : ''}`)
+}
+
 export const fetchShipmentDetail = (id) => fetchApi(`/v2/shipments/${id}`)
 
 export const updateShipment = (id, data) =>

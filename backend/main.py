@@ -3963,6 +3963,221 @@ async def list_shipments(
     }
 
 
+@app.get("/api/v2/outgoing-shipments")
+async def list_outgoing_shipments(
+    status: Optional[str] = Query(None, description="Filter by status: paid, unpaid"),
+    search: Optional[str] = Query(None, description="Search AWB, client name"),
+    include_tracked: bool = Query(True, description="Include tracked shipments without invoice"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db)
+):
+    """
+    List outgoing shipments including tracked shipments without FRET invoice yet.
+    Combines Shipment (from invoices) and TrackedShipment (manual tracking).
+    """
+    result = []
+    tracked_awbs = set()
+
+    # First, get outgoing tracked shipments that don't have a linked shipment or FRET invoice yet
+    if include_tracked:
+        tracked_query = db.query(TrackedShipment).filter(
+            TrackedShipment.shipment_type == 'outgoing',
+            TrackedShipment.is_active == True
+        )
+
+        if search:
+            tracked_query = tracked_query.filter(
+                or_(
+                    TrackedShipment.awb_number.contains(search),
+                    TrackedShipment.label.contains(search),
+                    TrackedShipment.counterpart_name.contains(search)
+                )
+            )
+
+        tracked_shipments = tracked_query.order_by(desc(TrackedShipment.created_at)).all()
+
+        for ts in tracked_shipments:
+            # Skip if already has a FRET invoice (will be shown from Shipment)
+            if ts.fret_invoice_id:
+                continue
+
+            tracked_awbs.add(ts.awb_number)
+
+            # Check if there's already a matching shipment
+            existing_ship = db.query(Shipment).filter(
+                Shipment.awb_number == ts.awb_number,
+                Shipment.direction == 'outgoing'
+            ).first()
+
+            if existing_ship:
+                continue  # Will be shown from the Shipment query
+
+            # Status filter for tracked
+            if status == 'paid':
+                continue  # Tracked without invoice are never paid
+
+            result.append({
+                "id": f"tracked_{ts.id}",
+                "tracking_id": ts.id,
+                "is_tracked": True,
+                "awb_number": ts.awb_number,
+                "is_ddq_only": False,
+                "custom_name": ts.label,
+                "shipment_date": ts.created_at.strftime('%Y-%m-%d') if ts.created_at else None,
+                "origin": ts.origin,
+                "destination": ts.destination,
+                "origin_city": ts.origin_city,
+                "destination_city": ts.destination_city,
+                "direction": "outgoing",
+                "shipper_name": None,
+                "notes_count": 0,
+                "shipper_address": None,
+                "shipper_city": None,
+                "shipper_country": None,
+                "consignee_name": ts.counterpart_name,
+                "consignee_address": None,
+                "consignee_city": ts.destination_city,
+                "consignee_country": None,
+                "pieces": ts.pieces,
+                "weight_kg": float(ts.weight_kg) if ts.weight_kg else None,
+                "service_type": ts.service_type,
+                "description": ts.label,
+                "total_fret_usd": 0,
+                "total_fret_eur": 0,
+                "total_fddq_eur": 0,
+                "total_cost_eur": 0,
+                "quote_amount_usd": float(ts.quote_amount_usd) if ts.quote_amount_usd else None,
+                "fret_status": "pending",  # No invoice yet
+                "fddq_status": None,
+                "tracking_status": ts.tracking_status,
+                "tracking_status_detail": ts.tracking_status_detail,
+                "estimated_delivery": ts.estimated_delivery.isoformat() if ts.estimated_delivery else None,
+                "actual_delivery": ts.actual_delivery.isoformat() if ts.actual_delivery else None,
+                "receipt_pdf_path": ts.receipt_pdf_path,
+                "fret_costs": [],
+                "fddq_costs": [],
+            })
+
+    # Then get outgoing shipments from invoices
+    ship_query = db.query(Shipment).filter(Shipment.direction == 'outgoing')
+
+    if search:
+        ship_query = ship_query.filter(
+            or_(
+                Shipment.awb_number.contains(search),
+                Shipment.custom_name.contains(search),
+                Shipment.consignee_name.contains(search),
+                Shipment.destination.contains(search)
+            )
+        )
+
+    if status:
+        if status == "paid":
+            ship_query = ship_query.filter(
+                or_(Shipment.fret_status == "paid", Shipment.is_ddq_only == True)
+            )
+        elif status == "unpaid":
+            ship_query = ship_query.filter(
+                Shipment.fret_status != "paid",
+                Shipment.is_ddq_only != True
+            )
+
+    total_ships = ship_query.count()
+    shipments = ship_query.order_by(desc(Shipment.shipment_date)).offset(skip).limit(limit).all()
+
+    for ship in shipments:
+        costs = db.query(ShipmentCost).filter(ShipmentCost.shipment_id == ship.id).all()
+        fret_costs = [c for c in costs if c.cost_type == "fret"]
+        fddq_costs = [c for c in costs if c.cost_type == "fddq"]
+        notes_count = db.query(ShipmentNote).filter(ShipmentNote.shipment_id == ship.id).count()
+
+        # Find linked tracking if any
+        linked_tracking = db.query(TrackedShipment).filter(
+            TrackedShipment.awb_number == ship.awb_number,
+            TrackedShipment.shipment_type == 'outgoing'
+        ).first()
+
+        result.append({
+            "id": ship.id,
+            "tracking_id": linked_tracking.id if linked_tracking else None,
+            "is_tracked": linked_tracking is not None,
+            "awb_number": ship.awb_number,
+            "is_ddq_only": ship.is_ddq_only or False,
+            "custom_name": ship.custom_name or (linked_tracking.label if linked_tracking else None),
+            "shipment_date": ship.shipment_date.isoformat() if ship.shipment_date else None,
+            "origin": ship.origin,
+            "destination": ship.destination,
+            "direction": ship.direction,
+            "shipper_name": ship.shipper_name,
+            "notes_count": notes_count,
+            "shipper_address": ship.shipper_address,
+            "shipper_city": ship.shipper_city,
+            "shipper_country": ship.shipper_country,
+            "consignee_name": ship.consignee_name or (linked_tracking.counterpart_name if linked_tracking else None),
+            "consignee_address": ship.consignee_address,
+            "consignee_city": ship.consignee_city,
+            "consignee_country": ship.consignee_country,
+            "pieces": ship.pieces,
+            "weight_kg": float(ship.weight_kg) if ship.weight_kg else None,
+            "service_type": ship.service_type,
+            "description": ship.description,
+            "total_fret_usd": float(ship.total_fret_usd) if ship.total_fret_usd else 0,
+            "total_fret_eur": float(ship.total_fret_eur) if ship.total_fret_eur else 0,
+            "total_fddq_eur": float(ship.total_fddq_eur) if ship.total_fddq_eur else 0,
+            "total_cost_eur": float(ship.total_cost_eur) if ship.total_cost_eur else 0,
+            "quote_amount_usd": float(ship.quote_amount_usd) if ship.quote_amount_usd else (
+                float(linked_tracking.quote_amount_usd) if linked_tracking and linked_tracking.quote_amount_usd else None
+            ),
+            "fret_status": ship.fret_status,
+            "fddq_status": ship.fddq_status,
+            "tracking_status": linked_tracking.tracking_status if linked_tracking else None,
+            "tracking_status_detail": linked_tracking.tracking_status_detail if linked_tracking else None,
+            "estimated_delivery": linked_tracking.estimated_delivery.isoformat() if linked_tracking and linked_tracking.estimated_delivery else None,
+            "actual_delivery": linked_tracking.actual_delivery.isoformat() if linked_tracking and linked_tracking.actual_delivery else None,
+            "receipt_pdf_path": linked_tracking.receipt_pdf_path if linked_tracking else None,
+            "fret_costs": [
+                {
+                    "id": c.id,
+                    "invoice_number": c.invoice_number,
+                    "invoice_date": c.invoice_date.isoformat() if c.invoice_date else None,
+                    "amount": float(c.amount) if c.amount else 0,
+                    "amount_eur": float(c.amount_eur) if c.amount_eur else 0,
+                    "currency": c.currency,
+                    "status": c.status,
+                    "is_credit_note": c.invoice_number.startswith("RDHL") if c.invoice_number else False,
+                    "is_refunded": c.is_refunded or False,
+                    "refunded_by_invoice": c.refunded_by_invoice,
+                    "pdf_path": c.pdf_path,
+                    "fret_invoice_id": db.query(FretInvoice.id).filter(
+                        FretInvoice.invoice_number == c.invoice_number
+                    ).scalar(),
+                    "ob_document_id": db.query(FretDocument.id).join(
+                        AwbEntry, AwbEntry.fret_document_id == FretDocument.id
+                    ).filter(
+                        AwbEntry.awb_number == ship.awb_number
+                    ).limit(1).scalar()
+                } for c in fret_costs
+            ],
+            "fddq_costs": [],  # Outgoing shipments don't have DDQ
+        })
+
+    # Sort combined result: tracked without invoice first, then by date
+    result.sort(key=lambda x: (
+        0 if isinstance(x['id'], str) else 1,  # Tracked first
+        x.get('shipment_date') or '1900-01-01'
+    ), reverse=True)
+
+    return {
+        "shipments": result[:limit],
+        "total": len(result),
+        "total_invoiced": total_ships,
+        "total_tracked_pending": len([r for r in result if isinstance(r['id'], str)]),
+        "skip": skip,
+        "limit": limit
+    }
+
+
 @app.get("/api/v2/shipments/{shipment_id}")
 async def get_shipment_detail(shipment_id: int, db: Session = Depends(get_db)):
     """Get detailed shipment info."""
@@ -6170,6 +6385,7 @@ class UpdateTrackedShipmentRequest(BaseModel):
     counterpart_name: Optional[str] = None
     quote_amount_usd: Optional[float] = None
     is_active: Optional[bool] = None
+    shipment_type: Optional[str] = None  # incoming or outgoing
 
 
 @app.get("/api/tracking")
@@ -6483,6 +6699,12 @@ async def update_tracked_shipment(
     if data.counterpart_name is not None:
         tracked.counterpart_name = data.counterpart_name.strip() if data.counterpart_name else None
 
+    if data.shipment_type is not None and data.shipment_type in ('incoming', 'outgoing'):
+        tracked.shipment_type = data.shipment_type
+        # Clear quote if switching to incoming
+        if data.shipment_type == 'incoming':
+            tracked.quote_amount_usd = None
+
     if data.quote_amount_usd is not None and tracked.shipment_type == 'outgoing':
         tracked.quote_amount_usd = data.quote_amount_usd
 
@@ -6495,6 +6717,7 @@ async def update_tracked_shipment(
     return {
         "id": tracked.id,
         "awb_number": tracked.awb_number,
+        "shipment_type": tracked.shipment_type,
         "label": tracked.label,
         "counterpart_name": tracked.counterpart_name,
         "quote_amount_usd": float(tracked.quote_amount_usd) if tracked.quote_amount_usd else None,

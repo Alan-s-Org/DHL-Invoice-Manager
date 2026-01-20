@@ -23,7 +23,7 @@ function Tracking() {
   const [showAddForm, setShowAddForm] = useState(false)
   const [expandedId, setExpandedId] = useState(null)
   const [editingId, setEditingId] = useState(null)
-  const [editLabel, setEditLabel] = useState('')
+  const [editData, setEditData] = useState({})
   const [uploadingReceipt, setUploadingReceipt] = useState(null)
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
   const queryClient = useQueryClient()
@@ -90,8 +90,37 @@ function Tracking() {
       queryClient.invalidateQueries(['tracked-shipments'])
       queryClient.invalidateQueries(['tracked-detail'])
       setEditingId(null)
+      setEditData({})
     },
   })
+
+  // Start editing with full form
+  const startEditing = (item) => {
+    setEditingId(item.id)
+    setEditData({
+      label: item.label || '',
+      counterpart_name: item.counterpart_name || '',
+      shipment_type: item.shipment_type,
+      quote_amount_usd: item.quote_amount_usd || '',
+    })
+  }
+
+  const cancelEditing = () => {
+    setEditingId(null)
+    setEditData({})
+  }
+
+  const saveEditing = () => {
+    const updates = {
+      label: editData.label?.trim() || null,
+      counterpart_name: editData.counterpart_name?.trim() || null,
+      shipment_type: editData.shipment_type,
+    }
+    if (editData.shipment_type === 'outgoing' && editData.quote_amount_usd) {
+      updates.quote_amount_usd = parseFloat(editData.quote_amount_usd)
+    }
+    updateMutation.mutate({ id: editingId, data: updates })
+  }
 
   // Delete mutation
   const deleteMutation = useMutation({
@@ -480,51 +509,23 @@ function Tracking() {
 
                     {/* Label and counterpart */}
                     <div className="flex items-center gap-3 mt-1 text-sm">
-                      {editingId === item.id ? (
-                        <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                          <input
-                            type="text"
-                            value={editLabel}
-                            onChange={(e) => setEditLabel(e.target.value)}
-                            className="input input-sm"
-                            autoFocus
-                          />
-                          <button
-                            onClick={() => {
-                              updateMutation.mutate({ id: item.id, data: { label: editLabel } })
-                            }}
-                            className="text-green-600 hover:text-green-700"
-                          >
-                            OK
-                          </button>
-                          <button
-                            onClick={() => setEditingId(null)}
-                            className="text-gray-400 hover:text-gray-600"
-                          >
-                            X
-                          </button>
-                        </div>
+                      {item.label ? (
+                        <span className="font-medium text-gray-700">{item.label}</span>
                       ) : (
-                        <>
-                          {item.label ? (
-                            <span className="font-medium text-gray-700">{item.label}</span>
-                          ) : (
-                            <span className="text-gray-400 italic">Sans description</span>
-                          )}
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setEditingId(item.id)
-                              setEditLabel(item.label || '')
-                            }}
-                            className="text-gray-400 hover:text-gray-600"
-                          >
-                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                            </svg>
-                          </button>
-                        </>
+                        <span className="text-gray-400 italic">Sans description</span>
                       )}
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          startEditing(item)
+                        }}
+                        className="text-gray-400 hover:text-blue-600 transition-colors"
+                        title="Modifier"
+                      >
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                        </svg>
+                      </button>
                       {item.counterpart_name && (
                         <span className="text-gray-500">
                           ({item.shipment_type === 'incoming' ? 'de' : 'pour'} {item.counterpart_name})
@@ -591,11 +592,97 @@ function Tracking() {
                 </div>
               </div>
 
+              {/* Edit Form Modal */}
+              {editingId === item.id && (
+                <div className="border-t bg-blue-50 p-4" onClick={(e) => e.stopPropagation()}>
+                  <h4 className="font-semibold text-sm mb-4 flex items-center gap-2">
+                    <svg className="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                    </svg>
+                    Modifier l'envoi
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-medium mb-1">Type d'envoi</label>
+                      <select
+                        value={editData.shipment_type}
+                        onChange={(e) => setEditData({ ...editData, shipment_type: e.target.value })}
+                        className="input w-full"
+                      >
+                        <option value="incoming">Reception (fournisseur → moi)</option>
+                        <option value="outgoing">Envoi (moi → client)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium mb-1">Description</label>
+                      <input
+                        type="text"
+                        value={editData.label}
+                        onChange={(e) => setEditData({ ...editData, label: e.target.value })}
+                        placeholder="Ex: Commande Apple, Pieces iPhone..."
+                        className="input w-full"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium mb-1">
+                        {editData.shipment_type === 'incoming' ? 'Fournisseur' : 'Client'}
+                      </label>
+                      <input
+                        type="text"
+                        value={editData.counterpart_name}
+                        onChange={(e) => setEditData({ ...editData, counterpart_name: e.target.value })}
+                        placeholder={editData.shipment_type === 'incoming' ? 'Nom du fournisseur' : 'Nom du client'}
+                        className="input w-full"
+                      />
+                    </div>
+                    {editData.shipment_type === 'outgoing' && (
+                      <div>
+                        <label className="block text-sm font-medium mb-1">Quote (USD)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editData.quote_amount_usd}
+                          onChange={(e) => setEditData({ ...editData, quote_amount_usd: e.target.value })}
+                          placeholder="Prix de la quote"
+                          className="input w-full"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex gap-2 justify-end mt-4">
+                    <button
+                      type="button"
+                      onClick={cancelEditing}
+                      className="btn-secondary text-sm"
+                    >
+                      Annuler
+                    </button>
+                    <button
+                      type="button"
+                      onClick={saveEditing}
+                      disabled={updateMutation.isLoading}
+                      className="btn-primary text-sm"
+                    >
+                      {updateMutation.isLoading ? 'Enregistrement...' : 'Enregistrer'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Expanded Details */}
               {expandedId === item.id && expandedDetail && (
                 <div className="border-t bg-gray-50 p-4 space-y-4">
                   {/* Actions */}
                   <div className="flex gap-2 flex-wrap">
+                    <button
+                      onClick={() => startEditing(item)}
+                      className="btn-secondary text-sm flex items-center gap-1"
+                    >
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                      </svg>
+                      Modifier
+                    </button>
                     <button
                       onClick={() => refreshMutation.mutate(item.id)}
                       disabled={refreshMutation.isLoading}
