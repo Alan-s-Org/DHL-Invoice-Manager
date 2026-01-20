@@ -6513,9 +6513,10 @@ async def delete_tracking_receipt(
 @app.get("/api/tracking/{tracking_id}/receipt")
 async def download_tracking_receipt(
     tracking_id: int,
+    download: bool = Query(False, description="Force download instead of inline view"),
     db: Session = Depends(get_db)
 ):
-    """Download the receipt PDF for a tracked shipment."""
+    """Download or view the receipt PDF for a tracked shipment."""
     tracked = db.query(TrackedShipment).filter(
         TrackedShipment.id == tracking_id
     ).first()
@@ -6530,11 +6531,18 @@ async def download_tracking_receipt(
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="Receipt file not found on disk")
 
-    return FileResponse(
-        path=str(file_path),
-        media_type="application/pdf",
-        filename=f"receipt_{tracked.awb_number}.pdf"
-    )
+    if download:
+        return FileResponse(
+            path=str(file_path),
+            media_type="application/pdf",
+            filename=f"receipt_{tracked.awb_number}.pdf"
+        )
+    else:
+        # Inline viewing - no filename = no Content-Disposition attachment
+        return FileResponse(
+            path=str(file_path),
+            media_type="application/pdf"
+        )
 
 
 @app.post("/api/tracking/refresh-all")
