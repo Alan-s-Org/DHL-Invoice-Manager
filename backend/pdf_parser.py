@@ -17,6 +17,17 @@ MAX_FDDQ_AMOUNT = 50000  # FDDQ invoices rarely exceed 50k€
 MAX_FDDQ_AMOUNT_FALLBACK = 10000  # More conservative limit for fallback strategy
 MAX_FRET_AMOUNT = 500000  # FRET invoices rarely exceed 500k€
 
+# ============== WEIGHT CONVERSION ==============
+# DHL PDF documents contain weights in LBS (pounds)
+LBS_TO_KG = 0.453592  # 1 pound = 0.453592 kilograms
+
+
+def lbs_to_kg(weight_lbs: float) -> float:
+    """Convert weight from pounds (LBS) to kilograms (KG)."""
+    if weight_lbs is None:
+        return None
+    return round(weight_lbs * LBS_TO_KG, 2)
+
 # Country name to ISO code mapping for destination codes
 COUNTRY_TO_CODE = {
     # English names
@@ -670,17 +681,19 @@ class PdfParser:
                     if numeric_values:
                         subtotal = numeric_values[-1]
                         pieces = int(numeric_values[0]) if len(numeric_values) > 1 else None
-                        weight = numeric_values[1] if len(numeric_values) > 2 else None
+                        weight_lbs = numeric_values[1] if len(numeric_values) > 2 else None
+                        weight_kg = lbs_to_kg(weight_lbs) if weight_lbs else None
                         charges = numeric_values[2] if len(numeric_values) > 3 else None
                         # Discount is optional - present if we have 5+ numbers
                         discount = numeric_values[3] if len(numeric_values) > 4 else 0.0
 
-                        logger.info(f"[OB] Sub Total AWB {awb}: pieces={pieces}, weight={weight}, charges={charges}, discount={discount}, subtotal={subtotal} USD")
+                        logger.info(f"[OB] Sub Total AWB {awb}: pieces={pieces}, weight_lbs={weight_lbs}, weight_kg={weight_kg}, charges={charges}, discount={discount}, subtotal={subtotal} USD")
 
                         awb_data_map[awb] = {
                             "awb_number": awb,
                             "pieces": pieces,
-                            "weight": weight,
+                            "weight": weight_kg,
+                            "weight_lbs": weight_lbs,
                             "charges_usd": charges,
                             "discount_usd": discount,
                             "total_amount": subtotal,
@@ -719,10 +732,12 @@ class PdfParser:
                     logger.debug(f"[OB] AWB {awb}: origin={origin}, dest={destination}, product={product_code}")
                 else:
                     # AWB found in data line but not in Sub Total - create entry
+                    weight_lbs = _parse_amount(match.group(6))
                     awb_data_map[awb] = {
                         "awb_number": awb,
                         "pieces": int(match.group(5)),
-                        "weight": _parse_amount(match.group(6)),
+                        "weight": lbs_to_kg(weight_lbs),
+                        "weight_lbs": weight_lbs,
                         "origin": origin,
                         "destination": destination,
                         "product_code": product_code,
@@ -1233,8 +1248,11 @@ class PdfParser:
             "consignee_country": None,
             "consignee_country_code": None,
             "weight_actual": None,
+            "weight_actual_lbs": None,
             "weight_volumetric": None,
+            "weight_volumetric_lbs": None,
             "weight_billable": None,
+            "weight_billable_lbs": None,
             "insured_value_usd": None,
             "declared_value_usd": None,
             "service_type": None,
@@ -1420,17 +1438,39 @@ class PdfParser:
 
             # ============ WEIGHTS ============
             # Poids total: 5.95lbs, Poids volumétrique: 21.48lbs, Poids facturable: 22.00lbs
-            weight_actual_match = re.search(r"Poids\s*total\s*[:\s]*([\d,\.]+)\s*(?:lbs?|kg)", full_text, re.IGNORECASE)
+            # NOTE: DHL PDFs contain weights in LBS - we store both LBS (original) and KG (converted)
+            weight_actual_match = re.search(r"Poids\s*total\s*[:\s]*([\d,\.]+)\s*(lbs?|kg)", full_text, re.IGNORECASE)
             if weight_actual_match:
-                result["weight_actual"] = _parse_amount(weight_actual_match.group(1))
+                weight_value = _parse_amount(weight_actual_match.group(1))
+                weight_unit = weight_actual_match.group(2).lower()
+                if weight_unit.startswith("lb"):
+                    result["weight_actual_lbs"] = weight_value
+                    result["weight_actual"] = lbs_to_kg(weight_value)
+                else:
+                    result["weight_actual"] = weight_value
+                    result["weight_actual_lbs"] = None
 
-            weight_vol_match = re.search(r"Poids\s*volum[ée]trique\s*[:\s]*([\d,\.]+)\s*(?:lbs?|kg)", full_text, re.IGNORECASE)
+            weight_vol_match = re.search(r"Poids\s*volum[ée]trique\s*[:\s]*([\d,\.]+)\s*(lbs?|kg)", full_text, re.IGNORECASE)
             if weight_vol_match:
-                result["weight_volumetric"] = _parse_amount(weight_vol_match.group(1))
+                weight_value = _parse_amount(weight_vol_match.group(1))
+                weight_unit = weight_vol_match.group(2).lower()
+                if weight_unit.startswith("lb"):
+                    result["weight_volumetric_lbs"] = weight_value
+                    result["weight_volumetric"] = lbs_to_kg(weight_value)
+                else:
+                    result["weight_volumetric"] = weight_value
+                    result["weight_volumetric_lbs"] = None
 
-            weight_bill_match = re.search(r"Poids\s*facturable\s*[:\s]*([\d,\.]+)\s*(?:lbs?|kg)", full_text, re.IGNORECASE)
+            weight_bill_match = re.search(r"Poids\s*facturable\s*[:\s]*([\d,\.]+)\s*(lbs?|kg)", full_text, re.IGNORECASE)
             if weight_bill_match:
-                result["weight_billable"] = _parse_amount(weight_bill_match.group(1))
+                weight_value = _parse_amount(weight_bill_match.group(1))
+                weight_unit = weight_bill_match.group(2).lower()
+                if weight_unit.startswith("lb"):
+                    result["weight_billable_lbs"] = weight_value
+                    result["weight_billable"] = lbs_to_kg(weight_value)
+                else:
+                    result["weight_billable"] = weight_value
+                    result["weight_billable_lbs"] = None
 
             # ============ PIECES ============
             # Nombre de colis: 1
@@ -1531,9 +1571,17 @@ class PdfParser:
                     except ValueError:
                         pass
                 elif field_name in ("weight_actual", "weight_volumetric", "weight_billable"):
-                    weight_match = re.match(r'^([\d,\.]+)\s*(?:lbs?|kg)?', value, re.IGNORECASE)
+                    weight_match = re.match(r'^([\d,\.]+)\s*(lbs?|kg)?', value, re.IGNORECASE)
                     if weight_match:
-                        result[field_name] = _parse_amount(weight_match.group(1))
+                        weight_value = _parse_amount(weight_match.group(1))
+                        weight_unit = (weight_match.group(2) or "lbs").lower()
+                        lbs_field = field_name + "_lbs"
+                        if weight_unit.startswith("lb"):
+                            result[lbs_field] = weight_value
+                            result[field_name] = lbs_to_kg(weight_value)
+                        else:
+                            result[field_name] = weight_value
+                            result[lbs_field] = None
                 elif field_name == "insured_value_usd":
                     amount_match = re.match(r'^([\d,\.]+)\s*USD', value, re.IGNORECASE)
                     if amount_match:

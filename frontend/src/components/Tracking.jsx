@@ -887,10 +887,14 @@ function Tracking() {
                         <p className="font-medium">{expandedDetail.pieces}</p>
                       </div>
                     )}
-                    {expandedDetail.weight_kg && (
+                    {(expandedDetail.weight_lbs || expandedDetail.weight_kg) && (
                       <div className="bg-white p-3 rounded border">
                         <p className="text-xs text-gray-500">Poids</p>
-                        <p className="font-medium">{expandedDetail.weight_kg} kg</p>
+                        <p className="font-medium">
+                          {expandedDetail.weight_lbs ? `${expandedDetail.weight_lbs} lbs` : ''}
+                          {expandedDetail.weight_lbs && expandedDetail.weight_kg ? ' / ' : ''}
+                          {expandedDetail.weight_kg ? `${expandedDetail.weight_kg} kg` : ''}
+                        </p>
                       </div>
                     )}
                     {expandedDetail.service_type && (

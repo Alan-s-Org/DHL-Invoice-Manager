@@ -514,8 +514,13 @@ function OutgoingShipments() {
                           {shipment.pieces && (
                             <span className="px-2 py-1 bg-gray-100 rounded">{shipment.pieces} colis</span>
                           )}
-                          {shipment.weight_kg && (
-                            <span className="px-2 py-1 bg-gray-100 rounded">{shipment.weight_kg} kg</span>
+                          {(shipment.weight_lbs || shipment.weight_kg) && (
+                            <span className="px-2 py-1 bg-gray-100 rounded">
+                              {shipment.weight_lbs ? `${shipment.weight_lbs} lbs` : ''}
+                              {shipment.weight_lbs && shipment.weight_kg ? ' (' : ''}
+                              {shipment.weight_kg ? `${shipment.weight_kg} kg` : ''}
+                              {shipment.weight_lbs && shipment.weight_kg ? ')' : ''}
+                            </span>
                           )}
                           {shipment.service_type && (
                             <span className="px-2 py-1 bg-blue-50 text-blue-700 rounded">{shipment.service_type}</span>

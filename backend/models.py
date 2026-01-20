@@ -151,7 +151,8 @@ class AwbEntry(Base):
     origin = Column(String(10))  # SBH
     destination = Column(String(10))  # ZYP
     pieces = Column(Integer)
-    weight = Column(Numeric(10, 2))
+    weight = Column(Numeric(10, 2))  # Weight in KG (converted from LBS)
+    weight_lbs = Column(Numeric(10, 2))  # Original weight in LBS from PDF
     chargeable_weight = Column(Numeric(10, 2))  # Poids taxable
     volume_weight = Column(Numeric(10, 2))  # Poids volumetrique
     dimensions = Column(String(100))  # LxWxH
@@ -365,7 +366,8 @@ class Shipment(Base):
 
     # Shipment specs
     pieces = Column(Integer)
-    weight_kg = Column(Numeric(10, 2))
+    weight_kg = Column(Numeric(10, 2))  # Weight in KG (converted from LBS)
+    weight_lbs = Column(Numeric(10, 2))  # Original weight in LBS from PDF
     service_type = Column(String(50))
     description = Column(Text)
 
@@ -608,7 +610,8 @@ class TrackedShipment(Base):
 
     # Package info from tracking
     pieces = Column(Integer)
-    weight_kg = Column(Numeric(10, 2))
+    weight_kg = Column(Numeric(10, 2))  # Weight in KG (converted from LBS)
+    weight_lbs = Column(Numeric(10, 2))  # Original weight in LBS from PDF
     service_type = Column(String(50))
 
     # Invoice association status

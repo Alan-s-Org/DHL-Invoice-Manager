@@ -139,6 +139,10 @@ def run_migrations():
 
     # AwbEntry table - EUR conversion
     add_column_if_missing('awb_entries', 'total_amount_eur', 'NUMERIC(10,2)')
+    # Weight in LBS (original from PDF) - weights are extracted in LBS and converted to KG
+    add_column_if_missing('awb_entries', 'weight_lbs', 'NUMERIC(10,2)')
+    add_column_if_missing('shipments', 'weight_lbs', 'NUMERIC(10,2)')
+    add_column_if_missing('tracked_shipments', 'weight_lbs', 'NUMERIC(10,2)')
 
     # FddqInvoice table - standalone option
     add_column_if_missing('fddq_invoices', 'standalone', 'BOOLEAN DEFAULT FALSE')
@@ -697,6 +701,7 @@ async def create_shipments_from_data(db: Session) -> int:
                 shipment.consignee_country = awb_entry.consignee_country
             shipment.pieces = awb_entry.pieces
             shipment.weight_kg = awb_entry.weight
+            shipment.weight_lbs = awb_entry.weight_lbs
             shipment.service_type = awb_entry.service_type
             shipment.description = awb_entry.description
 
@@ -3278,6 +3283,7 @@ def search_awb(awb_number: str, db: Session = Depends(get_db)):
                 "destination": e.destination,
                 "pieces": e.pieces,
                 "weight": float(e.weight) if e.weight else None,
+                "weight_lbs": float(e.weight_lbs) if e.weight_lbs else None,
                 "chargeable_weight": float(e.chargeable_weight) if e.chargeable_weight else None,
                 "dimensions": e.dimensions,
                 "product_code": e.product_code,
@@ -3662,6 +3668,7 @@ async def get_shipments_grouped(
             "details": {
                 "pieces": entry.pieces,
                 "weight_kg": float(entry.weight) if entry.weight else None,
+                "weight_lbs": float(entry.weight_lbs) if entry.weight_lbs else None,
                 "chargeable_weight_kg": float(entry.chargeable_weight) if entry.chargeable_weight else None,
                 "dimensions": entry.dimensions,
                 "service_type": entry.service_type,
@@ -3769,6 +3776,7 @@ async def get_fret_shipments(fret_id: int, db: Session = Depends(get_db)):
                 "destination": entry.destination,
                 "pieces": entry.pieces,
                 "weight_kg": float(entry.weight) if entry.weight else None,
+                "weight_lbs": float(entry.weight_lbs) if entry.weight_lbs else None,
                 "service_type": entry.service_type or entry.product_code,
                 "shipper": entry.shipper_name,
                 "consignee": entry.consignee_name,
@@ -3910,6 +3918,7 @@ async def list_shipments(
             "consignee_country": ship.consignee_country,
             "pieces": ship.pieces,
             "weight_kg": float(ship.weight_kg) if ship.weight_kg else None,
+            "weight_lbs": float(ship.weight_lbs) if ship.weight_lbs else None,
             "service_type": ship.service_type,
             "description": ship.description,
             "total_fret_usd": float(ship.total_fret_usd) if ship.total_fret_usd else 0,
@@ -4056,6 +4065,7 @@ async def list_outgoing_shipments(
                 "consignee_country": ts.consignee_country,
                 "pieces": ts.pieces,
                 "weight_kg": float(ts.weight_kg) if ts.weight_kg else None,
+                "weight_lbs": float(ts.weight_lbs) if ts.weight_lbs else None,
                 "service_type": ts.service_type,
                 "description": ts.label,
                 "total_fret_usd": 0,
@@ -4135,6 +4145,7 @@ async def list_outgoing_shipments(
             "consignee_country": ship.consignee_country,
             "pieces": ship.pieces,
             "weight_kg": float(ship.weight_kg) if ship.weight_kg else None,
+            "weight_lbs": float(ship.weight_lbs) if ship.weight_lbs else None,
             "service_type": ship.service_type,
             "description": ship.description,
             "total_fret_usd": float(ship.total_fret_usd) if ship.total_fret_usd else 0,
@@ -4224,6 +4235,7 @@ async def get_shipment_detail(shipment_id: int, db: Session = Depends(get_db)):
         },
         "pieces": ship.pieces,
         "weight_kg": float(ship.weight_kg) if ship.weight_kg else None,
+        "weight_lbs": float(ship.weight_lbs) if ship.weight_lbs else None,
         "service_type": ship.service_type,
         "description": ship.description,
         "totals": {
@@ -6483,6 +6495,7 @@ async def list_tracked_shipments(
                 "destination_city": s.destination_city,
                 "pieces": s.pieces,
                 "weight_kg": float(s.weight_kg) if s.weight_kg else None,
+                "weight_lbs": float(s.weight_lbs) if s.weight_lbs else None,
                 "service_type": s.service_type,
                 "fddq_invoice_id": s.fddq_invoice_id,
                 "fret_invoice_id": s.fret_invoice_id,
@@ -6623,6 +6636,7 @@ async def create_tracked_shipment(
                 consignee_name=data.counterpart_name.strip() if data.counterpart_name else None,
                 pieces=tracked.pieces,
                 weight_kg=tracked.weight_kg,
+                weight_lbs=tracked.weight_lbs,
                 service_type=tracked.service_type,
                 shipment_date=tracked.ship_date,
                 quote_amount_usd=data.quote_amount_usd,
@@ -6741,6 +6755,7 @@ async def get_tracked_shipment(tracking_id: int, db: Session = Depends(get_db)):
         "destination_city": tracked.destination_city,
         "pieces": tracked.pieces,
         "weight_kg": float(tracked.weight_kg) if tracked.weight_kg else None,
+        "weight_lbs": float(tracked.weight_lbs) if tracked.weight_lbs else None,
         "service_type": tracked.service_type,
         "fddq_invoice": fddq_info,
         "fret_invoice": fret_info,
@@ -7019,6 +7034,7 @@ async def import_tracking_from_receipt(
             service_type=receipt_data.get("service_type"),
             pieces=receipt_data.get("pieces"),
             weight_kg=receipt_data.get("weight_billable"),
+            weight_lbs=receipt_data.get("weight_billable_lbs"),
             receipt_pdf_path=str(final_path),
             # Origin is SBH for outgoing shipments from SBH
             origin='SBH',
@@ -7069,6 +7085,7 @@ async def import_tracking_from_receipt(
                 # Package info
                 pieces=receipt_data.get("pieces"),
                 weight_kg=receipt_data.get("weight_billable"),
+                weight_lbs=receipt_data.get("weight_billable_lbs"),
                 service_type=receipt_data.get("service_type"),
                 shipment_date=receipt_data.get("ship_date"),
                 quote_amount_usd=receipt_data.get("estimated_rate_usd"),
@@ -7140,9 +7157,12 @@ async def import_tracking_from_receipt(
                 "declared_value_usd": receipt_data.get("declared_value_usd"),
                 "insured_value_usd": receipt_data.get("insured_value_usd"),
                 "service_type": receipt_data.get("service_type"),
-                "weight_actual": receipt_data.get("weight_actual"),
-                "weight_volumetric": receipt_data.get("weight_volumetric"),
-                "weight_billable": receipt_data.get("weight_billable"),
+                "weight_actual_kg": receipt_data.get("weight_actual"),
+                "weight_actual_lbs": receipt_data.get("weight_actual_lbs"),
+                "weight_volumetric_kg": receipt_data.get("weight_volumetric"),
+                "weight_volumetric_lbs": receipt_data.get("weight_volumetric_lbs"),
+                "weight_billable_kg": receipt_data.get("weight_billable"),
+                "weight_billable_lbs": receipt_data.get("weight_billable_lbs"),
                 "pieces": receipt_data.get("pieces"),
                 "description": receipt_data.get("description"),
                 "incoterm": receipt_data.get("incoterm"),
