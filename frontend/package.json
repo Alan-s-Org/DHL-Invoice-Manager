@@ -41,6 +41,7 @@
   "build": {
     "appId": "com.dhl-invoice-manager",
     "productName": "DHL Invoice Manager",
+    "publish": null,
     "directories": {
       "output": "release"
     },
