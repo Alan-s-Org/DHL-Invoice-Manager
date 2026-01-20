@@ -7183,6 +7183,128 @@ async def refresh_all_tracked_shipments(
     }
 
 
+@app.post("/api/tracking/reparse-receipts")
+async def reparse_all_receipts(db: Session = Depends(get_db)):
+    """
+    Re-parse all existing receipt PDFs to update address and destination data.
+    Useful after improving the parser to extract more data from receipts.
+    """
+    from pdf_parser import PdfParser
+
+    # Find all tracked shipments with a receipt PDF
+    shipments_with_receipts = db.query(TrackedShipment).filter(
+        TrackedShipment.receipt_pdf_path.isnot(None)
+    ).all()
+
+    results = {
+        "total": len(shipments_with_receipts),
+        "updated": 0,
+        "skipped": 0,
+        "errors": [],
+        "details": []
+    }
+
+    for tracked in shipments_with_receipts:
+        try:
+            receipt_path = Path(tracked.receipt_pdf_path)
+            if not receipt_path.exists():
+                results["skipped"] += 1
+                results["details"].append({
+                    "awb": tracked.awb_number,
+                    "status": "skipped",
+                    "reason": "File not found"
+                })
+                continue
+
+            # Re-parse the receipt
+            receipt_data = PdfParser.parse_shipping_receipt(str(receipt_path))
+
+            if not receipt_data.get("awb_number"):
+                results["skipped"] += 1
+                results["details"].append({
+                    "awb": tracked.awb_number,
+                    "status": "skipped",
+                    "reason": "Could not parse AWB"
+                })
+                continue
+
+            # Track what was updated
+            updates = []
+
+            # Update destination from country code
+            if receipt_data.get("consignee_country_code") and not tracked.destination:
+                tracked.destination = receipt_data["consignee_country_code"]
+                updates.append(f"destination={receipt_data['consignee_country_code']}")
+
+            # Update consignee address if we have better data
+            if receipt_data.get("consignee_address"):
+                old_addr = tracked.consignee_address
+                new_addr = receipt_data["consignee_address"]
+                # Only update if new address has more info (contains |)
+                if not old_addr or ("|" in new_addr and "|" not in (old_addr or "")):
+                    tracked.consignee_address = new_addr
+                    updates.append(f"address updated")
+
+            # Update consignee city if missing
+            if receipt_data.get("consignee_city") and not tracked.consignee_city:
+                tracked.consignee_city = receipt_data["consignee_city"]
+                updates.append(f"city={receipt_data['consignee_city']}")
+
+            # Update destination_city if missing
+            if receipt_data.get("consignee_city") and not tracked.destination_city:
+                tracked.destination_city = receipt_data["consignee_city"]
+
+            # Update consignee country if missing
+            if receipt_data.get("consignee_country") and not tracked.consignee_country:
+                tracked.consignee_country = receipt_data["consignee_country"]
+                updates.append(f"country={receipt_data['consignee_country']}")
+
+            # Also update the linked Shipment if exists
+            if tracked.shipment_id:
+                shipment = db.query(Shipment).filter(Shipment.id == tracked.shipment_id).first()
+                if shipment:
+                    if receipt_data.get("consignee_country_code") and not shipment.destination:
+                        shipment.destination = receipt_data["consignee_country_code"]
+                    if receipt_data.get("consignee_address"):
+                        old_addr = shipment.consignee_address
+                        new_addr = receipt_data["consignee_address"]
+                        if not old_addr or ("|" in new_addr and "|" not in (old_addr or "")):
+                            shipment.consignee_address = new_addr
+                    if receipt_data.get("consignee_city") and not shipment.consignee_city:
+                        shipment.consignee_city = receipt_data["consignee_city"]
+                    if receipt_data.get("consignee_country") and not shipment.consignee_country:
+                        shipment.consignee_country = receipt_data["consignee_country"]
+
+            if updates:
+                results["updated"] += 1
+                results["details"].append({
+                    "awb": tracked.awb_number,
+                    "status": "updated",
+                    "changes": updates
+                })
+            else:
+                results["skipped"] += 1
+                results["details"].append({
+                    "awb": tracked.awb_number,
+                    "status": "skipped",
+                    "reason": "No new data to update"
+                })
+
+        except Exception as e:
+            logger.error(f"[REPARSE] Error re-parsing receipt for {tracked.awb_number}: {e}")
+            results["errors"].append({
+                "awb": tracked.awb_number,
+                "error": str(e)
+            })
+
+    db.commit()
+
+    return {
+        "message": f"Re-parsed {results['total']} receipts: {results['updated']} updated, {results['skipped']} skipped, {len(results['errors'])} errors",
+        **results
+    }
+
+
 @app.post("/api/tracking/match-invoices")
 async def match_tracked_with_invoices(db: Session = Depends(get_db)):
     """
