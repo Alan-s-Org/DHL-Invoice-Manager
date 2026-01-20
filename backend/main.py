@@ -160,6 +160,9 @@ def run_migrations():
     # Shipments table - quote amount for outgoing shipments
     add_column_if_missing('shipments', 'quote_amount_usd', 'NUMERIC(10,2)')
 
+    # Shipments table - declared value from receipt
+    add_column_if_missing('shipments', 'declared_value_usd', 'NUMERIC(10,2)')
+
     # TrackedShipments table - receipt PDF path
     add_column_if_missing('tracked_shipments', 'receipt_pdf_path', 'VARCHAR(500)')
 
