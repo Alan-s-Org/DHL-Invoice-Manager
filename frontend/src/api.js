@@ -236,6 +236,9 @@ export const updateShipment = (id, data) =>
     body: JSON.stringify(data),
   })
 
+export const deleteShipment = (id) =>
+  fetchApi(`/v2/shipments/${id}`, { method: 'DELETE' })
+
 export const addShipmentNote = (shipmentId, content) =>
   fetchApi(`/v2/shipments/${shipmentId}/notes`, {
     method: 'POST',

@@ -4300,6 +4300,30 @@ async def update_shipment(shipment_id: int, data: ShipmentUpdateRequest, db: Ses
     }
 
 
+@app.delete("/api/v2/shipments/{shipment_id}")
+async def delete_shipment(shipment_id: int, db: Session = Depends(get_db)):
+    """Delete a shipment and its associated notes.
+
+    Note: This only deletes the shipment record. Associated invoices
+    (FretInvoice, FddqInvoice) are NOT deleted as they represent
+    actual financial documents.
+    """
+    ship = db.query(Shipment).filter(Shipment.id == shipment_id).first()
+    if not ship:
+        raise HTTPException(status_code=404, detail="Shipment not found")
+
+    awb_number = ship.awb_number
+
+    # Delete associated notes first
+    db.query(ShipmentNote).filter(ShipmentNote.shipment_id == shipment_id).delete()
+
+    # Delete the shipment
+    db.delete(ship)
+    db.commit()
+
+    return {"status": "deleted", "id": shipment_id, "awb_number": awb_number}
+
+
 class ShipmentNoteRequest(BaseModel):
     content: str
 
