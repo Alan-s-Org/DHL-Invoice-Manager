@@ -147,21 +147,8 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const fullSyncMutation = createSyncMutation(startSync)
   const fetchOnlyMutation = createSyncMutation(startFetchOnly)
   const matchParseMutation = createSyncMutation(startMatchParse)
-
-  // Fast sync (non-streaming, returns immediately)
-  const fastSyncMutation = useMutation({
-    mutationFn: startFastSync,
-    onSuccess: (data) => {
-      queryClient.invalidateQueries()
-      if (onSyncComplete) onSyncComplete()
-      setShowMenu(false)
-      setError(null)
-    },
-    onError: (err) => {
-      console.error('Fast sync error:', err)
-      setError(err.message)
-    },
-  })
+  // Fast sync now uses SSE streaming like full sync!
+  const fastSyncMutation = createSyncMutation(startFastSync)
 
   // Reparse OB addresses
   const reparseAddressesMutation = useMutation({

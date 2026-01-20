@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import mimetypes
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 from contextlib import asynccontextmanager
@@ -536,17 +536,8 @@ async def fast_sync(request: Request, background_tasks: BackgroundTasks, db: Ses
     - Downloads PDFs concurrently (10 at a time)
     - Parses PDFs in parallel using all CPU cores
     - Batches database operations
+    - Now with real-time progress updates via SSE!
     """
-    import time
-    from .fast_sync import (
-        fetch_all_invoices_concurrent,
-        fast_sync_fret,
-        fast_sync_fddq,
-        check_cancel
-    )
-    from .odoo_client import OdooClient
-    from .sync_manager import SyncProgress, SyncPhase
-
     # Check if already syncing
     if sync_manager.is_syncing():
         current = sync_manager.get_current_sync()
@@ -568,9 +559,6 @@ async def fast_sync(request: Request, background_tasks: BackgroundTasks, db: Ses
             if not odoo_password:
                 raise HTTPException(status_code=400, detail="Unable to decrypt Odoo credentials")
 
-    start_time = time.time()
-    logger.info("Starting fast parallel sync...")
-
     # Create sync log
     sync_log = SyncLog(
         started_at=datetime.utcnow(),
@@ -580,115 +568,21 @@ async def fast_sync(request: Request, background_tasks: BackgroundTasks, db: Ses
     db.commit()
     db.refresh(sync_log)
 
-    # Initialize sync progress for cancel support
-    progress = SyncProgress(
-        sync_id=sync_log.id,
-        phase=SyncPhase.CONNECTING,
-        message="Démarrage de la synchronisation rapide...",
-        started_at=datetime.utcnow().isoformat()
-    )
-    sync_manager._current_sync = progress
-    sync_manager.clear_cancel()
+    # Get user_id for multi-tenant mode
+    user_id = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            user_id = user.id
 
-    try:
-        async with OdooClient(username=odoo_username, password=odoo_password) as client:
-            # Set up cancellation callback so Playwright operations can be interrupted
-            client.set_cancel_check(check_cancel)
+    # Run fast sync in background with progress tracking (same as full sync)
+    asyncio.create_task(run_fast_sync_task_with_progress(sync_log.id, odoo_username, odoo_password, user_id))
 
-            # Phase 1: Fetch all invoice lists concurrently
-            fret_invoices, fddq_invoices = await fetch_all_invoices_concurrent(client)
-
-            # Phase 2: Process FRET with parallel downloads/parsing
-            logger.info(f"Processing {len(fret_invoices)} FRET invoices...")
-            fret_stats = await fast_sync_fret(client, db, fret_invoices)
-
-            # Phase 3: Process FDDQ with parallel downloads/parsing
-            logger.info(f"Processing {len(fddq_invoices)} FDDQ invoices...")
-            fddq_stats = await fast_sync_fddq(client, db, fddq_invoices)
-
-        # Phase 4: Run matching
-        logger.info("Running invoice matching...")
-        matcher = InvoiceMatcher(db)
-        match_stats = matcher.run_matching()
-
-        # Phase 5: Create/update shipments
-        logger.info("Creating shipments...")
-        shipments_created = await create_shipments_from_data(db)
-
-        # Update sync log
-        sync_log.status = "success"
-        sync_log.completed_at = datetime.utcnow()
-        sync_log.fret_count = fret_stats["new"] + fret_stats["updated"]
-        sync_log.fddq_count = fddq_stats["new"] + fddq_stats["updated"]
-        sync_log.new_fret = fret_stats["new"]
-        sync_log.new_fddq = fddq_stats["new"]
-        sync_log.new_matches = match_stats.get("new_matches_created", 0)
-        db.commit()
-
-        elapsed = time.time() - start_time
-        logger.info(f"Fast sync completed in {elapsed:.2f}s")
-
-        fret_skipped = fret_stats.get("skipped", 0)
-        fddq_skipped = fddq_stats.get("skipped", 0)
-        total_skipped = fret_skipped + fddq_skipped
-
-        # Clear sync state on success
-        sync_manager._current_sync = None
-
-        return {
-            "status": "success",
-            "elapsed_seconds": round(elapsed, 2),
-            "fret": {
-                "new": fret_stats["new"],
-                "updated": fret_stats["updated"],
-                "skipped": fret_skipped,
-                "pdfs_downloaded": fret_stats["pdfs_downloaded"],
-                "documents_downloaded": fret_stats["documents_downloaded"]
-            },
-            "fddq": {
-                "new": fddq_stats["new"],
-                "updated": fddq_stats["updated"],
-                "skipped": fddq_skipped,
-                "pdfs_downloaded": fddq_stats["pdfs_downloaded"]
-            },
-            "matching": match_stats,
-            "shipments_created": shipments_created,
-            "message": f"Sync en {elapsed:.1f}s: {fret_stats['new']} new FRET, {fddq_stats['new']} new FDDQ, {total_skipped} skipped"
-        }
-
-    except asyncio.CancelledError:
-        logger.info("Fast sync cancelled by user")
-        sync_log.status = "cancelled"
-        sync_log.completed_at = datetime.utcnow()
-        db.commit()
-        sync_manager._current_sync = None
-        sync_manager.clear_cancel()
-        return {
-            "status": "cancelled",
-            "message": "Synchronisation annulée par l'utilisateur"
-        }
-
-    except Exception as e:
-        import traceback
-        error_trace = traceback.format_exc()
-        error_msg = str(e)
-        logger.error(f"Fast sync error: {error_msg}\n{error_trace}")
-
-        sync_log.status = "error"
-        sync_log.error_message = f"{error_msg}\n{error_trace}"
-        sync_log.completed_at = datetime.utcnow()
-        db.commit()
-
-        # Update progress with error for UI
-        if sync_manager._current_sync:
-            sync_manager._current_sync.phase = SyncPhase.ERROR
-            sync_manager._current_sync.error = error_msg
-            sync_manager._current_sync.completed_at = datetime.utcnow().isoformat()
-
-        sync_manager._current_sync = None
-        sync_manager.clear_cancel()
-
-        raise HTTPException(status_code=500, detail=error_msg)
+    return {
+        "status": "started",
+        "sync_id": sync_log.id,
+        "message": "Fast sync started in background"
+    }
 
 
 def compute_invoice_status(db: Session, invoice_type: str, invoice_id: int, odoo_status: str) -> str:
@@ -1721,6 +1615,238 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
         progress.completed_at = datetime.utcnow().isoformat()
         await update_progress(SyncPhase.ERROR, f"Erreur: {str(e)}", progress.progress_percent)
         raise
+
+    finally:
+        sync_manager._current_sync = None
+        sync_manager.clear_cancel()
+        db.close()
+
+
+async def run_fast_sync_task_with_progress(sync_log_id: int, odoo_username: str = None, odoo_password: str = None, user_id: int = None):
+    """Background task to run FAST sync with real-time progress updates via SSE."""
+    import logging
+    import time
+    logger = logging.getLogger("fast-sync")
+
+    from .fast_sync import (
+        fetch_all_invoices_concurrent,
+        fast_sync_fret,
+        fast_sync_fddq,
+        check_cancel
+    )
+
+    db = SessionLocal()
+    sync_log = db.query(SyncLog).filter(SyncLog.id == sync_log_id).first()
+
+    # Create SyncTask for persistence across page reloads
+    sync_task = SyncTask(
+        task_type="fast_sync",
+        status="running",
+        phase="connecting",
+        message="Initialisation sync rapide...",
+        progress_percent=0,
+        started_at=datetime.utcnow(),
+        user_id=user_id
+    )
+    db.add(sync_task)
+    db.commit()
+    db.refresh(sync_task)
+
+    logger.info(f"[FAST-SYNC {sync_task.id}] Starting fast parallel sync...")
+
+    # Clear any previous cancellation request
+    sync_manager.clear_cancel()
+
+    # Initialize progress tracker
+    progress = SyncProgress(
+        sync_id=sync_log_id,
+        started_at=datetime.utcnow().isoformat()
+    )
+    sync_manager._current_sync = progress
+    sync_manager._last_sync_time = datetime.utcnow()
+
+    sync_start_time = time.time()
+
+    async def update_progress(phase: SyncPhase, message: str, percent: int):
+        """Helper to update and broadcast progress."""
+        progress.phase = phase
+        progress.message = message
+        progress.progress_percent = percent
+
+        # Update time estimates
+        progress.update_time_estimate(datetime.utcnow() - timedelta(seconds=time.time() - sync_start_time))
+
+        # Save to SyncTask for persistence
+        sync_task.phase = phase.value
+        sync_task.message = message
+        sync_task.progress_percent = percent
+        sync_task.fret_total = progress.fret_total
+        sync_task.fret_processed = progress.fret_processed
+        sync_task.fret_new = progress.fret_new
+        sync_task.fret_skipped = progress.fret_skipped
+        sync_task.fddq_total = progress.fddq_total
+        sync_task.fddq_processed = progress.fddq_processed
+        sync_task.fddq_new = progress.fddq_new
+        sync_task.fddq_skipped = progress.fddq_skipped
+        sync_task.documents_total = progress.documents_total
+        sync_task.documents_parsed = progress.documents_parsed
+        db.commit()
+
+        logger.info(f"[FAST-SYNC {sync_task.id}] {phase.value}: {message} ({percent}%)")
+        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+    try:
+        # Phase 1: Connecting
+        await update_progress(SyncPhase.CONNECTING, "Connexion à Odoo...", 5)
+
+        async with OdooClient(username=odoo_username, password=odoo_password) as client:
+            # Set up cancellation callback
+            client.set_cancel_check(check_cancel)
+            logger.info(f"[FAST-SYNC {sync_task.id}] Connected to Odoo in {time.time() - sync_start_time:.2f}s")
+
+            # Phase 2: Fetch invoice lists
+            await update_progress(SyncPhase.FETCHING_FRET, "Récupération des listes de factures...", 10)
+            progress.current_action = "Chargement listes Odoo"
+            await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+            fret_invoices, fddq_invoices = await fetch_all_invoices_concurrent(client)
+
+            progress.fret_total = len(fret_invoices)
+            progress.fddq_total = len(fddq_invoices)
+            progress.message = f"Listes récupérées: {len(fret_invoices)} FRET, {len(fddq_invoices)} DDQ"
+            await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+            # Phase 3: Process FRET with parallel downloads/parsing
+            logger.info(f"[FAST-SYNC {sync_task.id}] Processing {len(fret_invoices)} FRET invoices...")
+            await update_progress(SyncPhase.PROCESSING_FRET, f"Traitement {len(fret_invoices)} factures FRET...", 20)
+
+            # Create progress callback for FRET
+            async def fret_progress_callback(processed: int, total: int, stats: dict):
+                progress.fret_processed = processed
+                progress.fret_new = stats.get("new", 0)
+                progress.fret_updated = stats.get("updated", 0)
+                progress.fret_skipped = stats.get("skipped", 0)
+                progress.fret_pdfs_downloaded = stats.get("pdfs_downloaded", 0)
+                progress.fret_pdfs_needed = stats.get("pdfs_needed", 0)
+                progress.current_item = stats.get("current_item", "")
+                progress.current_action = stats.get("current_action", "")
+                # FRET phase: 20-50%
+                progress.progress_percent = 20 + int((processed / max(total, 1)) * 30)
+                progress.message = f"FRET: {processed}/{total} - {stats.get('new', 0)} new, {stats.get('skipped', 0)} skipped"
+                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+            fret_stats = await fast_sync_fret(client, db, fret_invoices, fret_progress_callback)
+            progress.fret_new = fret_stats["new"]
+            progress.fret_updated = fret_stats["updated"]
+            progress.fret_skipped = fret_stats.get("skipped", 0)
+            progress.fret_pdfs_downloaded = fret_stats["pdfs_downloaded"]
+
+            # Phase 4: Process FDDQ with parallel downloads/parsing
+            logger.info(f"[FAST-SYNC {sync_task.id}] Processing {len(fddq_invoices)} FDDQ invoices...")
+            await update_progress(SyncPhase.PROCESSING_FDDQ, f"Traitement {len(fddq_invoices)} factures DDQ...", 50)
+
+            # Create progress callback for FDDQ
+            async def fddq_progress_callback(processed: int, total: int, stats: dict):
+                progress.fddq_processed = processed
+                progress.fddq_new = stats.get("new", 0)
+                progress.fddq_updated = stats.get("updated", 0)
+                progress.fddq_skipped = stats.get("skipped", 0)
+                progress.fddq_pdfs_downloaded = stats.get("pdfs_downloaded", 0)
+                progress.fddq_pdfs_needed = stats.get("pdfs_needed", 0)
+                progress.current_item = stats.get("current_item", "")
+                progress.current_action = stats.get("current_action", "")
+                # FDDQ phase: 50-80%
+                progress.progress_percent = 50 + int((processed / max(total, 1)) * 30)
+                progress.message = f"DDQ: {processed}/{total} - {stats.get('new', 0)} new, {stats.get('skipped', 0)} skipped"
+                await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+            fddq_stats = await fast_sync_fddq(client, db, fddq_invoices, fddq_progress_callback)
+            progress.fddq_new = fddq_stats["new"]
+            progress.fddq_updated = fddq_stats["updated"]
+            progress.fddq_skipped = fddq_stats.get("skipped", 0)
+            progress.fddq_pdfs_downloaded = fddq_stats["pdfs_downloaded"]
+
+        # Phase 5: Run matching
+        logger.info(f"[FAST-SYNC {sync_task.id}] Running invoice matching...")
+        await update_progress(SyncPhase.MATCHING, "Matching FRET/FDDQ via AWB...", 85)
+        progress.current_action = "Matching AWB"
+        progress.current_item = ""
+        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+        matcher = InvoiceMatcher(db)
+        match_stats = matcher.run_matching()
+        progress.matches_new = match_stats.get("new_matches_created", 0)
+
+        # Phase 6: Create/update shipments
+        logger.info(f"[FAST-SYNC {sync_task.id}] Creating shipments...")
+        await update_progress(SyncPhase.CREATING_SHIPMENTS, "Création des expéditions...", 92)
+        progress.current_action = "Création expéditions"
+        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+        shipments_created = await create_shipments_from_data(db)
+        progress.shipments_created = shipments_created
+
+        # Update sync log
+        sync_log.status = "success"
+        sync_log.completed_at = datetime.utcnow()
+        sync_log.fret_count = fret_stats["new"] + fret_stats["updated"]
+        sync_log.fddq_count = fddq_stats["new"] + fddq_stats["updated"]
+        sync_log.new_fret = fret_stats["new"]
+        sync_log.new_fddq = fddq_stats["new"]
+        sync_log.new_matches = match_stats.get("new_matches_created", 0)
+
+        # Mark SyncTask as completed
+        sync_task.status = "completed"
+        sync_task.completed_at = datetime.utcnow()
+        sync_task.shipments_created = shipments_created
+        db.commit()
+
+        elapsed = time.time() - sync_start_time
+        logger.info(f"[FAST-SYNC {sync_task.id}] Completed in {elapsed:.2f}s")
+
+        # Phase 7: Completed
+        progress.completed_at = datetime.utcnow().isoformat()
+        fret_skipped = fret_stats.get("skipped", 0)
+        fddq_skipped = fddq_stats.get("skipped", 0)
+        await update_progress(
+            SyncPhase.COMPLETED,
+            f"Sync rapide terminé en {elapsed:.1f}s: {fret_stats['new']} FRET, {fddq_stats['new']} DDQ, {fret_skipped + fddq_skipped} skipped",
+            100
+        )
+
+    except asyncio.CancelledError:
+        logger.info(f"[FAST-SYNC {sync_task.id}] Sync cancelled by user")
+
+        sync_log.status = "cancelled"
+        sync_log.error_message = "Annulé par l'utilisateur"
+        sync_log.completed_at = datetime.utcnow()
+
+        sync_task.status = "cancelled"
+        sync_task.error_message = "Annulé par l'utilisateur"
+        sync_task.completed_at = datetime.utcnow()
+        db.commit()
+
+        progress.completed_at = datetime.utcnow().isoformat()
+        await update_progress(SyncPhase.CANCELLED, "Synchronisation annulée", progress.progress_percent)
+
+    except Exception as e:
+        import traceback
+        error_trace = traceback.format_exc()
+        error_msg = str(e)
+        logger.error(f"[FAST-SYNC {sync_task.id}] Error: {error_msg}\n{error_trace}")
+
+        sync_log.status = "error"
+        sync_log.error_message = f"{error_msg}\n{error_trace}"
+        sync_log.completed_at = datetime.utcnow()
+
+        sync_task.status = "error"
+        sync_task.error_message = error_msg
+        sync_task.completed_at = datetime.utcnow()
+        db.commit()
+
+        progress.error = error_msg
+        progress.completed_at = datetime.utcnow().isoformat()
+        await update_progress(SyncPhase.ERROR, f"Erreur: {error_msg}", progress.progress_percent)
 
     finally:
         sync_manager._current_sync = None

@@ -185,31 +185,44 @@ async def fast_sync_fret(
     """
     Fast sync for FRET invoices with concurrent downloads and parallel parsing.
     OPTIMIZED: Skip existing invoices that already have PDFs.
+    Now with real-time progress callbacks!
     """
     from .models import FretInvoice, FretDocument
     from .pdf_parser import PdfParser
 
     check_cancel()  # Check at start
 
+    total_invoices = len(fret_invoices)
     stats = {
         "new": 0,
         "updated": 0,
         "skipped": 0,
         "pdfs_downloaded": 0,
         "documents_downloaded": 0,
+        "pdfs_needed": 0,
         "errors": [],
-        "cancelled": False
+        "cancelled": False,
+        "current_item": "",
+        "current_action": "Analyse factures"
     }
+
+    async def notify_progress(processed: int):
+        """Send progress update if callback provided."""
+        if progress_callback:
+            await progress_callback(processed, total_invoices, stats)
 
     # Phase 1: Identify new vs existing invoices
     download_tasks = []
     new_invoice_map = {}  # odoo_id -> FretInvoice (only NEW invoices)
     needs_pdf_map = {}    # odoo_id -> FretInvoice (existing but missing PDF)
 
+    stats["current_action"] = "Analyse factures existantes"
     for idx, inv_data in enumerate(fret_invoices):
         # Check for cancellation every 10 invoices
         if idx % 10 == 0:
             check_cancel()
+            stats["current_item"] = inv_data.get("invoice_number", "")
+            await notify_progress(idx)
 
         existing = db.query(FretInvoice).filter(
             FretInvoice.invoice_number == inv_data["invoice_number"]
@@ -245,6 +258,7 @@ async def fast_sync_fret(
             new_invoice_map[inv_data.get("odoo_id")] = fret
 
     db.commit()
+    await notify_progress(total_invoices)  # Finished phase 1
 
     # Refresh new invoices to get IDs
     for fret in new_invoice_map.values():
@@ -357,15 +371,27 @@ async def fast_sync_fret(
     db.commit()
 
     # Phase 4: Download all PDFs concurrently
+    stats["pdfs_needed"] = len(download_tasks)
+    stats["current_action"] = "Téléchargement PDFs"
+    await notify_progress(total_invoices)
+
     logger.info(f"Downloading {len(download_tasks)} PDFs concurrently...")
     start = time.time()
 
-    pdf_results = await download_pdfs_concurrent(client, download_tasks, progress_callback)
+    # Create download progress wrapper
+    async def download_progress_wrapper(completed: int, total: int):
+        stats["pdfs_downloaded"] = completed
+        stats["current_action"] = f"Téléchargement {completed}/{total}"
+        await notify_progress(total_invoices)
+
+    pdf_results = await download_pdfs_concurrent(client, download_tasks, download_progress_wrapper)
 
     elapsed = time.time() - start
     logger.info(f"Downloaded {len(pdf_results)} PDFs in {elapsed:.2f}s")
 
     # Phase 5: Update records with PDF paths
+    stats["current_action"] = "Mise à jour base de données"
+    stats["pdfs_downloaded"] = 0  # Reset for accurate count
     for key, path in pdf_results.items():
         if not path:
             continue
@@ -456,30 +482,43 @@ async def fast_sync_fddq(
     Fast sync for FDDQ invoices with concurrent downloads and parallel parsing.
     OPTIMIZED: Skip existing invoices that already have PDFs and AWB.
     Downloads attached documents (declaration, invoice PDFs).
+    Now with real-time progress callbacks!
     """
     from .models import FddqInvoice, FddqDocument
 
     check_cancel()  # Check at start
 
+    total_invoices = len(fddq_invoices)
     stats = {
         "new": 0,
         "updated": 0,
         "skipped": 0,
         "pdfs_downloaded": 0,
         "documents_downloaded": 0,
+        "pdfs_needed": 0,
         "errors": [],
-        "cancelled": False
+        "cancelled": False,
+        "current_item": "",
+        "current_action": "Analyse factures"
     }
+
+    async def notify_progress(processed: int):
+        """Send progress update if callback provided."""
+        if progress_callback:
+            await progress_callback(processed, total_invoices, stats)
 
     # Phase 1: Identify new vs existing invoices
     download_tasks = []
     new_invoice_map = {}  # odoo_id -> FddqInvoice (only NEW invoices)
     needs_data_map = {}   # odoo_id -> FddqInvoice (existing but missing PDF/AWB)
 
+    stats["current_action"] = "Analyse factures existantes"
     for idx, inv_data in enumerate(fddq_invoices):
         # Check for cancellation every 10 invoices
         if idx % 10 == 0:
             check_cancel()
+            stats["current_item"] = inv_data.get("invoice_number", "")
+            await notify_progress(idx)
 
         existing = db.query(FddqInvoice).filter(
             FddqInvoice.invoice_number == inv_data["invoice_number"]
@@ -521,6 +560,7 @@ async def fast_sync_fddq(
             new_invoice_map[inv_data.get("odoo_id")] = fddq
 
     db.commit()
+    await notify_progress(total_invoices)  # Finished phase 1
 
     # Refresh new invoices to get IDs
     for fddq in new_invoice_map.values():
@@ -640,11 +680,24 @@ async def fast_sync_fddq(
     db.commit()
 
     # Phase 3: Download all PDFs concurrently
+    stats["pdfs_needed"] = len(download_tasks)
+    stats["current_action"] = "Téléchargement PDFs"
+    await notify_progress(total_invoices)
+
     if download_tasks:
         logger.info(f"Downloading {len(download_tasks)} FDDQ PDFs and documents concurrently...")
-        pdf_results = await download_pdfs_concurrent(client, download_tasks, progress_callback)
+
+        # Create download progress wrapper
+        async def download_progress_wrapper(completed: int, total: int):
+            stats["pdfs_downloaded"] = completed
+            stats["current_action"] = f"Téléchargement {completed}/{total}"
+            await notify_progress(total_invoices)
+
+        pdf_results = await download_pdfs_concurrent(client, download_tasks, download_progress_wrapper)
 
         # Update records with paths
+        stats["current_action"] = "Mise à jour base de données"
+        stats["pdfs_downloaded"] = 0  # Reset for accurate count
         for key, path in pdf_results.items():
             if not path:
                 continue
@@ -665,6 +718,7 @@ async def fast_sync_fddq(
                     stats["documents_downloaded"] += 1
 
         db.commit()
+        await notify_progress(total_invoices)  # Finished downloading
 
     # Phase 4: Parse all FDDQ PDFs in parallel to extract AWB numbers and amounts
     # Re-parse PDFs where AWB is missing OR amount is missing/zero (in case of earlier parsing issues)
