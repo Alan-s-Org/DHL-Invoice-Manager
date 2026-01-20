@@ -1329,51 +1329,6 @@ class PdfParser:
                     logger.info(f"[RECEIPT] Description: {result['description']}")
                     break
 
-            # ============ ORIGIN (SHIPPER) ============
-            # Origine de l'envoi section
-            origin_match = re.search(
-                r"Origine\s*de\s*l['\u2019]?\s*envoi\s*(.*?)(?:Destination|D[ée]tails)",
-                full_text,
-                re.DOTALL | re.IGNORECASE
-            )
-            if origin_match:
-                origin_text = origin_match.group(1).strip()
-                origin_lines = [l.strip() for l in origin_text.split('\n') if l.strip()]
-                if len(origin_lines) >= 2:
-                    result["shipper_name"] = origin_lines[0]
-                    # Look for country in last non-empty lines
-                    for i, line in enumerate(origin_lines[1:]):
-                        if '@' in line or '+' in line:
-                            continue  # Skip email/phone
-                        if result["shipper_address"] is None:
-                            result["shipper_address"] = line
-                        elif any(c in line.upper() for c in ['FRANCE', 'USA', 'BARTHELEMY', 'AMERICA', 'UNITED']):
-                            result["shipper_country"] = line
-                        elif re.match(r'^\d{5}', line):
-                            result["shipper_city"] = line
-
-            # ============ DESTINATION (CONSIGNEE) ============
-            # Destination de l'envoi section
-            dest_match = re.search(
-                r"Destination\s*de\s*l['\u2019]?\s*envoi\s*(.*?)(?:D[ée]tails|Informations)",
-                full_text,
-                re.DOTALL | re.IGNORECASE
-            )
-            if dest_match:
-                dest_text = dest_match.group(1).strip()
-                dest_lines = [l.strip() for l in dest_text.split('\n') if l.strip()]
-                if len(dest_lines) >= 2:
-                    result["consignee_name"] = dest_lines[0]
-                    for i, line in enumerate(dest_lines[1:]):
-                        if '@' in line or line.startswith('+'):
-                            continue  # Skip email/phone
-                        if result["consignee_address"] is None:
-                            result["consignee_address"] = line
-                        elif any(c in line.upper() for c in ['FRANCE', 'USA', 'AMERICA', 'UNITED', 'STATES']):
-                            result["consignee_country"] = line
-                        elif re.match(r'^\d{5}', line):
-                            result["consignee_city"] = line
-
             # ============ COLUMN-BASED PARSER ============
             # The PDF has labels in one column, values in another column
             # They appear as: Label1, Label2, ... LabelN, Value1, Value2, ... ValueN
@@ -1516,45 +1471,84 @@ class PdfParser:
                             pass
 
             # ============ EXTRACT SHIPPER/CONSIGNEE FROM STRUCTURE ============
-            # Parse "Origine de l'envoi" and "Destination de l'envoi" sections
-            in_origin = False
-            in_destination = False
-            origin_lines = []
-            dest_lines = []
+            # The PDF has two columns: "Origine de l'envoi" (left) and "Destination de l'envoi" (right)
+            # When extracted as text, the headers appear first, then origin data, then destination data
+            # Structure: Header1, Header2, Origin1...OriginN, Dest1...DestN, "Détails de l'envoi"
 
-            for line in lines:
-                if "Origine de l'envoi" in line or "Origine de l\u2019envoi" in line:
-                    in_origin = True
-                    in_destination = False
-                    continue
-                elif "Destination de l'envoi" in line or "Destination de l\u2019envoi" in line:
-                    in_origin = False
-                    in_destination = True
-                    continue
+            # Find the indices of key markers
+            header_indices = []
+            details_idx = None
+
+            for i, line in enumerate(lines):
+                if "Origine de l'envoi" in line or "Destination de l'envoi" in line:
+                    header_indices.append(i)
                 elif "Détails de l'envoi" in line or "Détails de l\u2019envoi" in line:
-                    in_origin = False
-                    in_destination = False
-                    continue
+                    details_idx = i
+                    break
 
-                if in_origin:
-                    origin_lines.append(line)
-                elif in_destination:
-                    dest_lines.append(line)
+            # Extract address block (between last header and "Détails")
+            if header_indices and details_idx:
+                start_idx = max(header_indices) + 1
+                address_lines = lines[start_idx:details_idx]
 
-            # Parse origin (shipper) - the company info
-            if origin_lines and not result.get('shipper_name'):
-                result['shipper_name'] = origin_lines[0]
-                if len(origin_lines) > 1:
-                    result['shipper_address'] = origin_lines[1]
+                # Split into origin and destination
+                # The origin (shipper) section includes St. Barthelemy address, phone, email
+                # The destination (consignee) starts after the last contact info of origin
+                # Look for email as the definitive end of origin section
+                split_idx = 0
+                for i, line in enumerate(address_lines):
+                    # Email marks the end of origin section (alan@strok.fr)
+                    if '@' in line:
+                        split_idx = i + 1
+                        break
 
-            # Parse destination (consignee) - the customer
-            if dest_lines and not result.get('consignee_name'):
-                result['consignee_name'] = dest_lines[0]
-                if len(dest_lines) > 1:
-                    result['consignee_address'] = dest_lines[1]
-                for dl in dest_lines:
-                    if any(c in dl for c in ['United States', 'France', 'America']):
-                        result['consignee_country'] = dl
+                # If no email found, look for phone after St. Barthelemy
+                if split_idx == 0:
+                    found_sbh = False
+                    for i, line in enumerate(address_lines):
+                        if 'barthelemy' in line.lower() or 'GUSTAVIA' in line:
+                            found_sbh = True
+                        if found_sbh and line.startswith('+'):
+                            split_idx = i + 1
+                            break
+
+                # Fallback: split in half if no markers found
+                if split_idx == 0:
+                    split_idx = len(address_lines) // 2
+
+                origin_lines = address_lines[:split_idx]
+                dest_lines = address_lines[split_idx:]
+
+                # Filter out phone numbers and emails from address lines
+                def filter_contact_info(lines_list):
+                    return [l for l in lines_list if not l.startswith('+') and '@' not in l]
+
+                origin_clean = filter_contact_info(origin_lines)
+                dest_clean = filter_contact_info(dest_lines)
+
+                # Parse origin (shipper) - SAS SEAM, etc.
+                if origin_clean and not result.get('shipper_name'):
+                    result['shipper_name'] = origin_clean[0]
+                    if len(origin_clean) > 1:
+                        result['shipper_address'] = origin_clean[1]
+                    for ol in origin_clean:
+                        if 'barthelemy' in ol.lower():
+                            result['shipper_country'] = ol
+
+                # Parse destination (consignee) - the customer (Alex Urdea, etc.)
+                if dest_clean and not result.get('consignee_name'):
+                    result['consignee_name'] = dest_clean[0]
+                    if len(dest_clean) > 1:
+                        # Second line might be duplicate name or address
+                        if dest_clean[1] != dest_clean[0]:
+                            result['consignee_address'] = dest_clean[1]
+                        elif len(dest_clean) > 2:
+                            result['consignee_address'] = dest_clean[2]
+                    for dl in dest_clean:
+                        if any(c in dl for c in ['United States', 'France', 'America', 'Kingdom']):
+                            result['consignee_country'] = dl
+
+                logger.info(f"[RECEIPT] Origin: {result.get('shipper_name')}, Destination: {result.get('consignee_name')}")
 
             logger.info(f"[RECEIPT] Parsing complete: AWB={result['awb_number']}, Rate={result['estimated_rate_usd']} USD")
 
