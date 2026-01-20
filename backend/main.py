@@ -7189,7 +7189,7 @@ async def reparse_all_receipts(db: Session = Depends(get_db)):
     Re-parse all existing receipt PDFs to update address and destination data.
     Useful after improving the parser to extract more data from receipts.
     """
-    from pdf_parser import PdfParser
+    from .pdf_parser import PdfParser
 
     # Find all tracked shipments with a receipt PDF
     shipments_with_receipts = db.query(TrackedShipment).filter(
