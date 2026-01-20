@@ -17,6 +17,133 @@ MAX_FDDQ_AMOUNT = 50000  # FDDQ invoices rarely exceed 50k€
 MAX_FDDQ_AMOUNT_FALLBACK = 10000  # More conservative limit for fallback strategy
 MAX_FRET_AMOUNT = 500000  # FRET invoices rarely exceed 500k€
 
+# Country name to ISO code mapping for destination codes
+COUNTRY_TO_CODE = {
+    # English names
+    "united states of america": "US",
+    "united states": "US",
+    "usa": "US",
+    "u.s.a.": "US",
+    "france": "FR",
+    "french republic": "FR",
+    "guadeloupe": "GP",
+    "martinique": "MQ",
+    "french guiana": "GF",
+    "guyane": "GF",
+    "reunion": "RE",
+    "réunion": "RE",
+    "saint martin": "MF",
+    "st. martin": "MF",
+    "sint maarten": "SX",
+    "st. maarten": "SX",
+    "saint barthelemy": "BL",
+    "st. barthelemy": "BL",
+    "saint barthélemy": "BL",
+    "united kingdom": "GB",
+    "great britain": "GB",
+    "england": "GB",
+    "germany": "DE",
+    "deutschland": "DE",
+    "italy": "IT",
+    "italia": "IT",
+    "spain": "ES",
+    "españa": "ES",
+    "canada": "CA",
+    "mexico": "MX",
+    "brasil": "BR",
+    "brazil": "BR",
+    "netherlands": "NL",
+    "belgium": "BE",
+    "switzerland": "CH",
+    "austria": "AT",
+    "portugal": "PT",
+    "australia": "AU",
+    "new zealand": "NZ",
+    "japan": "JP",
+    "china": "CN",
+    "hong kong": "HK",
+    "singapore": "SG",
+    "south korea": "KR",
+    "india": "IN",
+    "russia": "RU",
+    "poland": "PL",
+    "sweden": "SE",
+    "norway": "NO",
+    "denmark": "DK",
+    "finland": "FI",
+    "ireland": "IE",
+    "greece": "GR",
+    "czech republic": "CZ",
+    "hungary": "HU",
+    "romania": "RO",
+    "bulgaria": "BG",
+    "croatia": "HR",
+    "slovenia": "SI",
+    "slovakia": "SK",
+    "luxembourg": "LU",
+    "monaco": "MC",
+    "israel": "IL",
+    "united arab emirates": "AE",
+    "uae": "AE",
+    "dubai": "AE",
+    "saudi arabia": "SA",
+    "qatar": "QA",
+    "bahrain": "BH",
+    "kuwait": "KW",
+    "oman": "OM",
+    "turkey": "TR",
+    "south africa": "ZA",
+    "egypt": "EG",
+    "morocco": "MA",
+    "tunisia": "TN",
+    "argentina": "AR",
+    "chile": "CL",
+    "colombia": "CO",
+    "peru": "PE",
+    "venezuela": "VE",
+    "puerto rico": "PR",
+    "dominican republic": "DO",
+    "jamaica": "JM",
+    "bahamas": "BS",
+    "barbados": "BB",
+    "trinidad and tobago": "TT",
+    "costa rica": "CR",
+    "panama": "PA",
+    "anguilla": "AI",
+    "antigua and barbuda": "AG",
+    "aruba": "AW",
+    "bermuda": "BM",
+    "british virgin islands": "VG",
+    "cayman islands": "KY",
+    "curacao": "CW",
+    "curaçao": "CW",
+    "dominica": "DM",
+    "grenada": "GD",
+    "haiti": "HT",
+    "montserrat": "MS",
+    "netherlands antilles": "AN",
+    "saint kitts and nevis": "KN",
+    "saint lucia": "LC",
+    "saint vincent and the grenadines": "VC",
+    "turks and caicos islands": "TC",
+    "us virgin islands": "VI",
+}
+
+
+def get_country_code(country_name: str) -> str:
+    """Convert country name to ISO 2-letter code."""
+    if not country_name:
+        return None
+    normalized = country_name.lower().strip()
+    # Direct lookup
+    if normalized in COUNTRY_TO_CODE:
+        return COUNTRY_TO_CODE[normalized]
+    # Check if any key is contained in the name
+    for name, code in COUNTRY_TO_CODE.items():
+        if name in normalized:
+            return code
+    return None
+
 
 # Pre-compiled regex patterns for better performance (compiled once at module load)
 # FDDQ patterns
@@ -1104,6 +1231,7 @@ class PdfParser:
             "consignee_address": None,
             "consignee_city": None,
             "consignee_country": None,
+            "consignee_country_code": None,
             "weight_actual": None,
             "weight_volumetric": None,
             "weight_billable": None,
@@ -1536,19 +1664,68 @@ class PdfParser:
                             result['shipper_country'] = ol
 
                 # Parse destination (consignee) - the customer (Alex Urdea, etc.)
+                # Structure typically: Name, Address Line 1, City/State/ZIP, Country
                 if dest_clean and not result.get('consignee_name'):
-                    result['consignee_name'] = dest_clean[0]
-                    if len(dest_clean) > 1:
-                        # Second line might be duplicate name or address
-                        if dest_clean[1] != dest_clean[0]:
-                            result['consignee_address'] = dest_clean[1]
-                        elif len(dest_clean) > 2:
-                            result['consignee_address'] = dest_clean[2]
-                    for dl in dest_clean:
-                        if any(c in dl for c in ['United States', 'France', 'America', 'Kingdom']):
-                            result['consignee_country'] = dl
+                    # Known country patterns to identify the country line
+                    country_patterns = ['United States', 'France', 'America', 'Kingdom',
+                                       'Germany', 'Canada', 'Australia', 'Netherlands',
+                                       'Belgium', 'Switzerland', 'Italy', 'Spain',
+                                       'Guadeloupe', 'Martinique', 'Guyane', 'Reunion']
 
-                logger.info(f"[RECEIPT] Origin: {result.get('shipper_name')}, Destination: {result.get('consignee_name')}")
+                    # Find which line is the country
+                    country_idx = -1
+                    for i, dl in enumerate(dest_clean):
+                        if any(c.lower() in dl.lower() for c in country_patterns):
+                            country_idx = i
+                            result['consignee_country'] = dl
+                            break
+
+                    # First non-duplicate line is the name
+                    start_idx = 0
+                    result['consignee_name'] = dest_clean[0]
+                    if len(dest_clean) > 1 and dest_clean[1] == dest_clean[0]:
+                        start_idx = 1  # Skip duplicate name
+
+                    # Collect all address lines between name and country
+                    address_lines_list = []
+                    city_line = None
+
+                    for i in range(start_idx + 1, len(dest_clean)):
+                        line = dest_clean[i]
+                        # Skip if this is the country line
+                        if i == country_idx:
+                            continue
+                        # Check if this looks like a city/state/zip line (contains ZIP code pattern)
+                        # US pattern: "11771 OYSTER BAY NEW YORK" or "NEW YORK NY 10001"
+                        # FR pattern: "75001 PARIS"
+                        if re.match(r'^\d{4,5}\s+[A-Z]', line) or re.search(r'\b[A-Z]{2}\s+\d{5}\b', line):
+                            city_line = line
+                            address_lines_list.append(line)
+                        else:
+                            address_lines_list.append(line)
+
+                    # Set full address (all lines joined)
+                    if address_lines_list:
+                        result['consignee_address'] = ' | '.join(address_lines_list)
+
+                    # Extract city from city line (the part after the ZIP code usually)
+                    if city_line:
+                        # Try to extract city: "11771 OYSTER BAY NEW YORK" -> "OYSTER BAY"
+                        city_match = re.match(r'^\d{4,5}\s+(.+?)(?:\s+[A-Z]{2,})?$', city_line)
+                        if city_match:
+                            city_part = city_match.group(1).strip()
+                            # Remove state abbreviation if present at end
+                            city_part = re.sub(r'\s+[A-Z]{2}$', '', city_part)
+                            result['consignee_city'] = city_part
+                        else:
+                            result['consignee_city'] = city_line
+
+                    # Get country code from country name
+                    if result.get('consignee_country'):
+                        result['consignee_country_code'] = get_country_code(result['consignee_country'])
+                        logger.info(f"[RECEIPT] Country '{result['consignee_country']}' -> Code '{result.get('consignee_country_code')}'")
+
+                logger.info(f"[RECEIPT] Origin: {result.get('shipper_name')}, Destination: {result.get('consignee_name')}, Address: {result.get('consignee_address')}, City: {result.get('consignee_city')}")
 
             logger.info(f"[RECEIPT] Parsing complete: AWB={result['awb_number']}, Rate={result['estimated_rate_usd']} USD")
 

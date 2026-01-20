@@ -6995,7 +6995,8 @@ async def import_tracking_from_receipt(
             consignee_address=receipt_data.get("consignee_address"),
             consignee_city=receipt_data.get("consignee_city"),
             consignee_country=receipt_data.get("consignee_country"),
-            # Destination from consignee country/city (will be enriched by tracking)
+            # Destination from parsed country code (e.g., "US" from "United States of America")
+            destination=receipt_data.get("consignee_country_code"),
             destination_city=receipt_data.get("consignee_city") or receipt_data.get("consignee_country"),
         )
 
@@ -7015,6 +7016,8 @@ async def import_tracking_from_receipt(
                 direction='outgoing',
                 # Origin is SBH for outgoing shipments
                 origin='SBH',
+                # Destination from parsed country code
+                destination=receipt_data.get("consignee_country_code"),
                 # Shipper info (us)
                 shipper_name=receipt_data.get("shipper_name"),
                 shipper_address=receipt_data.get("shipper_address"),
@@ -7070,6 +7073,9 @@ async def import_tracking_from_receipt(
             # Set origin if missing
             if not existing_shipment.origin:
                 existing_shipment.origin = 'SBH'
+            # Set destination from country code if missing
+            if not existing_shipment.destination and receipt_data.get("consignee_country_code"):
+                existing_shipment.destination = receipt_data.get("consignee_country_code")
             db.commit()
             logger.info(f"[RECEIPT-IMPORT] Linked to existing Shipment for AWB {awb_number}")
 
