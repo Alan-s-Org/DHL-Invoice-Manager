@@ -41,6 +41,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ELECTRON: 'true'
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run electron:build
 
       - name: Upload Mac artifact

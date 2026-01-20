@@ -44,21 +44,17 @@
     ],
     "mac": {
       "category": "public.app-category.business",
-      "target": [
-        {
-          "target": "dmg",
-          "arch": ["x64", "arm64"]
-        }
-      ],
-      "icon": "public/icon.icns"
+      "target": "dmg",
+      "icon": "public/icon-512.png",
+      "identity": null
     },
     "win": {
       "target": "nsis",
-      "icon": "public/icon.ico"
+      "icon": "public/icon-512.png"
     },
     "linux": {
       "target": "AppImage",
-      "icon": "public/icon.png"
+      "icon": "public/icon-512.png"
     }
   }
 }
