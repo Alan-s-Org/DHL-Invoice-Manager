@@ -4027,21 +4027,21 @@ async def list_outgoing_shipments(
                 "awb_number": ts.awb_number,
                 "is_ddq_only": False,
                 "custom_name": ts.label,
-                "shipment_date": ts.created_at.strftime('%Y-%m-%d') if ts.created_at else None,
-                "origin": ts.origin,
+                "shipment_date": ts.ship_date.strftime('%Y-%m-%d') if ts.ship_date else (ts.created_at.strftime('%Y-%m-%d') if ts.created_at else None),
+                "origin": ts.origin or 'SBH',
                 "destination": ts.destination,
-                "origin_city": ts.origin_city,
-                "destination_city": ts.destination_city,
+                "origin_city": ts.origin_city or 'ST. BARTHELEMY',
+                "destination_city": ts.destination_city or ts.consignee_city or ts.consignee_country,
                 "direction": "outgoing",
-                "shipper_name": None,
+                "shipper_name": ts.shipper_name,
                 "notes_count": 0,
-                "shipper_address": None,
-                "shipper_city": None,
-                "shipper_country": None,
-                "consignee_name": ts.counterpart_name,
-                "consignee_address": None,
-                "consignee_city": ts.destination_city,
-                "consignee_country": None,
+                "shipper_address": ts.shipper_address,
+                "shipper_city": ts.shipper_city,
+                "shipper_country": ts.shipper_country,
+                "consignee_name": ts.consignee_name or ts.counterpart_name,
+                "consignee_address": ts.consignee_address,
+                "consignee_city": ts.consignee_city,
+                "consignee_country": ts.consignee_country,
                 "pieces": ts.pieces,
                 "weight_kg": float(ts.weight_kg) if ts.weight_kg else None,
                 "service_type": ts.service_type,
@@ -6932,7 +6932,7 @@ async def import_tracking_from_receipt(
         final_path = receipts_dir / final_filename
         temp_path.rename(final_path)
 
-        # Create TrackedShipment
+        # Create TrackedShipment with all receipt data
         tracked = TrackedShipment(
             awb_number=awb_number,
             shipment_type='outgoing',
@@ -6946,6 +6946,21 @@ async def import_tracking_from_receipt(
             pieces=receipt_data.get("pieces"),
             weight_kg=receipt_data.get("weight_billable"),
             receipt_pdf_path=str(final_path),
+            # Origin is SBH for outgoing shipments from SBH
+            origin='SBH',
+            origin_city='ST. BARTHELEMY',
+            # Shipper info (us - the sender)
+            shipper_name=receipt_data.get("shipper_name"),
+            shipper_address=receipt_data.get("shipper_address"),
+            shipper_city=receipt_data.get("shipper_city"),
+            shipper_country=receipt_data.get("shipper_country"),
+            # Consignee info (the customer receiving)
+            consignee_name=receipt_data.get("consignee_name"),
+            consignee_address=receipt_data.get("consignee_address"),
+            consignee_city=receipt_data.get("consignee_city"),
+            consignee_country=receipt_data.get("consignee_country"),
+            # Destination from consignee country/city (will be enriched by tracking)
+            destination_city=receipt_data.get("consignee_city") or receipt_data.get("consignee_country"),
         )
 
         db.add(tracked)
@@ -6962,10 +6977,19 @@ async def import_tracking_from_receipt(
                 awb_number=awb_number,
                 custom_name=tracked.label,
                 direction='outgoing',
-                consignee_name=receipt_data.get("consignee_name"),
-                consignee_address=receipt_data.get("consignee_address"),
+                # Origin is SBH for outgoing shipments
+                origin='SBH',
+                # Shipper info (us)
                 shipper_name=receipt_data.get("shipper_name"),
                 shipper_address=receipt_data.get("shipper_address"),
+                shipper_city=receipt_data.get("shipper_city") or 'ST. BARTHELEMY',
+                shipper_country=receipt_data.get("shipper_country") or 'St. Barthelemy',
+                # Consignee info (customer)
+                consignee_name=receipt_data.get("consignee_name"),
+                consignee_address=receipt_data.get("consignee_address"),
+                consignee_city=receipt_data.get("consignee_city"),
+                consignee_country=receipt_data.get("consignee_country"),
+                # Package info
                 pieces=receipt_data.get("pieces"),
                 weight_kg=receipt_data.get("weight_billable"),
                 service_type=receipt_data.get("service_type"),
@@ -6988,6 +7012,28 @@ async def import_tracking_from_receipt(
             # Update shipment with receipt data if not already set
             if not existing_shipment.quote_amount_usd and receipt_data.get("estimated_rate_usd"):
                 existing_shipment.quote_amount_usd = receipt_data.get("estimated_rate_usd")
+            if not existing_shipment.declared_value_usd and receipt_data.get("declared_value_usd"):
+                existing_shipment.declared_value_usd = receipt_data.get("declared_value_usd")
+            # Update shipper/consignee info if missing (receipt has more accurate data)
+            if not existing_shipment.shipper_name and receipt_data.get("shipper_name"):
+                existing_shipment.shipper_name = receipt_data.get("shipper_name")
+            if not existing_shipment.shipper_address and receipt_data.get("shipper_address"):
+                existing_shipment.shipper_address = receipt_data.get("shipper_address")
+            if not existing_shipment.shipper_city:
+                existing_shipment.shipper_city = receipt_data.get("shipper_city") or 'ST. BARTHELEMY'
+            if not existing_shipment.shipper_country:
+                existing_shipment.shipper_country = receipt_data.get("shipper_country") or 'St. Barthelemy'
+            if not existing_shipment.consignee_name and receipt_data.get("consignee_name"):
+                existing_shipment.consignee_name = receipt_data.get("consignee_name")
+            if not existing_shipment.consignee_address and receipt_data.get("consignee_address"):
+                existing_shipment.consignee_address = receipt_data.get("consignee_address")
+            if not existing_shipment.consignee_city and receipt_data.get("consignee_city"):
+                existing_shipment.consignee_city = receipt_data.get("consignee_city")
+            if not existing_shipment.consignee_country and receipt_data.get("consignee_country"):
+                existing_shipment.consignee_country = receipt_data.get("consignee_country")
+            # Set origin if missing
+            if not existing_shipment.origin:
+                existing_shipment.origin = 'SBH'
             db.commit()
             logger.info(f"[RECEIPT-IMPORT] Linked to existing Shipment for AWB {awb_number}")
 

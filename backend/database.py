@@ -115,3 +115,51 @@ def _run_migrations():
                 conn.execute(text("ALTER TABLE shipments ADD COLUMN declared_value_usd DECIMAL(10, 2)"))
                 conn.commit()
                 print("[MIGRATION] Done")
+
+        # Check and add shipper/consignee fields to tracked_shipments
+        if 'tracked_shipments' in inspector.get_table_names():
+            tracked_columns = [c['name'] for c in inspector.get_columns('tracked_shipments')]
+
+            # Shipper fields
+            if 'shipper_name' not in tracked_columns:
+                print("[MIGRATION] Adding shipper_name column to tracked_shipments...")
+                conn.execute(text("ALTER TABLE tracked_shipments ADD COLUMN shipper_name VARCHAR(200)"))
+                conn.commit()
+                print("[MIGRATION] Done")
+            if 'shipper_address' not in tracked_columns:
+                print("[MIGRATION] Adding shipper_address column to tracked_shipments...")
+                conn.execute(text("ALTER TABLE tracked_shipments ADD COLUMN shipper_address TEXT"))
+                conn.commit()
+                print("[MIGRATION] Done")
+            if 'shipper_city' not in tracked_columns:
+                print("[MIGRATION] Adding shipper_city column to tracked_shipments...")
+                conn.execute(text("ALTER TABLE tracked_shipments ADD COLUMN shipper_city VARCHAR(100)"))
+                conn.commit()
+                print("[MIGRATION] Done")
+            if 'shipper_country' not in tracked_columns:
+                print("[MIGRATION] Adding shipper_country column to tracked_shipments...")
+                conn.execute(text("ALTER TABLE tracked_shipments ADD COLUMN shipper_country VARCHAR(100)"))
+                conn.commit()
+                print("[MIGRATION] Done")
+
+            # Consignee fields
+            if 'consignee_name' not in tracked_columns:
+                print("[MIGRATION] Adding consignee_name column to tracked_shipments...")
+                conn.execute(text("ALTER TABLE tracked_shipments ADD COLUMN consignee_name VARCHAR(200)"))
+                conn.commit()
+                print("[MIGRATION] Done")
+            if 'consignee_address' not in tracked_columns:
+                print("[MIGRATION] Adding consignee_address column to tracked_shipments...")
+                conn.execute(text("ALTER TABLE tracked_shipments ADD COLUMN consignee_address TEXT"))
+                conn.commit()
+                print("[MIGRATION] Done")
+            if 'consignee_city' not in tracked_columns:
+                print("[MIGRATION] Adding consignee_city column to tracked_shipments...")
+                conn.execute(text("ALTER TABLE tracked_shipments ADD COLUMN consignee_city VARCHAR(100)"))
+                conn.commit()
+                print("[MIGRATION] Done")
+            if 'consignee_country' not in tracked_columns:
+                print("[MIGRATION] Adding consignee_country column to tracked_shipments...")
+                conn.execute(text("ALTER TABLE tracked_shipments ADD COLUMN consignee_country VARCHAR(100)"))
+                conn.commit()
+                print("[MIGRATION] Done")

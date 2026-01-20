@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams, Link } from 'react-router-dom'
-import { fetchOutgoingShipments, updateShipment, addShipmentNote, deleteShipmentNote, fetchShipmentDetail, getFretPdfUrl, getDocumentPdfUrl } from '../api'
+import { fetchOutgoingShipments, updateShipment, addShipmentNote, deleteShipmentNote, fetchShipmentDetail, getFretPdfUrl, getDocumentPdfUrl, importTrackingReceipt } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import SyncButton from './SyncButton'
 import InvoiceLink from './InvoiceLink'
@@ -16,6 +16,9 @@ function OutgoingShipments() {
   const [editName, setEditName] = useState('')
   const [showNotesId, setShowNotesId] = useState(null)
   const [newNote, setNewNote] = useState('')
+  const [showImportForm, setShowImportForm] = useState(false)
+  const [importFile, setImportFile] = useState(null)
+  const [importLabel, setImportLabel] = useState('')
 
   const queryClient = useQueryClient()
   const status = searchParams.get('status') || ''
@@ -75,6 +78,26 @@ function OutgoingShipments() {
       queryClient.invalidateQueries(['outgoing-shipments'])
     },
   })
+
+  // Import receipt mutation
+  const importReceiptMutation = useMutation({
+    mutationFn: ({ file, label }) => importTrackingReceipt(file, label),
+    onSuccess: (data) => {
+      queryClient.invalidateQueries(['outgoing-shipments'])
+      queryClient.invalidateQueries(['tracking-stats'])
+      setShowImportForm(false)
+      setImportFile(null)
+      setImportLabel('')
+      alert(`Recu importe avec succes!\nAWB: ${data.awb_number}\nClient: ${data.consignee_name || 'N/A'}\nTarif estime: ${data.quote_amount_usd ? data.quote_amount_usd.toFixed(2) + ' USD' : 'N/A'}`)
+    },
+  })
+
+  // Handle import form submit
+  const handleImportSubmit = (e) => {
+    e.preventDefault()
+    if (!importFile) return
+    importReceiptMutation.mutate({ file: importFile, label: importLabel || null })
+  }
 
   const formatCurrency = (amount, currency = 'EUR') => {
     if (amount === null || amount === undefined) return '-'
@@ -188,8 +211,86 @@ function OutgoingShipments() {
             Expeditions depuis Saint-Barthelemy vers mes clients
           </p>
         </div>
-        <SyncButton />
+        <div className="flex gap-2">
+          <button
+            onClick={() => setShowImportForm(!showImportForm)}
+            className="btn-secondary text-sm"
+            title="Importer un recu d'expedition DHL"
+          >
+            📄 Importer Recu
+          </button>
+          <SyncButton />
+        </div>
       </div>
+
+      {/* Import Receipt Form */}
+      {showImportForm && (
+        <div className="card bg-blue-50 border-blue-200">
+          <div className="card-body">
+            <h3 className="font-semibold mb-2 flex items-center gap-2">
+              📄 Importer un Recu d'Expedition DHL
+            </h3>
+            <p className="text-sm text-gray-600 mb-4">
+              Importez le PDF du recu d'expedition pour extraire automatiquement les informations
+              (AWB, tarif estime, client, dates). Le tarif estime sera compare avec la facture
+              FRET lorsqu'elle arrivera.
+            </p>
+            <form onSubmit={handleImportSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium mb-1">Fichier PDF du recu *</label>
+                  <input
+                    type="file"
+                    accept=".pdf"
+                    onChange={(e) => setImportFile(e.target.files?.[0] || null)}
+                    className="input w-full"
+                    required
+                  />
+                  <p className="text-xs text-gray-500 mt-1">
+                    Recu d'expedition genere par MyDHL+
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">Description (optionnel)</label>
+                  <input
+                    type="text"
+                    value={importLabel}
+                    onChange={(e) => setImportLabel(e.target.value)}
+                    placeholder="Ex: Envoi client Dupont"
+                    className="input w-full"
+                  />
+                  <p className="text-xs text-gray-500 mt-1">
+                    Si vide, la description sera extraite du recu
+                  </p>
+                </div>
+              </div>
+              <div className="flex gap-2 justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowImportForm(false)
+                    setImportFile(null)
+                    setImportLabel('')
+                  }}
+                  className="btn-secondary"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={importReceiptMutation.isLoading || !importFile}
+                >
+                  {importReceiptMutation.isLoading ? 'Import en cours...' : 'Importer et creer le suivi'}
+                </button>
+              </div>
+              {importReceiptMutation.isError && (
+                <p className="text-red-600 text-sm">{importReceiptMutation.error.message}</p>
+              )}
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Summary Cards */}
       {data && (

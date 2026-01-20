@@ -594,6 +594,18 @@ class TrackedShipment(Base):
     destination = Column(String(10))
     destination_city = Column(String(100))
 
+    # Shipper info (from receipt or tracking)
+    shipper_name = Column(String(200))
+    shipper_address = Column(Text)
+    shipper_city = Column(String(100))
+    shipper_country = Column(String(100))
+
+    # Consignee info (from receipt or tracking)
+    consignee_name = Column(String(200))
+    consignee_address = Column(Text)
+    consignee_city = Column(String(100))
+    consignee_country = Column(String(100))
+
     # Package info from tracking
     pieces = Column(Integer)
     weight_kg = Column(Numeric(10, 2))
