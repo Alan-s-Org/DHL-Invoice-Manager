@@ -1,26 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
-  <!-- Background -->
-  <rect width="192" height="192" rx="32" fill="#FFCC00"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Circular background -->
+  <circle cx="256" cy="256" r="240" fill="#FFCC00"/>
 
   <!-- Document icon -->
-  <g transform="translate(40, 25)">
+  <g transform="translate(130, 80)">
+    <!-- Paper shadow -->
+    <rect x="8" y="8" width="180" height="230" rx="16" fill="rgba(0,0,0,0.1)"/>
     <!-- Paper -->
-    <rect x="0" y="0" width="90" height="115" rx="8" fill="white"/>
+    <rect x="0" y="0" width="180" height="230" rx="16" fill="white"/>
 
     <!-- Lines -->
-    <rect x="12" y="18" width="66" height="8" rx="3" fill="#E0E0E0"/>
-    <rect x="12" y="34" width="50" height="6" rx="2" fill="#EEEEEE"/>
-    <rect x="12" y="48" width="58" height="6" rx="2" fill="#EEEEEE"/>
+    <rect x="24" y="36" width="132" height="14" rx="5" fill="#E0E0E0"/>
+    <rect x="24" y="62" width="100" height="10" rx="4" fill="#EEEEEE"/>
+    <rect x="24" y="82" width="116" height="10" rx="4" fill="#EEEEEE"/>
+    <rect x="24" y="102" width="80" height="10" rx="4" fill="#EEEEEE"/>
 
-    <!-- Amount -->
-    <rect x="45" y="70" width="33" height="10" rx="3" fill="#D40511"/>
+    <!-- Amount highlight -->
+    <rect x="90" y="140" width="66" height="20" rx="6" fill="#D40511"/>
 
-    <!-- Checkmark -->
-    <circle cx="70" cy="95" r="12" fill="#4CAF50"/>
-    <path d="M63 95 L68 100 L78 88" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <!-- Checkmark circle -->
+    <circle cx="140" cy="195" r="26" fill="#4CAF50"/>
+    <path d="M125 195 L135 206 L158 180" stroke="white" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
   </g>
 
   <!-- DHL Banner -->
-  <rect x="20" y="145" width="152" height="32" rx="6" fill="#D40511"/>
-  <text x="96" y="168" font-family="Arial, sans-serif" font-size="20" font-weight="bold" text-anchor="middle" fill="#FFCC00">DHL</text>
+  <rect x="56" y="350" width="400" height="70" rx="12" fill="#D40511"/>
+  <text x="256" y="400" font-family="Arial Black, Arial, sans-serif" font-size="42" font-weight="900" text-anchor="middle" fill="#FFCC00">FACTURES</text>
 </svg>

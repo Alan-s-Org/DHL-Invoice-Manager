@@ -5,6 +5,8 @@ services:
     image: ghcr.io/alanstrok/dhl-invoice-manager:claude-dhl-invoice-matcher-goK7y
     # Or build locally:
     # build: .
+    labels:
+      - "net.unraid.docker.icon=https://raw.githubusercontent.com/alanstrok/DHL-Invoice-Manager/main/icon.png"
     ports:
       - "8000:8000"
     volumes:
