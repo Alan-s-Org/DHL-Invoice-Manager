@@ -181,6 +181,7 @@ class AuthMiddleware:
             "/api/sync/stream/",   # SSE endpoints (EventSource doesn't support cookies)
             "/api/sync/events",
             "/api/reparse-stream/",
+            "/api/tracking/reparse-receipts",  # Admin maintenance endpoint
             "/docs",
             "/openapi.json",
             "/redoc",
