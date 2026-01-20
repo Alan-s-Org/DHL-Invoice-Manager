@@ -166,6 +166,18 @@ def run_migrations():
     # TrackedShipments table - receipt PDF path
     add_column_if_missing('tracked_shipments', 'receipt_pdf_path', 'VARCHAR(500)')
 
+    # TrackedShipments table - shipper information
+    add_column_if_missing('tracked_shipments', 'shipper_name', 'VARCHAR(200)')
+    add_column_if_missing('tracked_shipments', 'shipper_address', 'TEXT')
+    add_column_if_missing('tracked_shipments', 'shipper_city', 'VARCHAR(100)')
+    add_column_if_missing('tracked_shipments', 'shipper_country', 'VARCHAR(100)')
+
+    # TrackedShipments table - consignee information
+    add_column_if_missing('tracked_shipments', 'consignee_name', 'VARCHAR(200)')
+    add_column_if_missing('tracked_shipments', 'consignee_address', 'TEXT')
+    add_column_if_missing('tracked_shipments', 'consignee_city', 'VARCHAR(100)')
+    add_column_if_missing('tracked_shipments', 'consignee_country', 'VARCHAR(100)')
+
 
 # Run migrations
 run_migrations()
