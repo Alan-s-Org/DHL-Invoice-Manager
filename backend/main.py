@@ -6499,6 +6499,44 @@ async def list_tracked_shipments(
     }
 
 
+@app.get("/api/tracking/stats")
+async def get_tracking_stats(db: Session = Depends(get_db)):
+    """Get tracking statistics."""
+    total = db.query(TrackedShipment).count()
+    active = db.query(TrackedShipment).filter(TrackedShipment.is_active == True).count()
+    incoming = db.query(TrackedShipment).filter(TrackedShipment.shipment_type == 'incoming').count()
+    outgoing = db.query(TrackedShipment).filter(TrackedShipment.shipment_type == 'outgoing').count()
+
+    # Status breakdown
+    pending = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'pending').count()
+    in_transit = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'in_transit').count()
+    delivered = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'delivered').count()
+    exception = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'exception').count()
+
+    # Invoice matches
+    with_fddq = db.query(TrackedShipment).filter(TrackedShipment.fddq_invoice_id != None).count()
+    with_fret = db.query(TrackedShipment).filter(TrackedShipment.fret_invoice_id != None).count()
+
+    return {
+        "total": total,
+        "active": active,
+        "by_type": {
+            "incoming": incoming,
+            "outgoing": outgoing,
+        },
+        "by_status": {
+            "pending": pending,
+            "in_transit": in_transit,
+            "delivered": delivered,
+            "exception": exception,
+        },
+        "invoice_matches": {
+            "with_fddq": with_fddq,
+            "with_fret": with_fret,
+        }
+    }
+
+
 @app.post("/api/tracking")
 async def create_tracked_shipment(
     data: CreateTrackedShipmentRequest,
@@ -7401,44 +7439,6 @@ async def cleanup_old_shipments(
     return {
         "message": f"Cleanup completed: {result['deleted_count']} shipments removed",
         **result
-    }
-
-
-@app.get("/api/tracking/stats")
-async def get_tracking_stats(db: Session = Depends(get_db)):
-    """Get tracking statistics."""
-    total = db.query(TrackedShipment).count()
-    active = db.query(TrackedShipment).filter(TrackedShipment.is_active == True).count()
-    incoming = db.query(TrackedShipment).filter(TrackedShipment.shipment_type == 'incoming').count()
-    outgoing = db.query(TrackedShipment).filter(TrackedShipment.shipment_type == 'outgoing').count()
-
-    # Status breakdown
-    pending = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'pending').count()
-    in_transit = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'in_transit').count()
-    delivered = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'delivered').count()
-    exception = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'exception').count()
-
-    # Invoice matches
-    with_fddq = db.query(TrackedShipment).filter(TrackedShipment.fddq_invoice_id != None).count()
-    with_fret = db.query(TrackedShipment).filter(TrackedShipment.fret_invoice_id != None).count()
-
-    return {
-        "total": total,
-        "active": active,
-        "by_type": {
-            "incoming": incoming,
-            "outgoing": outgoing,
-        },
-        "by_status": {
-            "pending": pending,
-            "in_transit": in_transit,
-            "delivered": delivered,
-            "exception": exception,
-        },
-        "invoice_matches": {
-            "with_fddq": with_fddq,
-            "with_fret": with_fret,
-        }
     }
 
 
