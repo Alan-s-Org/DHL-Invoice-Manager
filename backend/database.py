@@ -106,3 +106,12 @@ def _run_migrations():
             conn.execute(text("ALTER TABLE fddq_invoices ADD COLUMN access_token VARCHAR(100)"))
             conn.commit()
             print("[MIGRATION] Done")
+
+        # Check and add declared_value_usd to shipments
+        if 'shipments' in inspector.get_table_names():
+            shipment_columns = [c['name'] for c in inspector.get_columns('shipments')]
+            if 'declared_value_usd' not in shipment_columns:
+                print("[MIGRATION] Adding declared_value_usd column to shipments...")
+                conn.execute(text("ALTER TABLE shipments ADD COLUMN declared_value_usd DECIMAL(10, 2)"))
+                conn.commit()
+                print("[MIGRATION] Done")
