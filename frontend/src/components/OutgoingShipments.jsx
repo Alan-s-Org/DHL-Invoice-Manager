@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams, Link } from 'react-router-dom'
-import { fetchOutgoingShipments, updateShipment, deleteShipment, addShipmentNote, deleteShipmentNote, fetchShipmentDetail, importTrackingReceipt } from '../api'
+import { fetchOutgoingShipments, updateShipment, deleteShipment, deleteTrackedShipment, addShipmentNote, deleteShipmentNote, fetchShipmentDetail, importTrackingReceipt } from '../api'
 import SyncButton from './SyncButton'
 import AWBLink from './AWBLink'
 
@@ -78,14 +78,38 @@ function OutgoingShipments() {
     },
   })
 
-  // Delete shipment mutation
+  // Delete shipment mutation - handles both tracked and regular shipments
   const deleteShipmentMutation = useMutation({
-    mutationFn: (id) => deleteShipment(id),
+    mutationFn: (shipment) => {
+      // For tracked shipments (id starts with "tracked_"), use tracking API
+      if (typeof shipment.id === 'string' && shipment.id.startsWith('tracked_')) {
+        const trackingId = shipment.tracking_id || parseInt(shipment.id.replace('tracked_', ''))
+        return deleteTrackedShipment(trackingId)
+      }
+      // For regular shipments, use shipment API
+      return deleteShipment(shipment.id)
+    },
     onSuccess: () => {
       queryClient.invalidateQueries(['outgoing-shipments'])
+      queryClient.invalidateQueries(['tracking-stats'])
       setDeleteConfirmId(null)
     },
   })
+
+  // Helper: Check if a shipment can be deleted (no FRET or FDDQ invoice associated)
+  const canDeleteShipment = (shipment) => {
+    // Tracked shipments without invoice can always be deleted
+    if (typeof shipment.id === 'string' && shipment.id.startsWith('tracked_')) {
+      return true
+    }
+    // For regular shipments, check if there are any associated invoices
+    const hasFretInvoice = (shipment.fret_costs && shipment.fret_costs.length > 0) ||
+                          (shipment.total_fret_usd && shipment.total_fret_usd > 0) ||
+                          (shipment.total_fret_eur && shipment.total_fret_eur > 0)
+    const hasFddqInvoice = (shipment.fddq_costs && shipment.fddq_costs.length > 0) ||
+                          (shipment.total_fddq_eur && shipment.total_fddq_eur > 0)
+    return !hasFretInvoice && !hasFddqInvoice
+  }
 
   // Handle import form submit
   const handleImportSubmit = (e) => {
@@ -518,43 +542,54 @@ function OutgoingShipments() {
                           </div>
                         )}
                         <div className="ml-auto flex items-center gap-2">
-                          {/* Delete button */}
-                          {deleteConfirmId === shipment.id ? (
-                            <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                              <span className="text-sm text-red-600">Supprimer ?</span>
+                          {/* Delete button - only show if no FRET or FDDQ invoice associated */}
+                          {canDeleteShipment(shipment) ? (
+                            deleteConfirmId === shipment.id ? (
+                              <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                                <span className="text-sm text-red-600">Supprimer ?</span>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    deleteShipmentMutation.mutate(shipment)
+                                  }}
+                                  className="text-xs px-2 py-1 bg-red-600 text-white rounded hover:bg-red-700"
+                                  disabled={deleteShipmentMutation.isLoading}
+                                >
+                                  {deleteShipmentMutation.isLoading ? '...' : 'Oui'}
+                                </button>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setDeleteConfirmId(null)
+                                  }}
+                                  className="text-xs px-2 py-1 bg-gray-200 text-gray-700 rounded hover:bg-gray-300"
+                                >
+                                  Non
+                                </button>
+                              </div>
+                            ) : (
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation()
-                                  deleteShipmentMutation.mutate(shipment.id)
+                                  setDeleteConfirmId(shipment.id)
                                 }}
-                                className="text-xs px-2 py-1 bg-red-600 text-white rounded hover:bg-red-700"
-                                disabled={deleteShipmentMutation.isLoading}
+                                className="text-gray-400 hover:text-red-600 p-1"
+                                title="Supprimer l'envoi"
                               >
-                                {deleteShipmentMutation.isLoading ? '...' : 'Oui'}
+                                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                </svg>
                               </button>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setDeleteConfirmId(null)
-                                }}
-                                className="text-xs px-2 py-1 bg-gray-200 text-gray-700 rounded hover:bg-gray-300"
-                              >
-                                Non
-                              </button>
-                            </div>
+                            )
                           ) : (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setDeleteConfirmId(shipment.id)
-                              }}
-                              className="text-gray-400 hover:text-red-600 p-1"
-                              title="Supprimer l'envoi"
+                            <span
+                              className="text-gray-300 p-1 cursor-not-allowed"
+                              title="Impossible de supprimer : facture FRET ou FDDQ associee"
                             >
                               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                               </svg>
-                            </button>
+                            </span>
                           )}
                         </div>
                       </div>
