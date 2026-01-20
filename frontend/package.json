@@ -2,6 +2,12 @@
   "name": "dhl-invoice-manager",
   "private": true,
   "version": "1.0.0",
+  "description": "DHL Invoice Manager - Gestion des factures DHL",
+  "author": "DHL Invoice Manager",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alanstrok/DHL-Invoice-Manager.git"
+  },
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
