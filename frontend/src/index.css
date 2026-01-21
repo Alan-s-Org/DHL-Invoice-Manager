@@ -2,12 +2,44 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ============================================================================
+   CSS CUSTOM PROPERTIES (Design Tokens)
+   ============================================================================ */
+
+:root {
+  /* Spring curves (iOS-like) */
+  --spring-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --spring-smooth: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --spring-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Durations */
+  --duration-instant: 100ms;
+  --duration-fast: 150ms;
+  --duration-normal: 250ms;
+  --duration-slow: 350ms;
+  --duration-sheet: 400ms;
+}
+
+/* ============================================================================
+   BASE STYLES
+   ============================================================================ */
+
 body {
   @apply bg-gray-50 text-gray-900;
   -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Custom scrollbar */
+/* Prevent text size adjustment on orientation change */
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+/* ============================================================================
+   SCROLLBAR (Custom)
+   ============================================================================ */
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -25,30 +57,101 @@ body {
   @apply bg-gray-400;
 }
 
-/* Status badges */
+/* ============================================================================
+   TOUCH & INTERACTION (iOS-like)
+   ============================================================================ */
+
+/* Touch-friendly inputs */
+input, select, textarea {
+  @apply text-base;
+  min-height: 44px;
+}
+
+@media (min-width: 768px) {
+  input, select, textarea {
+    @apply text-sm;
+    min-height: auto;
+  }
+}
+
+/* Better tap targets */
+a, button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+@media (min-width: 768px) {
+  a, button {
+    min-height: auto;
+    min-width: auto;
+  }
+}
+
+/* Pressable elements - iOS-like press feedback */
+.pressable {
+  @apply transition-transform duration-fast;
+  transition-timing-function: var(--spring-snappy);
+}
+
+.pressable:active {
+  transform: scale(0.97);
+}
+
+/* For elements that shouldn't scale but need feedback */
+.pressable-opacity {
+  @apply transition-opacity duration-fast;
+}
+
+.pressable-opacity:active {
+  opacity: 0.7;
+}
+
+/* ============================================================================
+   BADGES (Status indicators)
+   ============================================================================ */
+
 .badge {
-  @apply px-2 py-1 text-xs font-medium rounded-full;
+  @apply px-2 py-1 text-xs font-medium rounded-full inline-flex items-center;
 }
 
-.badge-paid {
-  @apply bg-green-100 text-green-800;
+.badge-sm {
+  @apply px-1.5 py-0.5 text-[10px];
 }
 
-.badge-unpaid {
-  @apply bg-red-100 text-red-800;
+.badge-paid, .badge-success {
+  @apply bg-emerald-100 text-emerald-700;
+}
+
+.badge-unpaid, .badge-warning {
+  @apply bg-orange-100 text-orange-700;
 }
 
 .badge-pending {
-  @apply bg-yellow-100 text-yellow-800;
+  @apply bg-yellow-100 text-yellow-700;
 }
 
-.badge-overdue {
-  @apply bg-orange-100 text-orange-800;
+.badge-overdue, .badge-error {
+  @apply bg-red-100 text-red-700;
 }
 
-/* Card styles */
+.badge-info {
+  @apply bg-blue-100 text-blue-700;
+}
+
+.badge-neutral {
+  @apply bg-gray-100 text-gray-700;
+}
+
+/* ============================================================================
+   CARDS
+   ============================================================================ */
+
 .card {
   @apply bg-white rounded-lg shadow-sm border border-gray-200;
+}
+
+.card-ios {
+  @apply bg-white rounded-xl shadow-card border border-gray-100;
 }
 
 .card-header {
@@ -59,7 +162,113 @@ body {
   @apply p-3 md:p-4;
 }
 
-/* Table styles */
+/* Hoverable cards */
+.card-hoverable {
+  @apply transition-all duration-normal;
+  transition-timing-function: var(--spring-smooth);
+}
+
+.card-hoverable:hover {
+  @apply shadow-card-hover border-gray-200;
+}
+
+/* ============================================================================
+   BUTTONS
+   ============================================================================ */
+
+/* Base button styles */
+.btn {
+  @apply inline-flex items-center justify-center gap-2 font-medium rounded-lg
+         transition-all duration-fast disabled:opacity-50 disabled:cursor-not-allowed;
+  transition-timing-function: var(--spring-snappy);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Primary button (DHL Red) */
+.btn-primary {
+  @apply bg-dhl-red text-white px-4 py-2 rounded-lg font-medium
+         hover:bg-red-700 active:bg-red-800 transition-colors
+         disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+/* Secondary button */
+.btn-secondary {
+  @apply bg-gray-100 text-gray-700 px-4 py-2 rounded-lg font-medium
+         hover:bg-gray-200 active:bg-gray-300 transition-colors
+         disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+/* Yellow button (DHL Yellow) */
+.btn-yellow {
+  @apply bg-dhl-yellow text-gray-900 px-4 py-2 rounded-lg font-medium
+         hover:bg-yellow-400 active:bg-yellow-500 transition-colors
+         disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+/* Ghost button */
+.btn-ghost {
+  @apply bg-transparent text-gray-700 px-4 py-2 rounded-lg font-medium
+         hover:bg-gray-100 active:bg-gray-200 transition-colors
+         disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+/* Destructive button */
+.btn-destructive {
+  @apply bg-red-600 text-white px-4 py-2 rounded-lg font-medium
+         hover:bg-red-700 active:bg-red-800 transition-colors
+         disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+/* Payment button */
+.btn-pay {
+  @apply inline-flex items-center gap-1 bg-green-600 text-white px-3 py-1.5 rounded-lg text-sm font-medium
+         hover:bg-green-700 active:bg-green-800 transition-colors;
+}
+
+/* Icon button */
+.btn-icon {
+  @apply p-2 rounded-lg transition-colors duration-fast
+         hover:bg-gray-100 active:bg-gray-200
+         disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+.btn-icon:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+/* ============================================================================
+   FORM INPUTS
+   ============================================================================ */
+
+.input {
+  @apply w-full px-3 py-2 border border-gray-300 rounded-lg
+         focus:ring-2 focus:ring-dhl-red focus:border-transparent
+         outline-none transition-shadow duration-fast;
+}
+
+.input-error {
+  @apply border-red-500 focus:ring-red-500;
+}
+
+.input-label {
+  @apply block text-sm font-medium text-gray-700 mb-1;
+}
+
+.input-helper {
+  @apply text-xs text-gray-500 mt-1;
+}
+
+.input-error-message {
+  @apply text-xs text-red-600 mt-1;
+}
+
+/* ============================================================================
+   TABLES
+   ============================================================================ */
+
 .table-container {
   @apply overflow-x-auto -mx-3 md:mx-0;
 }
@@ -74,6 +283,10 @@ body {
 
 .table td {
   @apply px-3 md:px-4 py-2 md:py-3 text-sm;
+}
+
+.table tbody tr {
+  @apply transition-colors duration-fast;
 }
 
 .table tbody tr:hover {
@@ -104,118 +317,76 @@ body {
   }
 }
 
-/* Button styles */
-.btn-primary {
-  @apply bg-dhl-red text-white px-4 py-2 rounded-lg font-medium
-         hover:bg-red-700 active:bg-red-800 transition-colors
-         disabled:opacity-50 disabled:cursor-not-allowed;
+/* ============================================================================
+   MODALS & SHEETS
+   ============================================================================ */
+
+/* Modal backdrop */
+.modal-backdrop {
+  @apply fixed inset-0 bg-black/50 z-modal-backdrop flex items-end md:items-center justify-center p-0 md:p-4;
+  animation: fade-in var(--duration-normal) var(--spring-smooth);
 }
 
-.btn-secondary {
-  @apply bg-gray-100 text-gray-700 px-4 py-2 rounded-lg font-medium
-         hover:bg-gray-200 active:bg-gray-300 transition-colors
-         disabled:opacity-50 disabled:cursor-not-allowed;
+/* Modal content */
+.modal-content {
+  @apply bg-white w-full md:max-w-lg md:rounded-xl rounded-t-xl max-h-[90vh] overflow-auto;
+  animation: modal-in var(--duration-normal) var(--spring-bounce);
 }
 
-.btn-yellow {
-  @apply bg-dhl-yellow text-gray-900 px-4 py-2 rounded-lg font-medium
-         hover:bg-yellow-400 active:bg-yellow-500 transition-colors
-         disabled:opacity-50 disabled:cursor-not-allowed;
+/* Sheet (iOS-like bottom sheet) */
+.sheet-backdrop {
+  @apply fixed inset-0 bg-black/40 z-sheet;
+  animation: fade-in var(--duration-normal) var(--spring-smooth);
 }
 
-/* Touch-friendly inputs */
-input, select, textarea {
-  @apply text-base;
-  min-height: 44px;
+.sheet-content {
+  @apply fixed bottom-0 left-0 right-0 bg-white rounded-t-2xl shadow-sheet z-sheet
+         max-h-[90vh] overflow-auto;
+  animation: sheet-up var(--duration-sheet) var(--spring-bounce);
 }
 
-@media (min-width: 768px) {
-  input, select, textarea {
-    @apply text-sm;
-    min-height: auto;
-  }
+.sheet-handle {
+  @apply w-9 h-1 bg-gray-300 rounded-full mx-auto mt-2 mb-1;
 }
 
-/* Form inputs */
-.input {
-  @apply w-full px-3 py-2 border border-gray-300 rounded-lg
-         focus:ring-2 focus:ring-dhl-red focus:border-transparent
-         outline-none transition-shadow;
-}
+/* ============================================================================
+   LOADING STATES
+   ============================================================================ */
 
-/* Safe area insets for notched phones */
-@supports (padding-top: env(safe-area-inset-top)) {
-  .safe-top {
-    padding-top: env(safe-area-inset-top);
-  }
-}
-
-@supports (padding-bottom: env(safe-area-inset-bottom)) {
-  .safe-bottom {
-    padding-bottom: calc(1rem + env(safe-area-inset-bottom));
-  }
-
-  .safe-bottom-nav {
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-
-  .safe-bottom-spacer {
-    height: calc(4rem + env(safe-area-inset-bottom));
-  }
-}
-
-/* Prevent text size adjustment on orientation change */
-html {
-  -webkit-text-size-adjust: 100%;
-}
-
-/* Better tap targets */
-a, button {
-  min-height: 44px;
-  min-width: 44px;
-}
-
-@media (min-width: 768px) {
-  a, button {
-    min-height: auto;
-    min-width: auto;
-  }
-}
-
-/* Loading spinner */
+/* Spinner */
 .spinner {
   @apply w-6 h-6 border-2 border-gray-200 border-t-dhl-red rounded-full animate-spin;
 }
 
-/* Stat card number */
-.stat-number {
-  @apply text-2xl md:text-3xl font-bold;
+.spinner-sm {
+  @apply w-4 h-4 border-2;
 }
 
-.stat-label {
-  @apply text-xs md:text-sm text-gray-500;
-}
-
-/* Mobile-friendly modal backdrop */
-.modal-backdrop {
-  @apply fixed inset-0 bg-black bg-opacity-50 z-50 flex items-end md:items-center justify-center p-0 md:p-4;
-}
-
-.modal-content {
-  @apply bg-white w-full md:max-w-lg md:rounded-lg rounded-t-xl max-h-[90vh] overflow-auto;
-}
-
-/* Pull to refresh indicator space */
-.ptr-space {
-  @apply h-12;
+.spinner-lg {
+  @apply w-10 h-10 border-4;
 }
 
 /* Skeleton loading */
 .skeleton {
-  @apply bg-gray-200 animate-pulse rounded;
+  @apply bg-gray-200 rounded animate-skeleton;
 }
 
-/* No data state */
+.skeleton-text {
+  @apply h-4 rounded;
+}
+
+.skeleton-title {
+  @apply h-6 rounded w-3/4;
+}
+
+.skeleton-avatar {
+  @apply rounded-full;
+}
+
+/* ============================================================================
+   EMPTY STATES
+   ============================================================================ */
+
 .empty-state {
   @apply text-center py-8 md:py-12 text-gray-500;
 }
@@ -224,7 +395,18 @@ a, button {
   @apply text-4xl md:text-5xl mb-3;
 }
 
-/* Invoice amount highlight */
+/* ============================================================================
+   TYPOGRAPHY UTILITIES
+   ============================================================================ */
+
+.stat-number {
+  @apply text-2xl md:text-3xl font-bold;
+}
+
+.stat-label {
+  @apply text-xs md:text-sm text-gray-500;
+}
+
 .amount-large {
   @apply text-lg md:text-xl font-bold;
 }
@@ -237,10 +419,18 @@ a, button {
   @apply text-red-600;
 }
 
+/* ============================================================================
+   SPECIAL STATES
+   ============================================================================ */
+
 /* Overdue highlight */
 .overdue {
   @apply border-l-4 border-red-500 bg-red-50;
 }
+
+/* ============================================================================
+   LAYOUT UTILITIES
+   ============================================================================ */
 
 /* Responsive grid for stats */
 .stats-grid {
@@ -261,7 +451,40 @@ a, button {
   @apply sticky bottom-16 md:bottom-0 bg-white border-t p-3 -mx-3 md:mx-0 md:p-0 md:border-0 md:bg-transparent md:static;
 }
 
-/* Notification slide-in animation */
+/* ============================================================================
+   SAFE AREA INSETS (iOS notched devices)
+   ============================================================================ */
+
+@supports (padding-top: env(safe-area-inset-top)) {
+  .safe-top {
+    padding-top: env(safe-area-inset-top);
+  }
+}
+
+@supports (padding-bottom: env(safe-area-inset-bottom)) {
+  .safe-bottom {
+    padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+  }
+
+  .safe-bottom-nav {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .safe-bottom-spacer {
+    height: calc(4rem + env(safe-area-inset-bottom));
+  }
+}
+
+/* Pull to refresh indicator space */
+.ptr-space {
+  @apply h-12;
+}
+
+/* ============================================================================
+   ANIMATIONS (Legacy support + new)
+   ============================================================================ */
+
+/* Legacy slide-in (keep for backward compatibility) */
 @keyframes slide-in {
   from {
     transform: translateX(100%);
@@ -293,9 +516,29 @@ a, button {
   to { transform: translateY(0); }
 }
 
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes modal-in {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes sheet-up {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+@keyframes sheet-down {
+  from { transform: translateY(0); }
+  to { transform: translateY(100%); }
+}
+
 .animate-in {
   animation-duration: 200ms;
-  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  animation-timing-function: var(--spring-bounce);
   animation-fill-mode: forwards;
 }
 
@@ -319,8 +562,36 @@ a, button {
   animation-duration: 300ms;
 }
 
-/* Payment button */
-.btn-pay {
-  @apply inline-flex items-center gap-1 bg-green-600 text-white px-3 py-1.5 rounded-lg text-sm font-medium
-         hover:bg-green-700 active:bg-green-800 transition-colors;
+/* ============================================================================
+   REDUCED MOTION (Accessibility)
+   ============================================================================ */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .pressable:active,
+  .btn:active:not(:disabled),
+  .btn-icon:active:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+/* ============================================================================
+   FOCUS STYLES (Accessibility)
+   ============================================================================ */
+
+/* Focus visible ring for keyboard navigation */
+:focus-visible {
+  @apply outline-none ring-2 ring-dhl-red ring-offset-2;
+}
+
+/* Remove default focus outline */
+:focus:not(:focus-visible) {
+  outline: none;
 }
