@@ -283,25 +283,29 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     error: 'Erreur',
   }
 
+  // Show progress panel
+  const showProgressPanel = isLoading || progress?.phase === 'completed' || progress?.phase === 'cancelled' || progress?.phase === 'error'
+
   return (
-    <div className="flex flex-col gap-2">
+    <>
+      {/* Main Button Row */}
       <div className="flex items-center gap-2">
-        {/* Main sync button */}
+        {/* Sync Button with Progress */}
         <div className="relative">
           <div className="flex">
             <button
-              onClick={() => fullSyncMutation.mutate()}
-              disabled={isLoading}
-              className={`px-4 py-2 rounded-l-lg font-medium text-sm transition-colors relative overflow-hidden ${
+              onClick={() => isLoading ? null : fullSyncMutation.mutate()}
+              className={`relative px-4 py-2.5 rounded-l-xl font-semibold text-sm transition-all duration-200 overflow-hidden ${
                 isLoading
-                  ? 'bg-gray-200 text-gray-600 cursor-not-allowed'
-                  : 'bg-dhl-red text-white hover:bg-red-700'
+                  ? 'bg-gray-100 text-gray-700 cursor-default'
+                  : 'bg-dhl-red text-white hover:bg-red-700 active:scale-[0.98]'
               }`}
-              style={{ minWidth: '140px' }}
+              style={{ minWidth: '130px' }}
             >
+              {/* Progress fill */}
               {isLoading && (
                 <div
-                  className="absolute inset-0 bg-dhl-red opacity-30 transition-all duration-300"
+                  className="absolute inset-0 bg-gradient-to-r from-dhl-red/20 to-dhl-red/40 transition-all duration-500"
                   style={{ width: `${progressPercent}%` }}
                 />
               )}
@@ -309,18 +313,20 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
               <span className="relative flex items-center justify-center gap-2">
                 {isLoading ? (
                   <>
-                    <svg className="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                    </svg>
-                    <span>{progressPercent}%</span>
+                    <div className="relative w-4 h-4">
+                      <svg className="animate-spin w-4 h-4 text-dhl-red" fill="none" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                      </svg>
+                    </div>
+                    <span className="tabular-nums font-bold">{progressPercent}%</span>
                   </>
                 ) : (
                   <>
-                    <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                     </svg>
-                    Sync complet
+                    <span>Sync</span>
                   </>
                 )}
               </span>
@@ -330,424 +336,371 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
             <button
               onClick={() => setShowMenu(!showMenu)}
               disabled={isLoading}
-              className={`px-2 py-2 rounded-r-lg border-l font-medium text-sm transition-colors ${
+              className={`px-2 py-2.5 rounded-r-xl border-l transition-all duration-200 ${
                 isLoading
-                  ? 'bg-gray-200 text-gray-600 cursor-not-allowed border-gray-300'
-                  : 'bg-dhl-red text-white hover:bg-red-700 border-red-600'
+                  ? 'bg-gray-100 text-gray-400 cursor-not-allowed border-gray-200'
+                  : 'bg-dhl-red text-white hover:bg-red-700 border-red-600 active:scale-[0.98]'
               }`}
             >
-              <svg className={`w-4 h-4 transition-transform ${showMenu ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              <svg className={`w-4 h-4 transition-transform duration-200 ${showMenu ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
               </svg>
             </button>
           </div>
 
           {/* Dropdown menu */}
           {showMenu && !isLoading && (
-            <div className="absolute right-0 mt-1 w-48 bg-white border rounded-lg shadow-lg z-10">
-              <button
-                onClick={() => fetchOnlyMutation.mutate()}
-                className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2"
-              >
-                <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M9 19l3 3m0 0l3-3m-3 3V10" />
-                </svg>
-                Recup. factures
-              </button>
-              <button
-                onClick={() => matchParseMutation.mutate()}
-                className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2 border-t"
-              >
-                <svg className="w-4 h-4 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
-                </svg>
-                Match & Parse
-              </button>
-              <button
-                onClick={() => fastSyncMutation.mutate()}
-                className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2 border-t"
-              >
-                <svg className="w-4 h-4 text-yellow-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-                Sync Rapide
-              </button>
-              <div className="border-t my-1" />
-              <button
-                onClick={() => startReparse('all')}
-                disabled={reparseProgress !== null}
-                className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2 disabled:opacity-50"
-              >
-                <svg className="w-4 h-4 text-purple-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-                Re-parser tout
-              </button>
-              <button
-                onClick={() => reparseAddressesMutation.mutate()}
-                disabled={reparseAddressesMutation.isPending}
-                className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2 disabled:opacity-50 border-t"
-              >
-                <svg className="w-4 h-4 text-teal-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                </svg>
-                {reparseAddressesMutation.isPending ? 'En cours...' : 'Re-parser adresses OB'}
-              </button>
-              <button
-                onClick={() => resyncDdqDocsMutation.mutate()}
-                disabled={resyncDdqDocsMutation.isPending}
-                className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2 disabled:opacity-50 border-t"
-              >
-                <svg className="w-4 h-4 text-orange-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-                {resyncDdqDocsMutation.isPending ? 'En cours...' : 'Sync docs DDQ'}
-              </button>
-            </div>
+            <>
+              {/* Backdrop */}
+              <div className="fixed inset-0 z-10" onClick={() => setShowMenu(false)} />
+
+              <div className="absolute right-0 mt-2 w-52 bg-white rounded-xl shadow-xl border border-gray-100 z-20 py-2 animate-in fade-in slide-in-from-top-2 duration-200">
+                <div className="px-3 py-1.5 text-xs font-bold text-gray-400 uppercase tracking-wider">Synchronisation</div>
+
+                <button
+                  onClick={() => fetchOnlyMutation.mutate()}
+                  className="w-full px-3 py-2.5 text-left text-sm hover:bg-gray-50 flex items-center gap-3 transition-colors"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-blue-50 flex items-center justify-center">
+                    <svg className="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M9 19l3 3m0 0l3-3m-3 3V10" />
+                    </svg>
+                  </div>
+                  <span className="font-medium text-gray-700">Recup. factures</span>
+                </button>
+
+                <button
+                  onClick={() => matchParseMutation.mutate()}
+                  className="w-full px-3 py-2.5 text-left text-sm hover:bg-gray-50 flex items-center gap-3 transition-colors"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-emerald-50 flex items-center justify-center">
+                    <svg className="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+                    </svg>
+                  </div>
+                  <span className="font-medium text-gray-700">Match & Parse</span>
+                </button>
+
+                <button
+                  onClick={() => fastSyncMutation.mutate()}
+                  className="w-full px-3 py-2.5 text-left text-sm hover:bg-gray-50 flex items-center gap-3 transition-colors"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-amber-50 flex items-center justify-center">
+                    <svg className="w-4 h-4 text-amber-600" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                    </svg>
+                  </div>
+                  <span className="font-medium text-gray-700">Sync Rapide</span>
+                </button>
+
+                <div className="my-2 border-t border-gray-100" />
+                <div className="px-3 py-1.5 text-xs font-bold text-gray-400 uppercase tracking-wider">Outils</div>
+
+                <button
+                  onClick={() => startReparse('all')}
+                  disabled={reparseProgress !== null}
+                  className="w-full px-3 py-2.5 text-left text-sm hover:bg-gray-50 flex items-center gap-3 transition-colors disabled:opacity-50"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-purple-50 flex items-center justify-center">
+                    <svg className="w-4 h-4 text-purple-600" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                    </svg>
+                  </div>
+                  <span className="font-medium text-gray-700">Re-parser tout</span>
+                </button>
+
+                <button
+                  onClick={() => reparseAddressesMutation.mutate()}
+                  disabled={reparseAddressesMutation.isPending}
+                  className="w-full px-3 py-2.5 text-left text-sm hover:bg-gray-50 flex items-center gap-3 transition-colors disabled:opacity-50"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-teal-50 flex items-center justify-center">
+                    <svg className="w-4 h-4 text-teal-600" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+                    </svg>
+                  </div>
+                  <span className="font-medium text-gray-700">{reparseAddressesMutation.isPending ? 'En cours...' : 'Adresses OB'}</span>
+                </button>
+
+                <button
+                  onClick={() => resyncDdqDocsMutation.mutate()}
+                  disabled={resyncDdqDocsMutation.isPending}
+                  className="w-full px-3 py-2.5 text-left text-sm hover:bg-gray-50 flex items-center gap-3 transition-colors disabled:opacity-50"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-orange-50 flex items-center justify-center">
+                    <svg className="w-4 h-4 text-orange-600" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                    </svg>
+                  </div>
+                  <span className="font-medium text-gray-700">{resyncDdqDocsMutation.isPending ? 'En cours...' : 'Docs DDQ'}</span>
+                </button>
+              </div>
+            </>
           )}
         </div>
 
         {/* Auto-sync indicator */}
         <button
           onClick={() => setShowConfig(!showConfig)}
-          className={`p-2 rounded-lg transition-colors ${
+          className={`p-2.5 rounded-xl transition-all duration-200 ${
             autoSyncConfig?.enabled
-              ? 'bg-green-100 text-green-700 hover:bg-green-200'
-              : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
+              ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
+              : 'bg-gray-100 text-gray-400 hover:bg-gray-200 hover:text-gray-600'
           }`}
           title={autoSyncConfig?.enabled ? 'Auto-sync active' : 'Auto-sync desactive'}
         >
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
         </button>
       </div>
 
-      {/* Progress details */}
-      {isLoading && progress && (
-        <div className="bg-white border rounded-lg p-3 shadow-sm text-sm">
-          <div className="flex justify-between items-center mb-2">
-            <span className="font-medium text-gray-700">
-              {phaseLabels[progress.phase] || progress.phase}
-            </span>
-            <div className="flex items-center gap-2">
-              <span className="text-gray-500 text-xs">{progressPercent}%</span>
-              <button
-                onClick={() => cancelMutation.mutate()}
-                disabled={cancelMutation.isPending}
-                className="px-2 py-1 text-xs bg-red-100 text-red-700 hover:bg-red-200 rounded transition-colors disabled:opacity-50"
-                title="Annuler la synchronisation"
-              >
-                {cancelMutation.isPending ? 'Annulation...' : 'Annuler'}
-              </button>
-            </div>
-          </div>
-
-          <div className="w-full bg-gray-200 rounded-full h-2 mb-2">
-            <div
-              className="bg-dhl-red h-2 rounded-full transition-all duration-300"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
-
-          {/* Message and current action */}
-          <div className="mb-2">
-            {progress.message && (
-              <p className="text-xs text-gray-700 mb-1">{progress.message}</p>
-            )}
-            <div className="flex items-center gap-2">
-              {progress.current_item && (
-                <span className="text-xs font-mono text-dhl-red truncate">{progress.current_item}</span>
-              )}
-              {progress.current_action && (
-                <span className="text-xs text-gray-500 bg-gray-100 px-1 rounded">{progress.current_action}</span>
-              )}
-            </div>
-          </div>
-
-          {/* Detailed stats */}
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            {/* FRET stats */}
-            {progress.fret?.total > 0 && (
-              <div className="bg-gray-50 rounded p-2">
-                <div className="font-medium text-gray-700 mb-1">FRET</div>
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Traité:</span>
-                  <span>{progress.fret.processed}/{progress.fret.total}</span>
+      {/* Progress Panel - Fixed position overlay */}
+      {showProgressPanel && (
+        <div className="fixed top-4 right-4 z-50 w-80 animate-in slide-in-from-right-4 duration-300">
+          {/* Loading Progress */}
+          {isLoading && progress && (
+            <div className="bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden">
+              {/* Header */}
+              <div className="px-4 py-3 bg-gradient-to-r from-gray-50 to-white border-b border-gray-100">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-gray-900">{phaseLabels[progress.phase] || progress.phase}</span>
+                  <button
+                    onClick={() => cancelMutation.mutate()}
+                    disabled={cancelMutation.isPending}
+                    className="px-3 py-1 text-xs font-semibold bg-red-100 text-red-700 hover:bg-red-200 rounded-lg transition-colors disabled:opacity-50"
+                  >
+                    {cancelMutation.isPending ? 'Annulation...' : 'Annuler'}
+                  </button>
                 </div>
-                {progress.fret.total - progress.fret.processed > 0 && (
-                  <div className="flex justify-between text-orange-500">
-                    <span>Restant:</span>
-                    <span>{progress.fret.total - progress.fret.processed}</span>
+              </div>
+
+              {/* Progress bar */}
+              <div className="px-4 py-3">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs text-gray-500 truncate flex-1 mr-2">{progress.message}</span>
+                  <span className="text-sm font-bold text-dhl-red tabular-nums">{progressPercent}%</span>
+                </div>
+                <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-dhl-red to-red-500 rounded-full transition-all duration-500 ease-out"
+                    style={{ width: `${progressPercent}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Stats Grid */}
+              <div className="px-4 pb-4 grid grid-cols-2 gap-3">
+                {progress.fret?.total > 0 && (
+                  <div className="bg-blue-50 rounded-xl p-3">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-bold text-blue-700">FRET</span>
+                      <span className="text-xs font-mono text-blue-600">{progress.fret.processed}/{progress.fret.total}</span>
+                    </div>
+                    <div className="space-y-1 text-xs">
+                      {progress.fret.new > 0 && <div className="text-emerald-600 font-medium">+{progress.fret.new} nouveau</div>}
+                      {progress.fret.updated > 0 && <div className="text-blue-600">{progress.fret.updated} MAJ</div>}
+                    </div>
                   </div>
                 )}
-                {progress.fret.pdfs_needed > 0 && (
-                  <div className="flex justify-between text-purple-600">
-                    <span>PDFs:</span>
-                    <span>{progress.fret.pdfs_downloaded || 0}/{progress.fret.pdfs_needed}</span>
-                  </div>
-                )}
-                {progress.fret.new > 0 && (
-                  <div className="flex justify-between text-green-600">
-                    <span>Nouveau:</span>
-                    <span>+{progress.fret.new}</span>
-                  </div>
-                )}
-                {progress.fret.updated > 0 && (
-                  <div className="flex justify-between text-blue-600">
-                    <span>Corrigé:</span>
-                    <span>{progress.fret.updated}</span>
-                  </div>
-                )}
-                {progress.fret.skipped > 0 && (
-                  <div className="flex justify-between text-gray-400">
-                    <span>Inchangé:</span>
-                    <span>{progress.fret.skipped}</span>
-                  </div>
-                )}
-                {(progress.fret.downloading > 0 || progress.fret.parsing > 0) && (
-                  <div className="flex justify-between text-yellow-600">
-                    <span>{progress.fret.downloading > 0 ? '⬇️ DL' : '📄 Parse'}</span>
-                    <span className="animate-pulse">...</span>
+                {progress.fddq?.total > 0 && (
+                  <div className="bg-amber-50 rounded-xl p-3">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-bold text-amber-700">DDQ</span>
+                      <span className="text-xs font-mono text-amber-600">{progress.fddq.processed}/{progress.fddq.total}</span>
+                    </div>
+                    <div className="space-y-1 text-xs">
+                      {progress.fddq.new > 0 && <div className="text-emerald-600 font-medium">+{progress.fddq.new} nouveau</div>}
+                      {progress.fddq.updated > 0 && <div className="text-blue-600">{progress.fddq.updated} MAJ</div>}
+                    </div>
                   </div>
                 )}
               </div>
-            )}
+            </div>
+          )}
 
-            {/* DDQ stats */}
-            {progress.fddq?.total > 0 && (
-              <div className="bg-gray-50 rounded p-2">
-                <div className="font-medium text-gray-700 mb-1">DDQ</div>
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Traité:</span>
-                  <span>{progress.fddq.processed}/{progress.fddq.total}</span>
+          {/* Completed */}
+          {progress?.phase === 'completed' && (
+            <div className="bg-white rounded-2xl shadow-2xl border border-emerald-200 overflow-hidden">
+              <div className="px-4 py-4 bg-gradient-to-r from-emerald-50 to-white">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-100 flex items-center justify-center">
+                    <svg className="w-5 h-5 text-emerald-600" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                    </svg>
+                  </div>
+                  <div>
+                    <p className="font-bold text-emerald-900">Sync terminee</p>
+                    <p className="text-xs text-emerald-600">
+                      {progress.fret?.new > 0 && <span>+{progress.fret.new} FRET </span>}
+                      {progress.fddq?.new > 0 && <span>+{progress.fddq.new} DDQ</span>}
+                      {!progress.fret?.new && !progress.fddq?.new && 'Tout est a jour'}
+                    </p>
+                  </div>
                 </div>
-                {progress.fddq.total - progress.fddq.processed > 0 && (
-                  <div className="flex justify-between text-orange-500">
-                    <span>Restant:</span>
-                    <span>{progress.fddq.total - progress.fddq.processed}</span>
-                  </div>
-                )}
-                {progress.fddq.pdfs_needed > 0 && (
-                  <div className="flex justify-between text-purple-600">
-                    <span>PDFs:</span>
-                    <span>{progress.fddq.pdfs_downloaded || 0}/{progress.fddq.pdfs_needed}</span>
-                  </div>
-                )}
-                {progress.fddq.new > 0 && (
-                  <div className="flex justify-between text-green-600">
-                    <span>Nouveau:</span>
-                    <span>+{progress.fddq.new}</span>
-                  </div>
-                )}
-                {progress.fddq.updated > 0 && (
-                  <div className="flex justify-between text-blue-600">
-                    <span>Corrigé:</span>
-                    <span>{progress.fddq.updated}</span>
-                  </div>
-                )}
-                {progress.fddq.skipped > 0 && (
-                  <div className="flex justify-between text-gray-400">
-                    <span>Inchangé:</span>
-                    <span>{progress.fddq.skipped}</span>
-                  </div>
-                )}
-                {(progress.fddq.downloading > 0 || progress.fddq.parsing > 0) && (
-                  <div className="flex justify-between text-yellow-600">
-                    <span>{progress.fddq.downloading > 0 ? '⬇️ DL' : '📄 Parse'}</span>
-                    <span className="animate-pulse">...</span>
-                  </div>
-                )}
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
-          {/* Documents stats */}
-          {progress.documents?.total > 0 && (
-            <div className="mt-2 text-xs text-gray-500">
-              Documents: {progress.documents.downloaded || progress.documents.parsed}/{progress.documents.total}
+          {/* Cancelled */}
+          {progress?.phase === 'cancelled' && (
+            <div className="bg-white rounded-2xl shadow-2xl border border-orange-200 overflow-hidden">
+              <div className="px-4 py-4 bg-gradient-to-r from-orange-50 to-white">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-orange-100 flex items-center justify-center">
+                    <svg className="w-5 h-5 text-orange-600" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </div>
+                  <div>
+                    <p className="font-bold text-orange-900">Sync annulee</p>
+                    <p className="text-xs text-orange-600">Donnees conservees</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Error */}
+          {error && (
+            <div className="bg-white rounded-2xl shadow-2xl border border-red-200 overflow-hidden">
+              <div className="px-4 py-4 bg-gradient-to-r from-red-50 to-white">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-red-100 flex items-center justify-center flex-shrink-0">
+                    <svg className="w-5 h-5 text-red-600" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between">
+                      <p className="font-bold text-red-900">Erreur</p>
+                      <button onClick={() => setError(null)} className="text-red-400 hover:text-red-600">
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </button>
+                    </div>
+                    <p className="text-xs text-red-600 mt-1 break-words">{error}</p>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Completed message */}
-      {progress?.phase === 'completed' && (
-        <div className="bg-green-50 border border-green-200 rounded-lg p-3 text-sm text-green-700">
-          <div className="flex items-center gap-2">
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-            </svg>
-            <span>Synchronisation terminée!</span>
-          </div>
-          <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-            {/* FRET summary */}
-            <div className="bg-green-100/50 rounded p-2">
-              <span className="font-medium">FRET:</span>
-              <div className="flex flex-wrap gap-x-2">
-                {progress.fret?.new > 0 && <span className="text-green-700">+{progress.fret.new} new</span>}
-                {progress.fret?.updated > 0 && <span className="text-blue-600">{progress.fret.updated} MAJ</span>}
-                {progress.fret?.skipped > 0 && <span className="text-gray-500">{progress.fret.skipped} ok</span>}
-              </div>
-            </div>
-            {/* DDQ summary */}
-            <div className="bg-green-100/50 rounded p-2">
-              <span className="font-medium">DDQ:</span>
-              <div className="flex flex-wrap gap-x-2">
-                {progress.fddq?.new > 0 && <span className="text-green-700">+{progress.fddq.new} new</span>}
-                {progress.fddq?.updated > 0 && <span className="text-blue-600">{progress.fddq.updated} MAJ</span>}
-                {progress.fddq?.skipped > 0 && <span className="text-gray-500">{progress.fddq.skipped} ok</span>}
-              </div>
-            </div>
-          </div>
-          {(progress.matches_new > 0 || progress.shipments_created > 0) && (
-            <div className="mt-1 text-xs text-green-600">
-              {progress.matches_new > 0 && <span className="mr-2">+{progress.matches_new} matches</span>}
-              {progress.shipments_created > 0 && <span>+{progress.shipments_created} expéditions</span>}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Cancelled message */}
-      {progress?.phase === 'cancelled' && (
-        <div className="bg-orange-50 border border-orange-200 rounded-lg p-3 text-sm text-orange-700">
-          <div className="flex items-center gap-2">
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-            </svg>
-            <span>Synchronisation annulee</span>
-          </div>
-          <div className="mt-1 text-xs text-orange-600">
-            Les donnees deja synchronisees ont ete conservees
-          </div>
-        </div>
-      )}
-
-      {/* Error message */}
-      {error && (
-        <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <svg className="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              <span className="font-medium">Erreur de synchronisation</span>
-            </div>
-            <button
-              onClick={() => setError(null)}
-              className="text-red-500 hover:text-red-700"
-            >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-          <p className="mt-2 text-xs text-red-600 break-words">{error}</p>
-          <p className="mt-1 text-xs text-red-500">
-            Les donnees deja synchronisees ont ete conservees. Reessayez la synchronisation.
-          </p>
-        </div>
-      )}
-
-      {/* Reparse progress */}
+      {/* Reparse Progress - Same style */}
       {reparseProgress && reparseProgress.phase !== 'completed' && (
-        <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 shadow-sm text-sm">
-          <div className="flex justify-between items-center mb-2">
-            <span className="font-medium text-purple-700">
-              {reparseProgress.phase === 'fddq' ? 'Re-parsing DDQ...' :
-               reparseProgress.phase === 'fret' ? 'Re-parsing FRET...' :
-               'Préparation...'}
-            </span>
-            <span className="text-purple-500 text-xs">{reparseProgress.percent || 0}%</span>
+        <div className="fixed top-4 right-4 z-50 w-80 animate-in slide-in-from-right-4 duration-300">
+          <div className="bg-white rounded-2xl shadow-2xl border border-purple-100 overflow-hidden">
+            <div className="px-4 py-3 bg-gradient-to-r from-purple-50 to-white border-b border-purple-100">
+              <span className="font-bold text-purple-900">
+                {reparseProgress.phase === 'fddq' ? 'Re-parsing DDQ' :
+                 reparseProgress.phase === 'fret' ? 'Re-parsing FRET' : 'Preparation'}
+              </span>
+            </div>
+            <div className="px-4 py-3">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs text-purple-600 truncate flex-1 mr-2">
+                  {reparseProgress.completed !== undefined && `${reparseProgress.completed}/${reparseProgress.total} fichiers`}
+                </span>
+                <span className="text-sm font-bold text-purple-700 tabular-nums">{reparseProgress.percent || 0}%</span>
+              </div>
+              <div className="h-2 bg-purple-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-purple-500 to-purple-600 rounded-full transition-all duration-500"
+                  style={{ width: `${reparseProgress.percent || 0}%` }}
+                />
+              </div>
+            </div>
           </div>
-
-          <div className="w-full bg-purple-200 rounded-full h-2 mb-2">
-            <div
-              className="bg-purple-600 h-2 rounded-full transition-all duration-300"
-              style={{ width: `${reparseProgress.percent || 0}%` }}
-            />
-          </div>
-
-          {reparseProgress.completed !== undefined && (
-            <p className="text-xs text-purple-600">
-              {reparseProgress.completed}/{reparseProgress.total} fichiers
-              {reparseProgress.currentFile && <span className="ml-2 text-purple-400 truncate">({reparseProgress.currentFile})</span>}
-            </p>
-          )}
         </div>
       )}
 
-      {/* Reparse completed */}
+      {/* Reparse Completed */}
       {reparseProgress?.phase === 'completed' && (
-        <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 text-sm text-purple-700">
-          <div className="flex items-center gap-2">
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-            </svg>
-            <span>Re-parsing termine! ({reparseProgress.elapsed}s)</span>
-          </div>
-          <div className="mt-1 text-xs">
-            {reparseProgress.results?.fddq && (
-              <span className="mr-2">DDQ: {reparseProgress.results.fddq.updated}/{reparseProgress.results.fddq.total} MAJ</span>
-            )}
-            {reparseProgress.results?.fret && (
-              <span>FRET: {reparseProgress.results.fret.updated}/{reparseProgress.results.fret.total} MAJ</span>
-            )}
+        <div className="fixed top-4 right-4 z-50 w-80 animate-in slide-in-from-right-4 duration-300">
+          <div className="bg-white rounded-2xl shadow-2xl border border-purple-200 overflow-hidden">
+            <div className="px-4 py-4 bg-gradient-to-r from-purple-50 to-white">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-purple-100 flex items-center justify-center">
+                  <svg className="w-5 h-5 text-purple-600" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                  </svg>
+                </div>
+                <div>
+                  <p className="font-bold text-purple-900">Re-parse termine</p>
+                  <p className="text-xs text-purple-600">
+                    {reparseProgress.results?.fddq && <span>DDQ: {reparseProgress.results.fddq.updated} MAJ </span>}
+                    {reparseProgress.results?.fret && <span>FRET: {reparseProgress.results.fret.updated} MAJ</span>}
+                  </p>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Auto-sync config */}
+      {/* Auto-sync config modal */}
       {showConfig && (
-        <div className="bg-white border rounded-lg p-3 shadow-sm text-sm">
-          <h4 className="font-medium text-gray-700 mb-2">Configuration Auto-Sync</h4>
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setShowConfig(false)} />
+          <div className="fixed top-16 right-4 z-50 w-72 bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden animate-in slide-in-from-top-2 duration-200">
+            <div className="px-4 py-3 bg-gradient-to-r from-gray-50 to-white border-b border-gray-100">
+              <h4 className="font-bold text-gray-900">Auto-Sync</h4>
+            </div>
+            <div className="p-4 space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-medium text-gray-700">Active</span>
+                <button
+                  onClick={() => updateConfig(!autoSyncConfig?.enabled, autoSyncConfig?.interval_minutes || 15)}
+                  className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors duration-200 ${
+                    autoSyncConfig?.enabled ? 'bg-emerald-500' : 'bg-gray-200'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                      autoSyncConfig?.enabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
 
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-gray-600">Active</span>
-            <button
-              onClick={() => updateConfig(!autoSyncConfig?.enabled, autoSyncConfig?.interval_minutes || 15)}
-              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                autoSyncConfig?.enabled ? 'bg-green-500' : 'bg-gray-300'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                  autoSyncConfig?.enabled ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-medium text-gray-700">Intervalle</span>
+                <select
+                  value={autoSyncConfig?.interval_minutes || 15}
+                  onChange={(e) => updateConfig(autoSyncConfig?.enabled, parseInt(e.target.value))}
+                  className="border border-gray-200 rounded-lg px-3 py-1.5 text-sm font-medium bg-gray-50 focus:outline-none focus:ring-2 focus:ring-dhl-red/20"
+                >
+                  <option value={5}>5 min</option>
+                  <option value={10}>10 min</option>
+                  <option value={15}>15 min</option>
+                  <option value={30}>30 min</option>
+                  <option value={60}>1 heure</option>
+                </select>
+              </div>
+
+              {(autoSyncConfig?.last_sync || autoSyncConfig?.next_sync) && (
+                <div className="pt-2 border-t border-gray-100 space-y-1">
+                  {autoSyncConfig?.last_sync && (
+                    <p className="text-xs text-gray-500">
+                      Derniere: {new Date(autoSyncConfig.last_sync).toLocaleString('fr-FR')}
+                    </p>
+                  )}
+                  {autoSyncConfig?.next_sync && autoSyncConfig?.enabled && (
+                    <p className="text-xs text-emerald-600 font-medium">
+                      Prochaine: {new Date(autoSyncConfig.next_sync).toLocaleString('fr-FR')}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
-
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-gray-600">Intervalle</span>
-            <select
-              value={autoSyncConfig?.interval_minutes || 15}
-              onChange={(e) => updateConfig(autoSyncConfig?.enabled, parseInt(e.target.value))}
-              className="border rounded px-2 py-1 text-sm"
-            >
-              <option value={5}>5 min</option>
-              <option value={10}>10 min</option>
-              <option value={15}>15 min</option>
-              <option value={30}>30 min</option>
-              <option value={60}>1 heure</option>
-            </select>
-          </div>
-
-          {autoSyncConfig?.last_sync && (
-            <p className="text-xs text-gray-500">
-              Derniere sync: {new Date(autoSyncConfig.last_sync).toLocaleString('fr-FR')}
-            </p>
-          )}
-          {autoSyncConfig?.next_sync && autoSyncConfig?.enabled && (
-            <p className="text-xs text-gray-500">
-              Prochaine sync: {new Date(autoSyncConfig.next_sync).toLocaleString('fr-FR')}
-            </p>
-          )}
-        </div>
+        </>
       )}
-    </div>
+    </>
   )
 }
 
