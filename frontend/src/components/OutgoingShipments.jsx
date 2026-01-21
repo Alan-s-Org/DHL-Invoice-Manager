@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams, Link } from 'react-router-dom'
-import { fetchOutgoingShipments, updateShipment, deleteShipment, deleteTrackedShipment, addShipmentNote, deleteShipmentNote, fetchShipmentDetail, importTrackingReceipt } from '../api'
+import { fetchOutgoingShipments, updateShipment, deleteShipment, deleteTrackedShipment, addShipmentNote, deleteShipmentNote, fetchShipmentDetail, importTrackingReceipt, getFretPdfUrl, getFddqPdfUrl, getDocumentPdfUrl, getFddqDocumentUrl } from '../api'
 import SyncButton from './SyncButton'
 import AWBLink from './AWBLink'
+import InvoiceLink from './InvoiceLink'
+import PdfViewerModal from './PdfViewerModal'
 
 function OutgoingShipments() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -17,6 +19,7 @@ function OutgoingShipments() {
   const [importFile, setImportFile] = useState(null)
   const [importLabel, setImportLabel] = useState('')
   const [deleteConfirmId, setDeleteConfirmId] = useState(null)
+  const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
 
   const queryClient = useQueryClient()
 
@@ -123,6 +126,18 @@ function OutgoingShipments() {
     return new Date(dateStr).toLocaleDateString('fr-FR')
   }
 
+  const formatCurrency = (amount, currency = 'EUR') => {
+    if (amount === null || amount === undefined) return '-'
+    return new Intl.NumberFormat('fr-FR', {
+      style: 'currency',
+      currency,
+    }).format(amount)
+  }
+
+  const openPdf = (url, title) => {
+    setPdfModal({ isOpen: true, url, title })
+  }
+
   const handleFilterChange = (key, value) => {
     const newParams = new URLSearchParams(searchParams)
     if (value) {
@@ -170,6 +185,31 @@ function OutgoingShipments() {
     }
   }
 
+  // Calculate summary totals for FRET and DDQ
+  const summary = data?.shipments?.reduce(
+    (acc, s) => {
+      const fretAmount = parseFloat(s.total_fret_eur || 0)
+      const fddqAmount = parseFloat(s.total_fddq_eur || 0)
+      const quoteAmount = parseFloat(s.quote_amount_usd || 0)
+
+      acc.fret += fretAmount
+      acc.fddq += fddqAmount
+      acc.quotes += quoteAmount
+      acc.total += fretAmount + fddqAmount
+
+      // Calculate unpaid
+      if (s.fret_status !== 'paid' && fretAmount > 0) {
+        acc.unpaid += fretAmount
+      }
+      if (s.fddq_status !== 'paid' && fddqAmount > 0) {
+        acc.unpaid += fddqAmount
+      }
+
+      return acc
+    },
+    { fret: 0, fddq: 0, quotes: 0, total: 0, unpaid: 0 }
+  ) || { fret: 0, fddq: 0, quotes: 0, total: 0, unpaid: 0 }
+
   // Group shipments by client (consignee)
   const shipmentsByClient = data?.shipments?.reduce((acc, s) => {
     const clientName = s.consignee_name || 'Client inconnu'
@@ -184,6 +224,14 @@ function OutgoingShipments() {
 
   return (
     <div className="space-y-4">
+      {/* PDF Viewer Modal */}
+      <PdfViewerModal
+        isOpen={pdfModal.isOpen}
+        onClose={() => setPdfModal({ isOpen: false, url: '', title: '' })}
+        pdfUrl={pdfModal.url}
+        title={pdfModal.title}
+      />
+
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-xl font-semibold flex items-center gap-2">
@@ -277,22 +325,33 @@ function OutgoingShipments() {
 
       {/* Summary Cards */}
       {data && (
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
           <div className="card p-4 text-center bg-blue-50 border-blue-200">
             <p className="text-xs text-blue-600 font-medium">ENVOIS</p>
             <p className="text-2xl font-bold text-blue-700">{data.total || 0}</p>
           </div>
-          {data.total_tracked_pending > 0 && (
-            <div className="card p-4 text-center bg-indigo-50 border-indigo-200">
-              <p className="text-xs text-indigo-600 font-medium">EN ATTENTE</p>
-              <p className="text-2xl font-bold text-indigo-700">{data.total_tracked_pending}</p>
-              <p className="text-xs text-indigo-500">Sans facture</p>
-            </div>
-          )}
           <div className="card p-4 text-center">
             <p className="text-xs text-gray-500">Clients</p>
             <p className="text-2xl font-bold">{clientNames.length}</p>
           </div>
+          <div className="card p-4 text-center">
+            <p className="text-xs text-gray-500">Quotes</p>
+            <p className="text-lg font-bold">{formatCurrency(summary.quotes, 'USD')}</p>
+          </div>
+          <div className="card p-4 text-center">
+            <p className="text-xs text-gray-500">Total FRET</p>
+            <p className="text-lg font-bold">{formatCurrency(summary.fret)}</p>
+          </div>
+          <div className="card p-4 text-center">
+            <p className="text-xs text-gray-500">Total DDQ</p>
+            <p className="text-lg font-bold">{formatCurrency(summary.fddq)}</p>
+          </div>
+          {summary.unpaid > 0 && (
+            <div className="card p-4 text-center">
+              <p className="text-xs text-gray-500">A payer</p>
+              <p className="text-lg font-bold text-orange-600">{formatCurrency(summary.unpaid)}</p>
+            </div>
+          )}
         </div>
       )}
 
@@ -530,6 +589,41 @@ function OutgoingShipments() {
                         </div>
                       )}
 
+                      {/* Costs summary - FRET and DDQ */}
+                      {(shipment.total_fret_eur > 0 || shipment.total_fddq_eur > 0 || shipment.fret_costs?.length > 0 || shipment.fddq_costs?.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-4 mb-3 py-2 border-y bg-gray-50 -mx-4 px-4">
+                          {/* FRET */}
+                          <div className="flex items-center gap-2">
+                            <span className={`badge ${shipment.fret_status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
+                              FRET
+                            </span>
+                            <span className="font-medium">
+                              {formatCurrency(shipment.total_fret_eur)}
+                            </span>
+                          </div>
+
+                          {/* DDQ */}
+                          <div className="flex items-center gap-2">
+                            <span className={`badge ${shipment.fddq_status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
+                              DDQ
+                            </span>
+                            <span className="font-medium">
+                              {formatCurrency(shipment.total_fddq_eur)}
+                            </span>
+                          </div>
+
+                          {/* Total */}
+                          {(shipment.total_fret_eur > 0 || shipment.total_fddq_eur > 0) && (
+                            <div className="flex items-center gap-2 ml-auto">
+                              <span className="text-gray-500 text-sm">Total:</span>
+                              <span className="font-bold">
+                                {formatCurrency((shipment.total_fret_eur || 0) + (shipment.total_fddq_eur || 0))}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       {/* Delivery info and actions */}
                       <div className="flex items-center gap-4 pt-3 border-t">
                         {shipment.estimated_delivery && !shipment.actual_delivery && (
@@ -627,6 +721,192 @@ function OutgoingShipments() {
                             {shipment.origin && (
                               <p className="text-sm text-gray-600">{shipment.origin}</p>
                             )}
+                          </div>
+                        )}
+
+                        {/* FRET Costs */}
+                        {shipment.fret_costs?.length > 0 && (
+                          <div>
+                            <h4 className="font-medium text-sm mb-2">Factures FRET (Transport)</h4>
+                            <div className="space-y-2">
+                              {shipment.fret_costs.map((cost, idx) => (
+                                <div
+                                  key={idx}
+                                  className={`flex items-center justify-between p-3 rounded border ${
+                                    cost.is_credit_note
+                                      ? 'bg-green-50 border-green-200'
+                                      : cost.is_refunded
+                                      ? 'bg-gray-100 border-gray-200 opacity-60'
+                                      : 'bg-white'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-3">
+                                    <InvoiceLink
+                                      invoiceNumber={cost.invoice_number}
+                                      invoiceId={cost.fret_invoice_id}
+                                      type="fret"
+                                      className={`font-mono text-sm ${cost.is_refunded ? 'line-through text-gray-500' : ''}`}
+                                    />
+                                    {cost.is_credit_note && (
+                                      <span className="badge badge-sm bg-green-100 text-green-700 border-green-300">
+                                        AVOIR
+                                      </span>
+                                    )}
+                                    {cost.is_refunded && (
+                                      <span className="badge badge-sm bg-orange-100 text-orange-700 border-orange-300">
+                                        REMBOURSE
+                                      </span>
+                                    )}
+                                    {!cost.is_refunded && !cost.is_credit_note && (
+                                      <span className={`badge badge-sm ${cost.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
+                                        {cost.status === 'paid' ? 'Paye' : 'Non paye'}
+                                      </span>
+                                    )}
+                                    {cost.invoice_date && (
+                                      <span className="text-xs text-gray-500">
+                                        {formatDate(cost.invoice_date)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-3">
+                                    <div className="text-right">
+                                      <span className={`font-medium ${
+                                        cost.is_credit_note
+                                          ? 'text-green-600'
+                                          : cost.is_refunded
+                                          ? 'line-through text-gray-400'
+                                          : ''
+                                      }`}>
+                                        {cost.is_credit_note ? '-' : ''}{formatCurrency(Math.abs(cost.amount_eur))}
+                                      </span>
+                                      {cost.currency === 'USD' && cost.amount && (
+                                        <span className="text-xs text-gray-400 ml-1">
+                                          ({formatCurrency(cost.amount, 'USD')})
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                      {cost.fret_invoice_id && (
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            openPdf(getFretPdfUrl(cost.fret_invoice_id), 'Facture ' + cost.invoice_number + '.pdf')
+                                          }}
+                                          className="text-dhl-red hover:underline text-sm"
+                                          title="Facture Antelope"
+                                        >
+                                          PDF
+                                        </button>
+                                      )}
+                                      {cost.ob_document_id && (
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            openPdf(getDocumentPdfUrl(cost.ob_document_id), 'OB_' + shipment.awb_number + '.pdf')
+                                          }}
+                                          className="text-blue-600 hover:underline text-sm"
+                                          title="Document OB"
+                                        >
+                                          OB
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* DDQ Costs */}
+                        {shipment.fddq_costs?.length > 0 && (
+                          <div>
+                            <h4 className="font-medium text-sm mb-2">Factures DDQ (Droit de Quai)</h4>
+                            <div className="space-y-2">
+                              {shipment.fddq_costs.map((cost, idx) => (
+                                <div key={idx} className="bg-white rounded border">
+                                  <div className="flex items-center justify-between p-3">
+                                    <div className="flex items-center gap-3">
+                                      <InvoiceLink
+                                        invoiceNumber={cost.invoice_number}
+                                        invoiceId={cost.fddq_invoice_id}
+                                        type="fddq"
+                                        className="font-mono text-sm"
+                                      />
+                                      <span className={`badge badge-sm ${cost.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
+                                        {cost.status === 'paid' ? 'Paye' : 'Non paye'}
+                                      </span>
+                                      {cost.ddq_reference && (
+                                        <span className="text-xs text-gray-500">
+                                          {cost.ddq_reference}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                      <span className="font-medium">
+                                        {formatCurrency(cost.amount_eur)}
+                                      </span>
+                                      {cost.payment_link && cost.status !== 'paid' && (
+                                        <a
+                                          href={cost.payment_link}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="btn-pay text-xs"
+                                          onClick={(e) => e.stopPropagation()}
+                                        >
+                                          Payer
+                                        </a>
+                                      )}
+                                      {/* Document buttons (Decl/Fact) */}
+                                      {cost.documents?.length > 0 && (
+                                        <div className="flex flex-wrap gap-1">
+                                          {cost.documents.map((doc) => (
+                                            <button
+                                              key={doc.id}
+                                              onClick={(e) => {
+                                                e.stopPropagation()
+                                                openPdf(getFddqDocumentUrl(doc.id), doc.document_name)
+                                              }}
+                                              className={`text-xs px-2 py-0.5 rounded ${
+                                                doc.document_type === 'declaration'
+                                                  ? 'bg-blue-100 text-blue-700 hover:bg-blue-200'
+                                                  : 'bg-green-100 text-green-700 hover:bg-green-200'
+                                              }`}
+                                              title={doc.document_name}
+                                              disabled={!doc.has_pdf}
+                                            >
+                                              {doc.document_type === 'declaration' ? 'Decl' : 'Fact'}
+                                            </button>
+                                          ))}
+                                        </div>
+                                      )}
+                                      {cost.fddq_invoice_id && (
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            openPdf(getFddqPdfUrl(cost.fddq_invoice_id), cost.invoice_number + '.pdf')
+                                          }}
+                                          className="text-dhl-red hover:underline text-sm"
+                                        >
+                                          PDF
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                  {/* External FRET indicator */}
+                                  {cost.external_fret_amount > 0 && (
+                                    <div className="px-3 pb-2 text-xs text-purple-600">
+                                      FRET ext: {formatCurrency(cost.external_fret_amount)}
+                                      {(cost.origin_override || cost.destination_override) && (
+                                        <span className="ml-1">
+                                          ({cost.origin_override || '?'} → {cost.destination_override || '?'})
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
                           </div>
                         )}
                       </div>
