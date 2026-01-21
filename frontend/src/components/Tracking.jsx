@@ -15,7 +15,9 @@ import {
   fetchTrackingStats,
   uploadTrackingReceipt,
   deleteTrackingReceipt,
-  importTrackingReceipt
+  importTrackingReceipt,
+  getAutoTrackingConfig,
+  setAutoTrackingConfig
 } from '../api'
 
 function Tracking() {
@@ -66,6 +68,22 @@ function Tracking() {
     refetchInterval: 2 * 60 * 1000,
     refetchIntervalInBackground: false,
   })
+
+  // Fetch auto-tracking config
+  const { data: autoTrackingConfig, refetch: refetchTrackingConfig } = useQuery({
+    queryKey: ['auto-tracking-config'],
+    queryFn: getAutoTrackingConfig,
+  })
+
+  // Update auto-tracking config
+  const updateTrackingConfig = async (enabled, interval) => {
+    try {
+      await setAutoTrackingConfig({ enabled, interval_minutes: interval })
+      refetchTrackingConfig()
+    } catch (e) {
+      console.error('Failed to update tracking config:', e)
+    }
+  }
 
   // Fetch details for expanded item - auto-refresh for active tracking
   const { data: expandedDetail } = useQuery({
@@ -442,6 +460,63 @@ function Tracking() {
           </div>
         </div>
       )}
+
+      {/* Auto-Tracking Refresh Config */}
+      <div className="bg-white rounded-2xl border-2 border-gray-100 p-4">
+        <div className="flex items-center justify-between flex-wrap gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center">
+              <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+            </div>
+            <div>
+              <span className="text-sm font-semibold text-gray-700">Actualisation auto DHL</span>
+              <p className="text-xs text-gray-500">Rafraichir automatiquement le statut depuis DHL</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4">
+            <button
+              onClick={() => updateTrackingConfig(!autoTrackingConfig?.enabled, autoTrackingConfig?.interval_minutes || 60)}
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                autoTrackingConfig?.enabled ? 'bg-blue-600' : 'bg-gray-200'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                  autoTrackingConfig?.enabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+
+            <select
+              value={autoTrackingConfig?.interval_minutes || 60}
+              onChange={(e) => updateTrackingConfig(autoTrackingConfig?.enabled, parseInt(e.target.value))}
+              className="border border-gray-200 rounded-lg px-3 py-1.5 text-sm font-medium bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            >
+              <option value={30}>30 min</option>
+              <option value={60}>1 heure</option>
+              <option value={120}>2 heures</option>
+              <option value={240}>4 heures</option>
+              <option value={360}>6 heures</option>
+              <option value={720}>12 heures</option>
+              <option value={1440}>24 heures</option>
+            </select>
+          </div>
+
+          {autoTrackingConfig?.last_refresh && (
+            <div className="w-full text-xs text-gray-500 mt-2">
+              Dernier refresh: {new Date(autoTrackingConfig.last_refresh).toLocaleString('fr-FR')}
+              {autoTrackingConfig?.next_refresh && autoTrackingConfig?.enabled && (
+                <span className="ml-2 text-blue-600 font-medium">
+                  • Prochain: {new Date(autoTrackingConfig.next_refresh).toLocaleString('fr-FR')}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* Add Form */}
       {showAddForm && (

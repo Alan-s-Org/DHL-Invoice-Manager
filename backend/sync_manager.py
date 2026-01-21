@@ -174,11 +174,17 @@ class SyncManager:
         self._global_subscribers: Set[asyncio.Queue] = set()  # For notifications
         self._current_sync: Optional[SyncProgress] = None
         self._sync_lock = asyncio.Lock()
+        # Auto-sync config (persisted to DB)
         self._auto_sync_enabled = True
         self._auto_sync_interval_minutes = 15
         self._last_sync_time: Optional[datetime] = None
         self._scheduler_task: Optional[asyncio.Task] = None
         self._cancel_requested: bool = False
+        # Auto-tracking refresh config (persisted to DB)
+        self._auto_tracking_enabled = True
+        self._auto_tracking_interval_minutes = 60  # Default: 1 hour
+        self._last_tracking_refresh_time: Optional[datetime] = None
+        self._tracking_scheduler_task: Optional[asyncio.Task] = None
 
     def subscribe(self, sync_id: Optional[int] = None) -> asyncio.Queue:
         """Subscribe to sync updates."""
@@ -282,6 +288,28 @@ class SyncManager:
             ),
         }
 
+    # ============== AUTO-TRACKING REFRESH CONFIG ==============
+
+    def set_auto_tracking(self, enabled: bool, interval_minutes: int = 60):
+        """Configure automatic tracking refresh."""
+        self._auto_tracking_enabled = enabled
+        self._auto_tracking_interval_minutes = interval_minutes
+
+    def get_auto_tracking_config(self) -> Dict:
+        return {
+            "enabled": self._auto_tracking_enabled,
+            "interval_minutes": self._auto_tracking_interval_minutes,
+            "last_refresh": self._last_tracking_refresh_time.isoformat() if self._last_tracking_refresh_time else None,
+            "next_refresh": (
+                (self._last_tracking_refresh_time + timedelta(minutes=self._auto_tracking_interval_minutes)).isoformat()
+                if self._last_tracking_refresh_time and self._auto_tracking_enabled else None
+            ),
+        }
+
+    def update_last_tracking_refresh(self):
+        """Update the last tracking refresh time."""
+        self._last_tracking_refresh_time = datetime.utcnow()
+
     async def start_scheduler(self, sync_callback):
         """Start the auto-sync scheduler."""
         async def scheduler_loop():
@@ -316,6 +344,44 @@ class SyncManager:
         if self._scheduler_task:
             self._scheduler_task.cancel()
             self._scheduler_task = None
+
+    # ============== TRACKING REFRESH SCHEDULER ==============
+
+    async def start_tracking_scheduler(self, tracking_refresh_callback):
+        """Start the auto-tracking refresh scheduler."""
+        async def tracking_scheduler_loop():
+            while True:
+                try:
+                    await asyncio.sleep(60)  # Check every minute
+
+                    if not self._auto_tracking_enabled:
+                        continue
+
+                    # Check if it's time for tracking refresh
+                    if self._last_tracking_refresh_time is None:
+                        # First refresh after startup - wait for interval
+                        self._last_tracking_refresh_time = datetime.utcnow()
+                    else:
+                        time_since_last = datetime.utcnow() - self._last_tracking_refresh_time
+                        if time_since_last >= timedelta(minutes=self._auto_tracking_interval_minutes):
+                            try:
+                                await tracking_refresh_callback()
+                                self._last_tracking_refresh_time = datetime.utcnow()
+                            except Exception as e:
+                                print(f"Auto-tracking refresh error: {e}")
+
+                except asyncio.CancelledError:
+                    break
+                except Exception as e:
+                    print(f"Tracking scheduler error: {e}")
+
+        self._tracking_scheduler_task = asyncio.create_task(tracking_scheduler_loop())
+
+    def stop_tracking_scheduler(self):
+        """Stop the auto-tracking refresh scheduler."""
+        if self._tracking_scheduler_task:
+            self._tracking_scheduler_task.cancel()
+            self._tracking_scheduler_task = None
 
 
 # Global instance

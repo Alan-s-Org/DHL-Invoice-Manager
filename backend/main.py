@@ -187,9 +187,60 @@ def run_migrations():
 run_migrations()
 
 
+def load_settings_from_db():
+    """Load persisted settings from database on startup."""
+    db = SessionLocal()
+    try:
+        from .models import AppSetting
+
+        # Load auto-sync settings
+        auto_sync_enabled = db.query(AppSetting).filter(AppSetting.key == "auto_sync_enabled").first()
+        auto_sync_interval = db.query(AppSetting).filter(AppSetting.key == "auto_sync_interval_minutes").first()
+
+        if auto_sync_enabled:
+            sync_manager._auto_sync_enabled = auto_sync_enabled.value == "true"
+        if auto_sync_interval:
+            sync_manager._auto_sync_interval_minutes = int(auto_sync_interval.value)
+
+        # Load auto-tracking settings
+        auto_tracking_enabled = db.query(AppSetting).filter(AppSetting.key == "auto_tracking_enabled").first()
+        auto_tracking_interval = db.query(AppSetting).filter(AppSetting.key == "auto_tracking_interval_minutes").first()
+
+        if auto_tracking_enabled:
+            sync_manager._auto_tracking_enabled = auto_tracking_enabled.value == "true"
+        if auto_tracking_interval:
+            sync_manager._auto_tracking_interval_minutes = int(auto_tracking_interval.value)
+
+        print(f"[STARTUP] Loaded settings - Auto-sync: {sync_manager._auto_sync_enabled} ({sync_manager._auto_sync_interval_minutes}min), "
+              f"Auto-tracking: {sync_manager._auto_tracking_enabled} ({sync_manager._auto_tracking_interval_minutes}min)")
+    except Exception as e:
+        print(f"[STARTUP] Error loading settings: {e}")
+    finally:
+        db.close()
+
+
+def save_setting_to_db(key: str, value: str):
+    """Save a setting to the database."""
+    db = SessionLocal()
+    try:
+        from .models import AppSetting
+        setting = db.query(AppSetting).filter(AppSetting.key == key).first()
+        if setting:
+            setting.value = value
+        else:
+            setting = AppSetting(key=key, value=value)
+            db.add(setting)
+        db.commit()
+    finally:
+        db.close()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan - start/stop background tasks."""
+    # Load settings from database
+    load_settings_from_db()
+
     # Start auto-sync scheduler
     async def auto_sync_callback():
         db = SessionLocal()
@@ -240,11 +291,50 @@ async def lifespan(app: FastAPI):
     await sync_manager.start_scheduler(auto_sync_callback)
     print("Auto-sync scheduler started")
 
+    # Start auto-tracking refresh scheduler
+    async def auto_tracking_refresh_callback():
+        """Refresh tracking for all active shipments."""
+        from .dhl_tracking import tracking_service
+        db = SessionLocal()
+        try:
+            # Get all active tracked shipments
+            active_shipments = db.query(TrackedShipment).filter(
+                TrackedShipment.is_active == True
+            ).all()
+
+            if not active_shipments:
+                return
+
+            print(f"[AUTO-TRACKING] Refreshing {len(active_shipments)} active shipments")
+            refreshed = 0
+            errors = 0
+
+            for tracked in active_shipments:
+                try:
+                    await tracking_service.refresh_tracking(db, tracked, send_notification=True)
+                    await tracking_service.match_invoices(db, tracked)
+                    refreshed += 1
+                except Exception as e:
+                    errors += 1
+                    print(f"[AUTO-TRACKING] Error refreshing {tracked.awb_number}: {e}")
+                # Small delay to respect rate limits
+                await asyncio.sleep(1)
+
+            print(f"[AUTO-TRACKING] Completed: {refreshed} refreshed, {errors} errors")
+        except Exception as e:
+            print(f"[AUTO-TRACKING] Error: {e}")
+        finally:
+            db.close()
+
+    await sync_manager.start_tracking_scheduler(auto_tracking_refresh_callback)
+    print("Auto-tracking refresh scheduler started")
+
     yield
 
     # Cleanup
     sync_manager.stop_scheduler()
-    print("Auto-sync scheduler stopped")
+    sync_manager.stop_tracking_scheduler()
+    print("Auto-sync and tracking schedulers stopped")
 
 
 app = FastAPI(
@@ -509,9 +599,35 @@ class AutoSyncConfigRequest(BaseModel):
 
 @app.post("/api/sync/auto-config")
 def set_auto_sync_config(config: AutoSyncConfigRequest):
-    """Configure auto-sync."""
+    """Configure auto-sync and persist to database."""
     sync_manager.set_auto_sync(config.enabled, config.interval_minutes)
+    # Persist to database
+    save_setting_to_db("auto_sync_enabled", "true" if config.enabled else "false")
+    save_setting_to_db("auto_sync_interval_minutes", str(config.interval_minutes))
     return sync_manager.get_auto_sync_config()
+
+
+# ============== AUTO-TRACKING REFRESH CONFIG ==============
+
+@app.get("/api/tracking/auto-config")
+def get_auto_tracking_config():
+    """Get auto-tracking refresh configuration."""
+    return sync_manager.get_auto_tracking_config()
+
+
+class AutoTrackingConfigRequest(BaseModel):
+    enabled: bool
+    interval_minutes: int = 60
+
+
+@app.post("/api/tracking/auto-config")
+def set_auto_tracking_config(config: AutoTrackingConfigRequest):
+    """Configure auto-tracking refresh and persist to database."""
+    sync_manager.set_auto_tracking(config.enabled, config.interval_minutes)
+    # Persist to database
+    save_setting_to_db("auto_tracking_enabled", "true" if config.enabled else "false")
+    save_setting_to_db("auto_tracking_interval_minutes", str(config.interval_minutes))
+    return sync_manager.get_auto_tracking_config()
 
 
 @app.post("/api/sync/cancel")

@@ -85,6 +85,13 @@ export const setAutoSyncConfig = (config) => fetchApi('/sync/auto-config', {
   body: JSON.stringify(config)
 })
 
+// Auto-tracking refresh config
+export const getAutoTrackingConfig = () => fetchApi('/tracking/auto-config')
+export const setAutoTrackingConfig = (config) => fetchApi('/tracking/auto-config', {
+  method: 'POST',
+  body: JSON.stringify(config)
+})
+
 // FRET Invoices
 export const fetchFretInvoices = (params = {}) => {
   const searchParams = new URLSearchParams()

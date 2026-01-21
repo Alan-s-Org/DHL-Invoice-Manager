@@ -679,6 +679,11 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
                   <option value={15}>15 min</option>
                   <option value={30}>30 min</option>
                   <option value={60}>1 heure</option>
+                  <option value={120}>2 heures</option>
+                  <option value={240}>4 heures</option>
+                  <option value={360}>6 heures</option>
+                  <option value={720}>12 heures</option>
+                  <option value={1440}>24 heures</option>
                 </select>
               </div>
 
