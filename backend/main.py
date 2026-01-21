@@ -7317,6 +7317,27 @@ async def reparse_all_receipts(db: Session = Depends(get_db)):
                 tracked.consignee_country = receipt_data["consignee_country"]
                 updates.append(f"country={receipt_data['consignee_country']}")
 
+            # Update weight_lbs (always update from receipt as source of truth)
+            if receipt_data.get("weight_billable_lbs"):
+                old_lbs = tracked.weight_lbs
+                tracked.weight_lbs = receipt_data["weight_billable_lbs"]
+                if old_lbs != receipt_data["weight_billable_lbs"]:
+                    updates.append(f"weight_lbs={receipt_data['weight_billable_lbs']}")
+
+            # Update weight_kg from billable weight
+            if receipt_data.get("weight_billable"):
+                old_kg = tracked.weight_kg
+                tracked.weight_kg = receipt_data["weight_billable"]
+                if old_kg != receipt_data["weight_billable"]:
+                    updates.append(f"weight_kg={receipt_data['weight_billable']}")
+
+            # Update quote_amount_usd from estimated rate
+            if receipt_data.get("estimated_rate_usd"):
+                old_quote = tracked.quote_amount_usd
+                tracked.quote_amount_usd = receipt_data["estimated_rate_usd"]
+                if old_quote != receipt_data["estimated_rate_usd"]:
+                    updates.append(f"quote={receipt_data['estimated_rate_usd']}USD")
+
             # Also update the linked Shipment if exists
             if tracked.shipment_id:
                 shipment = db.query(Shipment).filter(Shipment.id == tracked.shipment_id).first()
@@ -7332,6 +7353,15 @@ async def reparse_all_receipts(db: Session = Depends(get_db)):
                         shipment.consignee_city = receipt_data["consignee_city"]
                     if receipt_data.get("consignee_country") and not shipment.consignee_country:
                         shipment.consignee_country = receipt_data["consignee_country"]
+                    # Update weight_lbs
+                    if receipt_data.get("weight_billable_lbs"):
+                        shipment.weight_lbs = receipt_data["weight_billable_lbs"]
+                    # Update weight_kg
+                    if receipt_data.get("weight_billable"):
+                        shipment.weight_kg = receipt_data["weight_billable"]
+                    # Update quote_amount_usd
+                    if receipt_data.get("estimated_rate_usd"):
+                        shipment.quote_amount_usd = receipt_data["estimated_rate_usd"]
 
             if updates:
                 results["updated"] += 1

@@ -509,21 +509,23 @@ function OutgoingShipments() {
                       )}
 
                       {/* Shipment info */}
-                      {(shipment.pieces || shipment.weight_kg || shipment.service_type) && (
+                      {(shipment.pieces || shipment.weight_kg || shipment.service_type || shipment.quote_amount_usd) && (
                         <div className="flex flex-wrap gap-2 mb-3 text-xs">
                           {shipment.pieces && (
                             <span className="px-2 py-1 bg-gray-100 rounded">{shipment.pieces} colis</span>
                           )}
                           {(shipment.weight_lbs || shipment.weight_kg) && (
                             <span className="px-2 py-1 bg-gray-100 rounded">
-                              {shipment.weight_lbs ? `${shipment.weight_lbs} lbs` : ''}
-                              {shipment.weight_lbs && shipment.weight_kg ? ' (' : ''}
-                              {shipment.weight_kg ? `${shipment.weight_kg} kg` : ''}
-                              {shipment.weight_lbs && shipment.weight_kg ? ')' : ''}
+                              {shipment.weight_lbs ? `${shipment.weight_lbs} lbs` : `${shipment.weight_kg} kg`}
                             </span>
                           )}
                           {shipment.service_type && (
                             <span className="px-2 py-1 bg-blue-50 text-blue-700 rounded">{shipment.service_type}</span>
+                          )}
+                          {shipment.quote_amount_usd && (
+                            <span className="px-2 py-1 bg-green-50 text-green-700 rounded font-medium">
+                              Quote: {shipment.quote_amount_usd.toFixed(2)} USD
+                            </span>
                           )}
                         </div>
                       )}
