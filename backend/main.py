@@ -6441,6 +6441,7 @@ class UpdateTrackedShipmentRequest(BaseModel):
 
 @app.get("/api/tracking")
 async def list_tracked_shipments(
+    request: Request,
     shipment_type: Optional[str] = Query(None, description="Filter by type: incoming, outgoing"),
     status: Optional[str] = Query(None, description="Filter by tracking status"),
     is_active: Optional[bool] = Query(None, description="Filter by active status"),
@@ -6451,6 +6452,12 @@ async def list_tracked_shipments(
 ):
     """List all tracked shipments with optional filters."""
     query = db.query(TrackedShipment)
+
+    # Multi-tenant filtering
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            query = query.filter(TrackedShipment.user_id == user.id)
 
     if shipment_type:
         query = query.filter(TrackedShipment.shipment_type == shipment_type)
@@ -6513,22 +6520,29 @@ async def list_tracked_shipments(
 
 
 @app.get("/api/tracking/stats")
-async def get_tracking_stats(db: Session = Depends(get_db)):
+async def get_tracking_stats(request: Request, db: Session = Depends(get_db)):
     """Get tracking statistics."""
-    total = db.query(TrackedShipment).count()
-    active = db.query(TrackedShipment).filter(TrackedShipment.is_active == True).count()
-    incoming = db.query(TrackedShipment).filter(TrackedShipment.shipment_type == 'incoming').count()
-    outgoing = db.query(TrackedShipment).filter(TrackedShipment.shipment_type == 'outgoing').count()
+    # Base query with multi-tenant filtering
+    base_query = db.query(TrackedShipment)
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            base_query = base_query.filter(TrackedShipment.user_id == user.id)
+
+    total = base_query.count()
+    active = base_query.filter(TrackedShipment.is_active == True).count()
+    incoming = base_query.filter(TrackedShipment.shipment_type == 'incoming').count()
+    outgoing = base_query.filter(TrackedShipment.shipment_type == 'outgoing').count()
 
     # Status breakdown
-    pending = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'pending').count()
-    in_transit = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'in_transit').count()
-    delivered = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'delivered').count()
-    exception = db.query(TrackedShipment).filter(TrackedShipment.tracking_status == 'exception').count()
+    pending = base_query.filter(TrackedShipment.tracking_status == 'pending').count()
+    in_transit = base_query.filter(TrackedShipment.tracking_status == 'in_transit').count()
+    delivered = base_query.filter(TrackedShipment.tracking_status == 'delivered').count()
+    exception = base_query.filter(TrackedShipment.tracking_status == 'exception').count()
 
     # Invoice matches
-    with_fddq = db.query(TrackedShipment).filter(TrackedShipment.fddq_invoice_id != None).count()
-    with_fret = db.query(TrackedShipment).filter(TrackedShipment.fret_invoice_id != None).count()
+    with_fddq = base_query.filter(TrackedShipment.fddq_invoice_id != None).count()
+    with_fret = base_query.filter(TrackedShipment.fret_invoice_id != None).count()
 
     return {
         "total": total,
@@ -6552,6 +6566,7 @@ async def get_tracking_stats(db: Session = Depends(get_db)):
 
 @app.post("/api/tracking")
 async def create_tracked_shipment(
+    request: Request,
     data: CreateTrackedShipmentRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
@@ -6568,6 +6583,13 @@ async def create_tracked_shipment(
     - Set counterpart_name = customer name
     - Optionally set quote_amount_usd for the quote price
     """
+    # Get current user for multi-tenant mode
+    user_id = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            user_id = user.id
+
     # Validate AWB format
     clean_awb = data.awb_number.strip().replace(" ", "").replace("-", "")
     if not clean_awb.isdigit() or len(clean_awb) != 10:
@@ -6576,10 +6598,13 @@ async def create_tracked_shipment(
             detail="Invalid AWB format. Expected 10 digits."
         )
 
-    # Check for duplicate
-    existing = db.query(TrackedShipment).filter(
+    # Check for duplicate (per user in multi-tenant mode)
+    dup_query = db.query(TrackedShipment).filter(
         TrackedShipment.awb_number == clean_awb
-    ).first()
+    )
+    if user_id:
+        dup_query = dup_query.filter(TrackedShipment.user_id == user_id)
+    existing = dup_query.first()
 
     if existing:
         raise HTTPException(
@@ -6596,6 +6621,7 @@ async def create_tracked_shipment(
 
     # Create tracked shipment
     tracked = TrackedShipment(
+        user_id=user_id,
         awb_number=clean_awb,
         shipment_type=data.shipment_type,
         label=data.label.strip() if data.label else None,
@@ -6694,11 +6720,17 @@ async def refresh_tracking_task(tracked_shipment_id: int):
 
 
 @app.get("/api/tracking/{tracking_id}")
-async def get_tracked_shipment(tracking_id: int, db: Session = Depends(get_db)):
+async def get_tracked_shipment(request: Request, tracking_id: int, db: Session = Depends(get_db)):
     """Get detailed tracking information for a shipment."""
-    tracked = db.query(TrackedShipment).filter(
-        TrackedShipment.id == tracking_id
-    ).first()
+    query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
+
+    # Multi-tenant ownership check
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            query = query.filter(TrackedShipment.user_id == user.id)
+
+    tracked = query.first()
 
     if not tracked:
         raise HTTPException(status_code=404, detail="Tracked shipment not found")
@@ -6773,14 +6805,21 @@ async def get_tracked_shipment(tracking_id: int, db: Session = Depends(get_db)):
 
 @app.patch("/api/tracking/{tracking_id}")
 async def update_tracked_shipment(
+    request: Request,
     tracking_id: int,
     data: UpdateTrackedShipmentRequest,
     db: Session = Depends(get_db)
 ):
     """Update tracked shipment properties."""
-    tracked = db.query(TrackedShipment).filter(
-        TrackedShipment.id == tracking_id
-    ).first()
+    query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
+
+    # Multi-tenant ownership check
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            query = query.filter(TrackedShipment.user_id == user.id)
+
+    tracked = query.first()
 
     if not tracked:
         raise HTTPException(status_code=404, detail="Tracked shipment not found")
@@ -6818,31 +6857,45 @@ async def update_tracked_shipment(
 
 
 @app.delete("/api/tracking/{tracking_id}")
-async def delete_tracked_shipment(tracking_id: int, db: Session = Depends(get_db)):
+async def delete_tracked_shipment(request: Request, tracking_id: int, db: Session = Depends(get_db)):
     """Remove a tracked shipment."""
-    tracked = db.query(TrackedShipment).filter(
-        TrackedShipment.id == tracking_id
-    ).first()
+    query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
+
+    # Multi-tenant ownership check
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            query = query.filter(TrackedShipment.user_id == user.id)
+
+    tracked = query.first()
 
     if not tracked:
         raise HTTPException(status_code=404, detail="Tracked shipment not found")
 
+    awb_number = tracked.awb_number
     db.delete(tracked)
     db.commit()
 
-    return {"status": "deleted", "id": tracking_id, "awb_number": tracked.awb_number}
+    return {"status": "deleted", "id": tracking_id, "awb_number": awb_number}
 
 
 @app.post("/api/tracking/{tracking_id}/refresh")
 async def refresh_tracked_shipment(
+    request: Request,
     tracking_id: int,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ):
     """Manually refresh tracking information from DHL API."""
-    tracked = db.query(TrackedShipment).filter(
-        TrackedShipment.id == tracking_id
-    ).first()
+    query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
+
+    # Multi-tenant ownership check
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            query = query.filter(TrackedShipment.user_id == user.id)
+
+    tracked = query.first()
 
     if not tracked:
         raise HTTPException(status_code=404, detail="Tracked shipment not found")
@@ -6872,14 +6925,21 @@ async def refresh_tracked_shipment(
 
 @app.post("/api/tracking/{tracking_id}/receipt")
 async def upload_tracking_receipt(
+    request: Request,
     tracking_id: int,
     file: UploadFile = File(...),
     db: Session = Depends(get_db)
 ):
     """Upload a DHL receipt PDF for a tracked shipment."""
-    tracked = db.query(TrackedShipment).filter(
-        TrackedShipment.id == tracking_id
-    ).first()
+    query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
+
+    # Multi-tenant ownership check
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            query = query.filter(TrackedShipment.user_id == user.id)
+
+    tracked = query.first()
 
     if not tracked:
         raise HTTPException(status_code=404, detail="Tracked shipment not found")
@@ -6925,13 +6985,20 @@ async def upload_tracking_receipt(
 
 @app.delete("/api/tracking/{tracking_id}/receipt")
 async def delete_tracking_receipt(
+    request: Request,
     tracking_id: int,
     db: Session = Depends(get_db)
 ):
     """Delete the receipt PDF for a tracked shipment."""
-    tracked = db.query(TrackedShipment).filter(
-        TrackedShipment.id == tracking_id
-    ).first()
+    query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
+
+    # Multi-tenant ownership check
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            query = query.filter(TrackedShipment.user_id == user.id)
+
+    tracked = query.first()
 
     if not tracked:
         raise HTTPException(status_code=404, detail="Tracked shipment not found")
@@ -6954,6 +7021,7 @@ async def delete_tracking_receipt(
 
 @app.post("/api/tracking/import-receipt")
 async def import_tracking_from_receipt(
+    request: Request,
     file: UploadFile = File(...),
     label: str = Form(None),
     db: Session = Depends(get_db)
@@ -6972,6 +7040,13 @@ async def import_tracking_from_receipt(
     when it arrives, and a notification will be sent if there's a discrepancy.
     """
     from .pdf_parser import PdfParser
+
+    # Get current user for multi-tenant mode
+    user_id = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            user_id = user.id
 
     # Validate file type
     if not file.filename.lower().endswith('.pdf'):
@@ -7003,10 +7078,13 @@ async def import_tracking_from_receipt(
 
         awb_number = receipt_data["awb_number"]
 
-        # Check for duplicate AWB
-        existing = db.query(TrackedShipment).filter(
+        # Check for duplicate AWB (per user in multi-tenant mode)
+        dup_query = db.query(TrackedShipment).filter(
             TrackedShipment.awb_number == awb_number
-        ).first()
+        )
+        if user_id:
+            dup_query = dup_query.filter(TrackedShipment.user_id == user_id)
+        existing = dup_query.first()
 
         if existing:
             # Clean up temp file
@@ -7023,6 +7101,7 @@ async def import_tracking_from_receipt(
 
         # Create TrackedShipment with all receipt data
         tracked = TrackedShipment(
+            user_id=user_id,
             awb_number=awb_number,
             shipment_type='outgoing',
             label=label.strip() if label else receipt_data.get("description"),
@@ -7184,14 +7263,21 @@ async def import_tracking_from_receipt(
 
 @app.get("/api/tracking/{tracking_id}/receipt")
 async def download_tracking_receipt(
+    request: Request,
     tracking_id: int,
     download: bool = Query(False, description="Force download instead of inline view"),
     db: Session = Depends(get_db)
 ):
     """Download or view the receipt PDF for a tracked shipment."""
-    tracked = db.query(TrackedShipment).filter(
-        TrackedShipment.id == tracking_id
-    ).first()
+    query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
+
+    # Multi-tenant ownership check
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            query = query.filter(TrackedShipment.user_id == user.id)
+
+    tracked = query.first()
 
     if not tracked:
         raise HTTPException(status_code=404, detail="Tracked shipment not found")
@@ -7219,6 +7305,7 @@ async def download_tracking_receipt(
 
 @app.post("/api/tracking/refresh-all")
 async def refresh_all_tracked_shipments(
+    request: Request,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ):
@@ -7226,9 +7313,15 @@ async def refresh_all_tracked_shipments(
     Refresh tracking for all active shipments.
     This runs in the background to avoid timeout.
     """
-    active_shipments = db.query(TrackedShipment).filter(
-        TrackedShipment.is_active == True
-    ).all()
+    query = db.query(TrackedShipment).filter(TrackedShipment.is_active == True)
+
+    # Multi-tenant filtering
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            query = query.filter(TrackedShipment.user_id == user.id)
+
+    active_shipments = query.all()
 
     count = len(active_shipments)
 
@@ -7394,14 +7487,22 @@ async def reparse_all_receipts(db: Session = Depends(get_db)):
 
 
 @app.post("/api/tracking/match-invoices")
-async def match_tracked_with_invoices(db: Session = Depends(get_db)):
+async def match_tracked_with_invoices(request: Request, db: Session = Depends(get_db)):
     """
     Manually trigger invoice matching for all active tracked shipments.
     Useful after running a sync to associate new invoices.
     """
-    active_shipments = db.query(TrackedShipment).filter(
-        TrackedShipment.is_active == True
-    ).all()
+    query = db.query(TrackedShipment).filter(TrackedShipment.is_active == True)
+
+    # Multi-tenant filtering
+    user_id = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            user_id = user.id
+            query = query.filter(TrackedShipment.user_id == user.id)
+
+    active_shipments = query.all()
 
     results = {
         "total": len(active_shipments),
@@ -7426,30 +7527,38 @@ async def match_tracked_with_invoices(db: Session = Depends(get_db)):
                 "matches": matches
             })
 
-    # Auto-cleanup old matched shipments (24h after FDDQ match)
-    cleanup_result = cleanup_old_matched_shipments(db)
+    # Auto-cleanup old matched shipments (24h after FDDQ match, filtered by user)
+    cleanup_result = cleanup_old_matched_shipments(db, user_id=user_id)
     results["cleanup"] = cleanup_result
 
     return results
 
 
-def cleanup_old_matched_shipments(db: Session, hours: int = 24) -> dict:
+def cleanup_old_matched_shipments(db: Session, hours: int = 24, user_id: int = None) -> dict:
     """
     Delete tracked shipments that have been matched with FDDQ invoice
     for more than the specified hours (default 24h).
 
     Once a shipment is matched with FDDQ, it means it arrived and has been
     invoiced, so there's no need to keep tracking it.
+
+    Args:
+        db: Database session
+        hours: Hours after FDDQ match before cleanup (default 24)
+        user_id: If provided, only clean up shipments for this user (multi-tenant)
     """
     from datetime import timedelta
 
     cutoff_time = datetime.utcnow() - timedelta(hours=hours)
 
     # Find shipments matched more than 24h ago
-    old_matched = db.query(TrackedShipment).filter(
+    query = db.query(TrackedShipment).filter(
         TrackedShipment.fddq_matched_at != None,
         TrackedShipment.fddq_matched_at < cutoff_time
-    ).all()
+    )
+    if user_id:
+        query = query.filter(TrackedShipment.user_id == user_id)
+    old_matched = query.all()
 
     deleted_count = 0
     deleted_awbs = []
@@ -7475,6 +7584,7 @@ def cleanup_old_matched_shipments(db: Session, hours: int = 24) -> dict:
 
 @app.post("/api/tracking/cleanup")
 async def cleanup_old_shipments(
+    request: Request,
     hours: int = 24,
     db: Session = Depends(get_db)
 ):
@@ -7485,7 +7595,14 @@ async def cleanup_old_shipments(
     Default is 24 hours. Once matched with FDDQ, the shipment has arrived
     and been invoiced, so tracking is no longer needed.
     """
-    result = cleanup_old_matched_shipments(db, hours)
+    # Multi-tenant filtering
+    user_id = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            user_id = user.id
+
+    result = cleanup_old_matched_shipments(db, hours, user_id=user_id)
     return {
         "message": f"Cleanup completed: {result['deleted_count']} shipments removed",
         **result
