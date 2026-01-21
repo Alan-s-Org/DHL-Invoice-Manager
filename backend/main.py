@@ -6569,11 +6569,11 @@ async def list_tracked_shipments(
     """List all tracked shipments with optional filters."""
     query = db.query(TrackedShipment)
 
-    # Multi-tenant filtering
+    # Multi-tenant filtering (include NULL user_id for backward compatibility)
     if is_multi_tenant_mode():
         user = get_current_user(request)
         if user:
-            query = query.filter(TrackedShipment.user_id == user.id)
+            query = query.filter(or_(TrackedShipment.user_id == user.id, TrackedShipment.user_id == None))
 
     if shipment_type:
         query = query.filter(TrackedShipment.shipment_type == shipment_type)
@@ -6638,12 +6638,12 @@ async def list_tracked_shipments(
 @app.get("/api/tracking/stats")
 async def get_tracking_stats(request: Request, db: Session = Depends(get_db)):
     """Get tracking statistics."""
-    # Base query with multi-tenant filtering
+    # Base query with multi-tenant filtering (include NULL user_id for backward compatibility)
     base_query = db.query(TrackedShipment)
     if is_multi_tenant_mode():
         user = get_current_user(request)
         if user:
-            base_query = base_query.filter(TrackedShipment.user_id == user.id)
+            base_query = base_query.filter(or_(TrackedShipment.user_id == user.id, TrackedShipment.user_id == None))
 
     total = base_query.count()
     active = base_query.filter(TrackedShipment.is_active == True).count()
@@ -6840,11 +6840,11 @@ async def get_tracked_shipment(request: Request, tracking_id: int, db: Session =
     """Get detailed tracking information for a shipment."""
     query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
 
-    # Multi-tenant ownership check
+    # Multi-tenant ownership check (include NULL user_id for backward compatibility)
     if is_multi_tenant_mode():
         user = get_current_user(request)
         if user:
-            query = query.filter(TrackedShipment.user_id == user.id)
+            query = query.filter(or_(TrackedShipment.user_id == user.id, TrackedShipment.user_id == None))
 
     tracked = query.first()
 
@@ -6929,11 +6929,11 @@ async def update_tracked_shipment(
     """Update tracked shipment properties."""
     query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
 
-    # Multi-tenant ownership check
+    # Multi-tenant ownership check (include NULL user_id for backward compatibility)
     if is_multi_tenant_mode():
         user = get_current_user(request)
         if user:
-            query = query.filter(TrackedShipment.user_id == user.id)
+            query = query.filter(or_(TrackedShipment.user_id == user.id, TrackedShipment.user_id == None))
 
     tracked = query.first()
 
@@ -6977,11 +6977,11 @@ async def delete_tracked_shipment(request: Request, tracking_id: int, db: Sessio
     """Remove a tracked shipment."""
     query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
 
-    # Multi-tenant ownership check
+    # Multi-tenant ownership check (include NULL user_id for backward compatibility)
     if is_multi_tenant_mode():
         user = get_current_user(request)
         if user:
-            query = query.filter(TrackedShipment.user_id == user.id)
+            query = query.filter(or_(TrackedShipment.user_id == user.id, TrackedShipment.user_id == None))
 
     tracked = query.first()
 
@@ -7005,11 +7005,11 @@ async def refresh_tracked_shipment(
     """Manually refresh tracking information from DHL API."""
     query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
 
-    # Multi-tenant ownership check
+    # Multi-tenant ownership check (include NULL user_id for backward compatibility)
     if is_multi_tenant_mode():
         user = get_current_user(request)
         if user:
-            query = query.filter(TrackedShipment.user_id == user.id)
+            query = query.filter(or_(TrackedShipment.user_id == user.id, TrackedShipment.user_id == None))
 
     tracked = query.first()
 
@@ -7049,11 +7049,11 @@ async def upload_tracking_receipt(
     """Upload a DHL receipt PDF for a tracked shipment."""
     query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
 
-    # Multi-tenant ownership check
+    # Multi-tenant ownership check (include NULL user_id for backward compatibility)
     if is_multi_tenant_mode():
         user = get_current_user(request)
         if user:
-            query = query.filter(TrackedShipment.user_id == user.id)
+            query = query.filter(or_(TrackedShipment.user_id == user.id, TrackedShipment.user_id == None))
 
     tracked = query.first()
 
@@ -7108,11 +7108,11 @@ async def delete_tracking_receipt(
     """Delete the receipt PDF for a tracked shipment."""
     query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
 
-    # Multi-tenant ownership check
+    # Multi-tenant ownership check (include NULL user_id for backward compatibility)
     if is_multi_tenant_mode():
         user = get_current_user(request)
         if user:
-            query = query.filter(TrackedShipment.user_id == user.id)
+            query = query.filter(or_(TrackedShipment.user_id == user.id, TrackedShipment.user_id == None))
 
     tracked = query.first()
 
@@ -7387,11 +7387,11 @@ async def download_tracking_receipt(
     """Download or view the receipt PDF for a tracked shipment."""
     query = db.query(TrackedShipment).filter(TrackedShipment.id == tracking_id)
 
-    # Multi-tenant ownership check
+    # Multi-tenant ownership check (include NULL user_id for backward compatibility)
     if is_multi_tenant_mode():
         user = get_current_user(request)
         if user:
-            query = query.filter(TrackedShipment.user_id == user.id)
+            query = query.filter(or_(TrackedShipment.user_id == user.id, TrackedShipment.user_id == None))
 
     tracked = query.first()
 
@@ -7431,11 +7431,11 @@ async def refresh_all_tracked_shipments(
     """
     query = db.query(TrackedShipment).filter(TrackedShipment.is_active == True)
 
-    # Multi-tenant filtering
+    # Multi-tenant filtering (include NULL user_id for backward compatibility)
     if is_multi_tenant_mode():
         user = get_current_user(request)
         if user:
-            query = query.filter(TrackedShipment.user_id == user.id)
+            query = query.filter(or_(TrackedShipment.user_id == user.id, TrackedShipment.user_id == None))
 
     active_shipments = query.all()
 
@@ -7610,13 +7610,13 @@ async def match_tracked_with_invoices(request: Request, db: Session = Depends(ge
     """
     query = db.query(TrackedShipment).filter(TrackedShipment.is_active == True)
 
-    # Multi-tenant filtering
+    # Multi-tenant filtering (include NULL user_id for backward compatibility)
     user_id = None
     if is_multi_tenant_mode():
         user = get_current_user(request)
         if user:
             user_id = user.id
-            query = query.filter(TrackedShipment.user_id == user.id)
+            query = query.filter(or_(TrackedShipment.user_id == user.id, TrackedShipment.user_id == None))
 
     active_shipments = query.all()
 
@@ -7667,13 +7667,13 @@ def cleanup_old_matched_shipments(db: Session, hours: int = 24, user_id: int = N
 
     cutoff_time = datetime.utcnow() - timedelta(hours=hours)
 
-    # Find shipments matched more than 24h ago
+    # Find shipments matched more than 24h ago (include NULL user_id for backward compatibility)
     query = db.query(TrackedShipment).filter(
         TrackedShipment.fddq_matched_at != None,
         TrackedShipment.fddq_matched_at < cutoff_time
     )
     if user_id:
-        query = query.filter(TrackedShipment.user_id == user_id)
+        query = query.filter(or_(TrackedShipment.user_id == user_id, TrackedShipment.user_id == None))
     old_matched = query.all()
 
     deleted_count = 0
