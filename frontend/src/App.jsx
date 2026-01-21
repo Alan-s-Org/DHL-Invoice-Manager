@@ -48,8 +48,9 @@ function App() {
   // Pull-to-refresh handlers (only in PWA mode)
   const handleTouchStart = useCallback((e) => {
     if (!isPWA || isRefreshing) return
-    // Only start pull if at top of page
-    if (window.scrollY === 0) {
+    // Only start pull if near top of page (with tolerance for sticky headers)
+    const scrollTop = window.scrollY || document.documentElement.scrollTop || 0
+    if (scrollTop <= 5) {
       touchStartY.current = e.touches[0].clientY
       isPulling.current = true
     }
@@ -59,8 +60,9 @@ function App() {
     if (!isPulling.current || !isPWA || isRefreshing) return
     const touchY = e.touches[0].clientY
     const diff = touchY - touchStartY.current
-    // Only pull down, not up
-    if (diff > 0 && window.scrollY === 0) {
+    const scrollTop = window.scrollY || document.documentElement.scrollTop || 0
+    // Only pull down, not up, and only when near top
+    if (diff > 0 && scrollTop <= 5) {
       // Apply resistance to make it feel natural
       const distance = Math.min(diff * 0.5, PULL_THRESHOLD * 1.5)
       setPullDistance(distance)
@@ -68,6 +70,10 @@ function App() {
       if (distance > 10) {
         e.preventDefault()
       }
+    } else if (scrollTop > 5) {
+      // User scrolled away from top, cancel pull
+      isPulling.current = false
+      setPullDistance(0)
     }
   }, [isPWA, isRefreshing])
 

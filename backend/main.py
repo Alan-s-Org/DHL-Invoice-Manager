@@ -7450,6 +7450,71 @@ async def refresh_all_tracked_shipments(
     }
 
 
+@app.post("/api/tracking/assign-user")
+async def assign_tracking_user(
+    request: Request,
+    data: dict,
+    db: Session = Depends(get_db)
+):
+    """
+    Assign user_id to tracked shipments by AWB number.
+    Used to fix ownership of shipments that were created without user_id.
+
+    Body: { "awb_numbers": ["1234567890", ...], "user_id": 1 }
+    or: { "awb_numbers": ["1234567890", ...], "username": "user@example.com" }
+    """
+    awb_numbers = data.get("awb_numbers", [])
+    target_user_id = data.get("user_id")
+    target_username = data.get("username")
+
+    if not awb_numbers:
+        raise HTTPException(status_code=400, detail="awb_numbers is required")
+
+    if not target_user_id and not target_username:
+        raise HTTPException(status_code=400, detail="user_id or username is required")
+
+    # Resolve user_id from username if needed
+    if target_username and not target_user_id:
+        user = db.query(User).filter(User.username == target_username).first()
+        if not user:
+            raise HTTPException(status_code=404, detail=f"User '{target_username}' not found")
+        target_user_id = user.id
+
+    # Verify user exists
+    user = db.query(User).filter(User.id == target_user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail=f"User with id {target_user_id} not found")
+
+    results = {
+        "updated": [],
+        "not_found": [],
+        "already_assigned": [],
+        "user_id": target_user_id,
+        "username": user.username
+    }
+
+    for awb in awb_numbers:
+        awb = str(awb).strip()
+        tracked = db.query(TrackedShipment).filter(TrackedShipment.awb_number == awb).first()
+
+        if not tracked:
+            results["not_found"].append(awb)
+        elif tracked.user_id == target_user_id:
+            results["already_assigned"].append(awb)
+        else:
+            old_user_id = tracked.user_id
+            tracked.user_id = target_user_id
+            results["updated"].append({
+                "awb": awb,
+                "old_user_id": old_user_id,
+                "new_user_id": target_user_id
+            })
+
+    db.commit()
+
+    return results
+
+
 @app.post("/api/tracking/reparse-receipts")
 async def reparse_all_receipts(db: Session = Depends(get_db)):
     """
