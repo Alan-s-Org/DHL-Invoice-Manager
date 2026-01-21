@@ -7460,24 +7460,24 @@ async def assign_tracking_user(
     Used to fix ownership of shipments that were created without user_id.
 
     Body: { "awb_numbers": ["1234567890", ...], "user_id": 1 }
-    or: { "awb_numbers": ["1234567890", ...], "username": "user@example.com" }
+    or: { "awb_numbers": ["1234567890", ...], "email": "user@example.com" }
     """
     data = await request.json()
     awb_numbers = data.get("awb_numbers", [])
     target_user_id = data.get("user_id")
-    target_username = data.get("username")
+    target_email = data.get("email")
 
     if not awb_numbers:
         raise HTTPException(status_code=400, detail="awb_numbers is required")
 
-    if not target_user_id and not target_username:
-        raise HTTPException(status_code=400, detail="user_id or username is required")
+    if not target_user_id and not target_email:
+        raise HTTPException(status_code=400, detail="user_id or email is required")
 
-    # Resolve user_id from username if needed
-    if target_username and not target_user_id:
-        user = db.query(User).filter(User.username == target_username).first()
+    # Resolve user_id from email if needed
+    if target_email and not target_user_id:
+        user = db.query(User).filter(User.email == target_email).first()
         if not user:
-            raise HTTPException(status_code=404, detail=f"User '{target_username}' not found")
+            raise HTTPException(status_code=404, detail=f"User '{target_email}' not found")
         target_user_id = user.id
 
     # Verify user exists
@@ -7490,7 +7490,7 @@ async def assign_tracking_user(
         "not_found": [],
         "already_assigned": [],
         "user_id": target_user_id,
-        "username": user.username
+        "email": user.email
     }
 
     for awb in awb_numbers:
