@@ -7453,7 +7453,6 @@ async def refresh_all_tracked_shipments(
 @app.post("/api/tracking/assign-user")
 async def assign_tracking_user(
     request: Request,
-    data: dict,
     db: Session = Depends(get_db)
 ):
     """
@@ -7463,6 +7462,7 @@ async def assign_tracking_user(
     Body: { "awb_numbers": ["1234567890", ...], "user_id": 1 }
     or: { "awb_numbers": ["1234567890", ...], "username": "user@example.com" }
     """
+    data = await request.json()
     awb_numbers = data.get("awb_numbers", [])
     target_user_id = data.get("user_id")
     target_username = data.get("username")
