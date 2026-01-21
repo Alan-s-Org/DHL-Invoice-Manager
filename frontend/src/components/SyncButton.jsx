@@ -456,9 +456,9 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
         </button>
       </div>
 
-      {/* Progress Panel - Fixed position overlay */}
+      {/* Progress Panel - Fixed position overlay (below header) */}
       {showProgressPanel && (
-        <div className="fixed top-4 right-4 z-50 w-80 animate-in slide-in-from-right-4 duration-300">
+        <div className="fixed top-16 md:top-28 right-4 z-50 w-80 animate-in slide-in-from-right-4 duration-300">
           {/* Loading Progress */}
           {isLoading && progress && (
             <div className="bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden">
@@ -590,9 +590,9 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
         </div>
       )}
 
-      {/* Reparse Progress - Same style */}
+      {/* Reparse Progress - Same style (below header) */}
       {reparseProgress && reparseProgress.phase !== 'completed' && (
-        <div className="fixed top-4 right-4 z-50 w-80 animate-in slide-in-from-right-4 duration-300">
+        <div className="fixed top-16 md:top-28 right-4 z-50 w-80 animate-in slide-in-from-right-4 duration-300">
           <div className="bg-white rounded-2xl shadow-2xl border border-purple-100 overflow-hidden">
             <div className="px-4 py-3 bg-gradient-to-r from-purple-50 to-white border-b border-purple-100">
               <span className="font-bold text-purple-900">
@@ -618,9 +618,9 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
         </div>
       )}
 
-      {/* Reparse Completed */}
+      {/* Reparse Completed (below header) */}
       {reparseProgress?.phase === 'completed' && (
-        <div className="fixed top-4 right-4 z-50 w-80 animate-in slide-in-from-right-4 duration-300">
+        <div className="fixed top-16 md:top-28 right-4 z-50 w-80 animate-in slide-in-from-right-4 duration-300">
           <div className="bg-white rounded-2xl shadow-2xl border border-purple-200 overflow-hidden">
             <div className="px-4 py-4 bg-gradient-to-r from-purple-50 to-white">
               <div className="flex items-center gap-3">
@@ -642,11 +642,11 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
         </div>
       )}
 
-      {/* Auto-sync config modal */}
+      {/* Auto-sync config modal (below header) */}
       {showConfig && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setShowConfig(false)} />
-          <div className="fixed top-16 right-4 z-50 w-72 bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden animate-in slide-in-from-top-2 duration-200">
+          <div className="fixed top-20 md:top-32 right-4 z-50 w-72 bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden animate-in slide-in-from-top-2 duration-200">
             <div className="px-4 py-3 bg-gradient-to-r from-gray-50 to-white border-b border-gray-100">
               <h4 className="font-bold text-gray-900">Auto-Sync</h4>
             </div>
