@@ -45,7 +45,7 @@ function Tracking() {
   const status = searchParams.get('status') || ''
   const isActive = searchParams.get('active')
 
-  // Fetch tracked shipments
+  // Fetch tracked shipments - auto-refresh every 2 minutes for active shipments
   const { data, isLoading } = useQuery({
     queryKey: ['tracked-shipments', shipmentType, status, isActive, searchParams.get('search')],
     queryFn: () =>
@@ -55,19 +55,28 @@ function Tracking() {
         is_active: isActive === 'true' ? true : isActive === 'false' ? false : undefined,
         search: searchParams.get('search') || undefined,
       }),
+    refetchInterval: 2 * 60 * 1000, // Auto-refresh every 2 minutes
+    refetchIntervalInBackground: false, // Only when tab is active
   })
 
-  // Fetch stats
+  // Fetch stats - auto-refresh with tracking data
   const { data: stats } = useQuery({
     queryKey: ['tracking-stats'],
     queryFn: fetchTrackingStats,
+    refetchInterval: 2 * 60 * 1000,
+    refetchIntervalInBackground: false,
   })
 
-  // Fetch details for expanded item
+  // Fetch details for expanded item - auto-refresh for active tracking
   const { data: expandedDetail } = useQuery({
     queryKey: ['tracked-detail', expandedId],
     queryFn: () => fetchTrackedShipment(expandedId),
     enabled: !!expandedId,
+    refetchInterval: (query) => {
+      // Only auto-refresh if shipment is in transit
+      const status = query.state.data?.tracking_status
+      return status === 'in_transit' || status === 'out_for_delivery' ? 60 * 1000 : false
+    },
   })
 
   // Create mutation
@@ -293,78 +302,143 @@ function Tracking() {
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
+    <div className="space-y-6 pb-8">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold flex items-center gap-2">
-            <span className="text-2xl">📍</span>
-            Suivi Colis DHL
-          </h2>
-          <p className="text-sm text-gray-500 mt-1">
-            Suivez vos colis avant reception des factures
+          <h1 className="text-2xl font-black text-gray-900 tracking-tight">Suivi Colis</h1>
+          <p className="text-sm text-gray-400 mt-1 flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            Actualisation auto toutes les 2 min
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             onClick={() => refreshAllMutation.mutate()}
-            disabled={refreshAllMutation.isLoading}
-            className="btn-secondary text-sm"
+            disabled={refreshAllMutation.isPending}
+            className="inline-flex items-center gap-2 px-3 py-2 bg-white border-2 border-gray-200 rounded-xl text-sm font-medium text-gray-700 hover:border-gray-300 hover:bg-gray-50 transition-all disabled:opacity-50"
             title="Actualiser tous les trackings"
           >
-            {refreshAllMutation.isLoading ? '...' : 'Actualiser tout'}
+            <svg className={`w-4 h-4 ${refreshAllMutation.isPending ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            Actualiser
           </button>
           <button
             onClick={() => matchMutation.mutate()}
-            disabled={matchMutation.isLoading}
-            className="btn-secondary text-sm"
+            disabled={matchMutation.isPending}
+            className="inline-flex items-center gap-2 px-3 py-2 bg-white border-2 border-gray-200 rounded-xl text-sm font-medium text-gray-700 hover:border-emerald-300 hover:bg-emerald-50 transition-all disabled:opacity-50"
             title="Associer avec les factures"
           >
-            {matchMutation.isLoading ? '...' : 'Matcher factures'}
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+            </svg>
+            {matchMutation.isPending ? 'Matching...' : 'Matcher'}
           </button>
           <button
             onClick={() => {
               setShowImportForm(!showImportForm)
               setShowAddForm(false)
             }}
-            className="btn-secondary text-sm"
-            title="Importer un recu d'expedition DHL"
+            className="inline-flex items-center gap-2 px-3 py-2 bg-white border-2 border-gray-200 rounded-xl text-sm font-medium text-gray-700 hover:border-blue-300 hover:bg-blue-50 transition-all"
           >
-            📄 Importer Recu
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+            </svg>
+            Importer
           </button>
           <button
             onClick={() => {
               setShowAddForm(!showAddForm)
               setShowImportForm(false)
             }}
-            className="btn-primary"
+            className="inline-flex items-center gap-2 px-4 py-2 bg-dhl-red text-white rounded-xl text-sm font-semibold hover:bg-red-700 transition-all active:scale-[0.98]"
           >
-            + Ajouter AWB
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+            </svg>
+            Ajouter AWB
           </button>
         </div>
       </div>
 
-      {/* Stats Cards */}
+      {/* Stats Cards - Modern Dashboard Style */}
       {stats && (
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-          <div className="card p-4 text-center">
-            <p className="text-xs text-gray-500">Total</p>
-            <p className="text-2xl font-bold">{stats.total}</p>
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+          <div className="bg-white rounded-2xl border-2 border-gray-100 p-5 hover:border-gray-300 transition-all">
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">Total</span>
+                <p className="text-3xl font-black text-gray-900 mt-2 tracking-tight">{stats.total}</p>
+                <p className="text-sm text-gray-400 mt-1">Colis suivis</p>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-gray-100 flex items-center justify-center">
+                <svg className="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
+                </svg>
+              </div>
+            </div>
           </div>
-          <div className="card p-4 text-center bg-blue-50 border-blue-200">
-            <p className="text-xs text-blue-600 font-medium">EN TRANSIT</p>
-            <p className="text-2xl font-bold text-blue-700">{stats.by_status?.in_transit || 0}</p>
+
+          <div className="bg-white rounded-2xl border-2 border-blue-100 p-5 hover:border-blue-300 transition-all">
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="text-xs font-bold text-blue-600 uppercase tracking-wider">En transit</span>
+                <p className="text-3xl font-black text-gray-900 mt-2 tracking-tight">{stats.by_status?.in_transit || 0}</p>
+                {(stats.by_status?.out_for_delivery || 0) > 0 && (
+                  <span className="inline-flex items-center px-2 py-0.5 mt-2 rounded-full text-xs font-semibold bg-yellow-100 text-yellow-700">
+                    {stats.by_status.out_for_delivery} en livraison
+                  </span>
+                )}
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center">
+                <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+                </svg>
+              </div>
+            </div>
           </div>
-          <div className="card p-4 text-center bg-green-50 border-green-200">
-            <p className="text-xs text-green-600 font-medium">LIVRES</p>
-            <p className="text-2xl font-bold text-green-700">{stats.by_status?.delivered || 0}</p>
+
+          <div className="bg-white rounded-2xl border-2 border-emerald-100 p-5 hover:border-emerald-300 transition-all">
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="text-xs font-bold text-emerald-600 uppercase tracking-wider">Livres</span>
+                <p className="text-3xl font-black text-gray-900 mt-2 tracking-tight">{stats.by_status?.delivered || 0}</p>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-emerald-50 flex items-center justify-center">
+                <svg className="w-5 h-5 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </div>
+            </div>
           </div>
-          <div className="card p-4 text-center">
-            <p className="text-xs text-gray-500">Avec DDQ</p>
-            <p className="text-2xl font-bold">{stats.invoice_matches?.with_fddq || 0}</p>
+
+          <div className="bg-white rounded-2xl border-2 border-purple-100 p-5 hover:border-purple-300 transition-all">
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="text-xs font-bold text-purple-600 uppercase tracking-wider">Avec DDQ</span>
+                <p className="text-3xl font-black text-gray-900 mt-2 tracking-tight">{stats.invoice_matches?.with_fddq || 0}</p>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-purple-50 flex items-center justify-center">
+                <svg className="w-5 h-5 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                </svg>
+              </div>
+            </div>
           </div>
-          <div className="card p-4 text-center">
-            <p className="text-xs text-gray-500">Avec FRET</p>
-            <p className="text-2xl font-bold">{stats.invoice_matches?.with_fret || 0}</p>
+
+          <div className="bg-white rounded-2xl border-2 border-amber-100 p-5 hover:border-amber-300 transition-all">
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="text-xs font-bold text-amber-600 uppercase tracking-wider">Avec FRET</span>
+                <p className="text-3xl font-black text-gray-900 mt-2 tracking-tight">{stats.invoice_matches?.with_fret || 0}</p>
+              </div>
+              <div className="w-10 h-10 rounded-xl bg-amber-50 flex items-center justify-center">
+                <svg className="w-5 h-5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+              </div>
+            </div>
           </div>
         </div>
       )}
