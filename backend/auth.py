@@ -182,6 +182,7 @@ class AuthMiddleware:
             "/api/sync/events",
             "/api/reparse-stream/",
             "/api/tracking/reparse-receipts",  # Admin maintenance endpoint
+            "/api/tracking/assign-user",       # Admin endpoint to fix shipment ownership
             "/docs",
             "/openapi.json",
             "/redoc",
