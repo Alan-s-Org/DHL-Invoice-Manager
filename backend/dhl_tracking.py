@@ -803,14 +803,20 @@ class TrackingService:
                 except:
                     continue
 
+                # Truncate fields to fit database column limits
+                status_code = (event_data.get("status_code") or "")[:100]
+                status_text = (event_data.get("status") or "")[:500]
+                location_text = (event_data.get("location") or "")[:200]
+                location_code_text = (event_data.get("location_code") or "")[:10]
+
                 event = TrackingEvent(
                     tracked_shipment_id=tracked_shipment.id,
                     event_timestamp=event_timestamp,
-                    status_code=event_data.get("status_code", ""),
-                    status=event_data.get("status", ""),
+                    status_code=status_code,
+                    status=status_text,
                     description=event_data.get("description", ""),
-                    location=event_data.get("location", ""),
-                    location_code=event_data.get("location_code", ""),
+                    location=location_text,
+                    location_code=location_code_text,
                     raw_data=json.dumps(event_data),
                 )
                 db.add(event)
