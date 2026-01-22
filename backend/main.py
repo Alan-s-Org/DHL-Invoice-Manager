@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 import uuid
 import shutil
 
-from .database import get_db, init_db, engine, SessionLocal
+from .database import get_db, init_db, engine, SessionLocal, is_mysql
 from .models import (
     FretInvoice, FretDocument, AwbEntry,
     FddqInvoice, FddqDocument, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base,
@@ -181,6 +181,23 @@ def run_migrations():
     add_column_if_missing('tracked_shipments', 'consignee_address', 'TEXT')
     add_column_if_missing('tracked_shipments', 'consignee_city', 'VARCHAR(100)')
     add_column_if_missing('tracked_shipments', 'consignee_country', 'VARCHAR(100)')
+
+    # TrackingEvents table - convert status column to TEXT for long Ship24 status texts
+    if 'tracking_events' in inspector.get_table_names():
+        with engine.connect() as conn:
+            if is_mysql:
+                # Check current column type directly from MySQL/MariaDB
+                result = conn.execute(text(
+                    "SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS "
+                    "WHERE TABLE_NAME = 'tracking_events' AND COLUMN_NAME = 'status'"
+                ))
+                row = result.fetchone()
+                current_type = row[0].upper() if row else ''
+
+                if current_type != 'TEXT':
+                    conn.execute(text('ALTER TABLE tracking_events MODIFY COLUMN status TEXT'))
+                    conn.commit()
+                    print(f"Migration: Converted tracking_events.status from {current_type} to TEXT")
 
 
 # Run migrations
