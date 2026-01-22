@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams, Link } from 'react-router-dom'
 import AWBLink from './AWBLink'
 import PdfViewerModal from './PdfViewerModal'
+import PushNotificationManager from './PushNotificationManager'
 import {
   fetchTrackedShipments,
   fetchTrackedShipment,
@@ -724,8 +725,8 @@ function Tracking() {
           {/* Tracking Events */}
           {expandedDetail.events?.length > 0 && (
             <div className="bg-white p-4 rounded border">
-              <h4 className="font-medium text-sm mb-3">Historique du tracking</h4>
-              <div className="space-y-3">
+              <h4 className="font-medium text-sm mb-3">Historique du tracking ({expandedDetail.events.length} evenements)</h4>
+              <div className="space-y-3 max-h-80 overflow-y-auto pr-2">
                 {expandedDetail.events.map((event, idx) => (
                   <div key={event.id || idx} className="flex gap-3">
                     <div className="flex flex-col items-center">
@@ -849,6 +850,7 @@ function Tracking() {
             </svg>
             Ajouter AWB
           </button>
+          <PushNotificationManager compact />
         </div>
       </div>
 
