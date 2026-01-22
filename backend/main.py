@@ -6851,7 +6851,8 @@ async def get_tracked_shipment(request: Request, tracking_id: int, db: Session =
     if not tracked:
         raise HTTPException(status_code=404, detail="Tracked shipment not found")
 
-    # Get events
+    # Get events sorted by timestamp (most recent first, like Ship24)
+    sorted_events = sorted(tracked.events, key=lambda e: e.event_timestamp or datetime.min, reverse=True)
     events = [
         {
             "id": e.id,
@@ -6862,7 +6863,7 @@ async def get_tracked_shipment(request: Request, tracking_id: int, db: Session =
             "location": e.location,
             "location_code": e.location_code,
         }
-        for e in tracked.events
+        for e in sorted_events
     ]
 
     # Get linked invoices info
@@ -7439,8 +7440,9 @@ async def refresh_all_tracked_shipments(
     # Multi-tenant filtering - only show shipments assigned to current user
     if is_multi_tenant_mode():
         user = get_current_user(request)
-        if user:
-            query = query.filter(TrackedShipment.user_id == user.id)
+        if not user:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        query = query.filter(TrackedShipment.user_id == user.id)
 
     active_shipments = query.all()
     count = len(active_shipments)

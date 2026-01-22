@@ -601,14 +601,22 @@ class Ship24TrackingClient:
         if delivery_info.get("estimatedDeliveryDate"):
             result["estimated_delivery"] = delivery_info["estimatedDeliveryDate"]
 
-        # Events
+        # Events - map Ship24 events to match their Shipment History display
         result["events"] = []
         for event in events:
+            # Ship24 event structure:
+            # - datetime: ISO timestamp
+            # - status: Human-readable status text (main display text in Ship24)
+            # - statusCode: Short code (e.g., "IT", "DE")
+            # - statusMilestone: Internal status code (in_transit, delivered, etc.)
+            # - location: Location string
+            # - country: Country code
+            status_text = event.get("status", "")
             parsed_event = {
                 "timestamp": event.get("datetime"),
-                "status_code": event.get("statusCode", ""),
-                "status": event.get("status", ""),
-                "description": event.get("statusMilestone", event.get("status", "")),
+                "status_code": event.get("statusCode", event.get("statusMilestone", "")),
+                "status": status_text,
+                "description": status_text,  # Use same text for consistency with Ship24
                 "location": event.get("location", ""),
                 "location_code": event.get("country", ""),
             }
@@ -771,9 +779,10 @@ class TrackingService:
             # Replace all events with fresh data from Ship24
             # This avoids duplicates and ensures we have the exact history from the API
 
-            # Delete existing events
-            for event in tracked_shipment.events:
-                db.delete(event)
+            # Delete existing events using explicit query (safer than iterating relationship)
+            db.query(TrackingEvent).filter(
+                TrackingEvent.tracked_shipment_id == tracked_shipment.id
+            ).delete(synchronize_session='fetch')
 
             # Add fresh events from API
             for event_data in result.get("events", []):
