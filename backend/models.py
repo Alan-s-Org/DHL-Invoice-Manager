@@ -662,7 +662,7 @@ class TrackingEvent(Base):
     # Event details
     event_timestamp = Column(DateTime, nullable=False)
     status_code = Column(String(100))  # DHL/Ship24 status code (can be long like "delivery_delivered")
-    status = Column(String(500))  # Human readable status (Ship24 can return long texts)
+    status = Column(Text)  # Human readable status (Ship24 can return very long texts)
     description = Column(Text)  # Detailed description
 
     # Location

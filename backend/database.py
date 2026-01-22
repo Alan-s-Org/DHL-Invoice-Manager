@@ -168,15 +168,15 @@ def _run_migrations():
         if 'tracking_events' in inspector.get_table_names():
             event_columns = {c['name']: c for c in inspector.get_columns('tracking_events')}
 
-            # Check if status column needs to be expanded (from VARCHAR(100) to VARCHAR(500))
+            # Convert status column to TEXT (unlimited length) - Ship24 can return very long status texts
             if 'status' in event_columns:
                 status_col = event_columns['status']
-                # Check if it's a small varchar (needs expansion)
                 col_type = str(status_col.get('type', '')).upper()
-                if 'VARCHAR(100)' in col_type or (hasattr(status_col.get('type'), 'length') and status_col['type'].length and status_col['type'].length < 500):
-                    print("[MIGRATION] Expanding status column in tracking_events to VARCHAR(500)...")
+                # Convert to TEXT if it's not already TEXT
+                if 'TEXT' not in col_type:
+                    print("[MIGRATION] Converting status column in tracking_events to TEXT...")
                     try:
-                        conn.execute(text("ALTER TABLE tracking_events MODIFY COLUMN status VARCHAR(500)"))
+                        conn.execute(text("ALTER TABLE tracking_events MODIFY COLUMN status TEXT"))
                         conn.commit()
                         print("[MIGRATION] Done")
                     except Exception as e:
@@ -186,11 +186,14 @@ def _run_migrations():
             if 'status_code' in event_columns:
                 status_code_col = event_columns['status_code']
                 col_type = str(status_code_col.get('type', '')).upper()
-                if 'VARCHAR(20)' in col_type or (hasattr(status_code_col.get('type'), 'length') and status_code_col['type'].length and status_code_col['type'].length < 100):
-                    print("[MIGRATION] Expanding status_code column in tracking_events to VARCHAR(100)...")
+                # Check if it's a smaller varchar that needs expansion
+                if 'VARCHAR' in col_type:
                     try:
-                        conn.execute(text("ALTER TABLE tracking_events MODIFY COLUMN status_code VARCHAR(100)"))
-                        conn.commit()
-                        print("[MIGRATION] Done")
+                        col_length = getattr(status_code_col.get('type'), 'length', 0) or 0
+                        if col_length < 100:
+                            print("[MIGRATION] Expanding status_code column in tracking_events to VARCHAR(100)...")
+                            conn.execute(text("ALTER TABLE tracking_events MODIFY COLUMN status_code VARCHAR(100)"))
+                            conn.commit()
+                            print("[MIGRATION] Done")
                     except Exception as e:
                         print(f"[MIGRATION] Warning: Could not modify status_code column: {e}")
