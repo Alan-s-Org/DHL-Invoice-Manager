@@ -588,11 +588,13 @@ class Ship24TrackingClient:
         status_text = shipment_data.get("statusCode", status_info)
 
         latest_event = events[0] if events else {}
+        # Use occurrenceDatetime (new) or datetime (deprecated) for backwards compatibility
+        latest_timestamp = latest_event.get("occurrenceDatetime") or latest_event.get("datetime")
         result["status"] = {
             "code": status_text,
             "status": self._map_status(status_info),
             "description": latest_event.get("status", status_text),
-            "timestamp": latest_event.get("datetime"),
+            "timestamp": latest_timestamp,
             "location": latest_event.get("location", ""),
         }
 
@@ -604,16 +606,20 @@ class Ship24TrackingClient:
         # Events - map Ship24 events to match their Shipment History display
         result["events"] = []
         for event in events:
-            # Ship24 event structure:
-            # - datetime: ISO timestamp
+            # Ship24 event structure (updated Dec 2022):
+            # - occurrenceDatetime: ISO timestamp (new, replaces datetime)
+            # - datetime: ISO timestamp (DEPRECATED, kept for backwards compatibility)
             # - status: Human-readable status text (main display text in Ship24)
-            # - statusCode: Short code (e.g., "IT", "DE")
-            # - statusMilestone: Internal status code (in_transit, delivered, etc.)
+            # - statusCode: Codified meaning of the event (e.g., "delivery_delivered")
+            # - statusCategory: Codified category (e.g., "delivery")
+            # - statusMilestone: Overall status at time of event (in_transit, delivered, etc.)
             # - location: Location string
-            # - country: Country code
+            # - country: Country code (may not be present)
             status_text = event.get("status", "")
+            # Use occurrenceDatetime (new) or datetime (deprecated) for backwards compatibility
+            event_timestamp = event.get("occurrenceDatetime") or event.get("datetime")
             parsed_event = {
-                "timestamp": event.get("datetime"),
+                "timestamp": event_timestamp,
                 "status_code": event.get("statusCode", event.get("statusMilestone", "")),
                 "status": status_text,
                 "description": status_text,  # Use same text for consistency with Ship24

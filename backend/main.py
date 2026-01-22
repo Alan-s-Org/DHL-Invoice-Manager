@@ -7432,57 +7432,65 @@ async def refresh_all_tracked_shipments(
     If sync=true, wait for all refreshes to complete and return results.
     If sync=false (default), run in background and return immediately.
     """
-    query = db.query(TrackedShipment).filter(
-        TrackedShipment.is_active == True,
-        TrackedShipment.tracking_status != "delivered"  # Exclude delivered
-    )
+    try:
+        query = db.query(TrackedShipment).filter(
+            TrackedShipment.is_active == True,
+            TrackedShipment.tracking_status != "delivered"  # Exclude delivered
+        )
 
-    # Multi-tenant filtering - only show shipments assigned to current user
-    if is_multi_tenant_mode():
-        user = get_current_user(request)
-        if not user:
-            raise HTTPException(status_code=401, detail="Authentication required")
-        query = query.filter(TrackedShipment.user_id == user.id)
+        # Multi-tenant filtering - only show shipments assigned to current user
+        if is_multi_tenant_mode():
+            user = get_current_user(request)
+            if not user:
+                raise HTTPException(status_code=401, detail="Authentication required")
+            query = query.filter(TrackedShipment.user_id == user.id)
 
-    active_shipments = query.all()
-    count = len(active_shipments)
+        active_shipments = query.all()
+        count = len(active_shipments)
 
-    if sync and count > 0:
-        # Synchronous refresh - wait for all and return results
-        results = []
-        for tracked in active_shipments:
-            try:
-                result = await tracking_service.refresh_tracking(db, tracked)
-                await tracking_service.match_invoices(db, tracked)
-                results.append({
-                    "id": tracked.id,
-                    "awb_number": tracked.awb_number,
-                    "tracking_status": tracked.tracking_status,
-                    "tracking_location": tracked.tracking_location,
-                    "found": result.get("found", False),
-                    "error": result.get("error"),
-                })
-            except Exception as e:
-                results.append({
-                    "id": tracked.id,
-                    "awb_number": tracked.awb_number,
-                    "error": str(e),
-                })
+        if sync and count > 0:
+            # Synchronous refresh - wait for all and return results
+            results = []
+            for tracked in active_shipments:
+                try:
+                    result = await tracking_service.refresh_tracking(db, tracked)
+                    await tracking_service.match_invoices(db, tracked)
+                    results.append({
+                        "id": tracked.id,
+                        "awb_number": tracked.awb_number,
+                        "tracking_status": tracked.tracking_status,
+                        "tracking_location": tracked.tracking_location,
+                        "found": result.get("found", False) if result else False,
+                        "error": result.get("error") if result else None,
+                    })
+                except Exception as e:
+                    logger.error(f"Error refreshing tracking for {tracked.awb_number}: {e}")
+                    results.append({
+                        "id": tracked.id,
+                        "awb_number": tracked.awb_number,
+                        "error": str(e),
+                    })
 
-        return {
-            "message": f"Refreshed {count} shipments",
-            "count": count,
-            "results": results
-        }
-    else:
-        # Background refresh
-        for tracked in active_shipments:
-            background_tasks.add_task(refresh_tracking_task, tracked.id)
+            return {
+                "message": f"Refreshed {count} shipments",
+                "count": count,
+                "results": results
+            }
+        else:
+            # Background refresh
+            for tracked in active_shipments:
+                background_tasks.add_task(refresh_tracking_task, tracked.id)
 
-        return {
-            "message": f"Scheduled refresh for {count} active shipments",
-            "count": count
-        }
+            return {
+                "message": f"Scheduled refresh for {count} active shipments",
+                "count": count,
+                "results": []
+            }
+    except HTTPException:
+        raise  # Re-raise HTTP exceptions (like 401)
+    except Exception as e:
+        logger.error(f"Unexpected error in refresh-all: {e}")
+        raise HTTPException(status_code=500, detail=f"Erreur lors du rafraichissement: {str(e)}")
 
 
 @app.post("/api/tracking/assign-user")
