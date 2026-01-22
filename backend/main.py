@@ -325,6 +325,9 @@ async def lifespan(app: FastAPI):
     async def auto_tracking_refresh_callback():
         """Refresh tracking for all active shipments."""
         from .dhl_tracking import tracking_service
+        import logging
+        logger = logging.getLogger("auto-tracking")
+
         db = SessionLocal()
         try:
             # Get all active tracked shipments
@@ -333,26 +336,40 @@ async def lifespan(app: FastAPI):
             ).all()
 
             if not active_shipments:
+                logger.debug("[AUTO-TRACKING] No active shipments to refresh")
                 return
 
-            print(f"[AUTO-TRACKING] Refreshing {len(active_shipments)} active shipments")
+            logger.info(f"[AUTO-TRACKING] Refreshing {len(active_shipments)} active shipments")
             refreshed = 0
             errors = 0
 
             for tracked in active_shipments:
+                old_status = tracked.tracking_status
                 try:
-                    await tracking_service.refresh_tracking(db, tracked, send_notification=True)
+                    result = await tracking_service.refresh_tracking(db, tracked, send_notification=True)
                     await tracking_service.match_invoices(db, tracked)
                     refreshed += 1
+
+                    # Log status changes
+                    new_status = tracked.tracking_status
+                    if old_status != new_status:
+                        logger.info(f"[AUTO-TRACKING] {tracked.awb_number}: status changed from '{old_status}' to '{new_status}'")
+                    else:
+                        logger.debug(f"[AUTO-TRACKING] {tracked.awb_number}: status unchanged ({new_status})")
+
+                    # Log if tracking returned an error
+                    if result and not result.get("found"):
+                        logger.warning(f"[AUTO-TRACKING] {tracked.awb_number}: tracking not found - {result.get('error', 'unknown error')}")
+
                 except Exception as e:
                     errors += 1
-                    print(f"[AUTO-TRACKING] Error refreshing {tracked.awb_number}: {e}")
+                    logger.error(f"[AUTO-TRACKING] Error refreshing {tracked.awb_number}: {e}", exc_info=True)
                 # Small delay to respect rate limits
                 await asyncio.sleep(1)
 
-            print(f"[AUTO-TRACKING] Completed: {refreshed} refreshed, {errors} errors")
+            logger.info(f"[AUTO-TRACKING] Completed: {refreshed} refreshed, {errors} errors")
         except Exception as e:
-            print(f"[AUTO-TRACKING] Error: {e}")
+            logger.error(f"[AUTO-TRACKING] Error: {e}", exc_info=True)
         finally:
             db.close()
 

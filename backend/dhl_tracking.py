@@ -287,17 +287,42 @@ class DHLTrackingClient:
         return "in_transit"
 
 
-# Ship24 status mapping
+# Ship24 status mapping - covers various statusMilestone and statusCode values
 SHIP24_STATUS_MAP = {
+    # Pending states
     "pending": "pending",
     "info_received": "pending",
+    "information_received": "pending",
+    "shipment_information_received": "pending",
+
+    # In transit states
     "in_transit": "in_transit",
+    "transit": "in_transit",
+    "in transit": "in_transit",
+    "customs": "in_transit",
+    "customs_clearance": "in_transit",
+
+    # Out for delivery states
     "out_for_delivery": "out_for_delivery",
-    "delivered": "delivered",
+    "out for delivery": "out_for_delivery",
+    "delivery_out_for_delivery": "out_for_delivery",
     "available_for_pickup": "out_for_delivery",
+    "ready_for_pickup": "out_for_delivery",
+
+    # Delivered states - multiple variations from Ship24
+    "delivered": "delivered",
+    "delivery": "delivered",
+    "delivery_delivered": "delivered",
+    "shipment_delivered": "delivered",
+    "picked_up": "delivered",
+
+    # Exception states
     "failed_attempt": "exception",
+    "delivery_failed": "exception",
     "exception": "exception",
     "expired": "exception",
+    "returned": "exception",
+    "return_to_sender": "exception",
 }
 
 
@@ -443,14 +468,40 @@ class Ship24TrackingClient:
             "city": "",
         }
 
-        # Current status
-        status_milestone = shipment.get("statusMilestone", "in_transit")
+        # Current status - check both shipment level and latest event
+        status_milestone = shipment.get("statusMilestone", "")
+        status_code = shipment.get("statusCode", "")
         latest_event = events[0] if events else {}
 
+        # If shipment-level statusMilestone is missing, use the latest event's milestone
+        if not status_milestone or status_milestone == "in_transit":
+            event_milestone = latest_event.get("statusMilestone", "")
+            event_status_code = latest_event.get("statusCode", "")
+            if event_milestone:
+                status_milestone = event_milestone
+            elif event_status_code:
+                status_milestone = event_status_code
+
+        # Get latest event status text
+        latest_status_text = latest_event.get("status", "")
+
+        # Log for debugging
+        logger.info(f"Ship24 (tracker result) - shipment.statusMilestone: {shipment.get('statusMilestone')}, "
+                    f"latest_event.statusMilestone: {latest_event.get('statusMilestone')}, "
+                    f"latest_event.status: {latest_status_text}")
+
+        # Map status with fallback to event text
+        mapped_status = self._map_status(status_milestone)
+        if mapped_status == "in_transit" and latest_status_text:
+            text_based_status = self._map_status(latest_status_text)
+            if text_based_status == "delivered":
+                mapped_status = "delivered"
+                logger.info(f"Status corrected to 'delivered' based on event text: {latest_status_text}")
+
         result["status"] = {
-            "code": shipment.get("statusCode", ""),
-            "status": self._map_status(status_milestone),
-            "description": latest_event.get("status", status_milestone),
+            "code": status_code or status_milestone,
+            "status": mapped_status,
+            "description": latest_status_text or status_milestone,
             "timestamp": latest_event.get("occurrenceDatetime") or latest_event.get("datetime"),
             "location": latest_event.get("location", ""),
         }
@@ -583,17 +634,51 @@ class Ship24TrackingClient:
             "city": dest_addr.get("city", ""),
         }
 
-        # Current status from latest event
-        status_info = shipment_data.get("statusMilestone", "in_transit")
-        status_text = shipment_data.get("statusCode", status_info)
+        # Current status from shipment data or latest event
+        # Ship24 may have statusMilestone at shipment level or in the latest event
+        status_info = shipment_data.get("statusMilestone", "")
+        status_text = shipment_data.get("statusCode", "")
 
         latest_event = events[0] if events else {}
         # Use occurrenceDatetime (new) or datetime (deprecated) for backwards compatibility
         latest_timestamp = latest_event.get("occurrenceDatetime") or latest_event.get("datetime")
+
+        # If shipment-level statusMilestone is missing or generic, use the latest event's milestone
+        # This is important because Ship24 may have the most accurate status in the events
+        if not status_info or status_info == "in_transit":
+            event_milestone = latest_event.get("statusMilestone", "")
+            event_status_code = latest_event.get("statusCode", "")
+            if event_milestone:
+                status_info = event_milestone
+            elif event_status_code:
+                # statusCode like "delivery_delivered" contains the status info
+                status_info = event_status_code
+
+        # Also check latest event's status text for delivery indicators
+        latest_status_text = latest_event.get("status", "")
+
+        # Log for debugging
+        logger.info(f"Ship24 status parsing - shipment.statusMilestone: {shipment_data.get('statusMilestone')}, "
+                    f"shipment.statusCode: {shipment_data.get('statusCode')}, "
+                    f"latest_event.statusMilestone: {latest_event.get('statusMilestone')}, "
+                    f"latest_event.statusCode: {latest_event.get('statusCode')}, "
+                    f"latest_event.status: {latest_status_text}")
+
+        # Determine final status - check multiple sources
+        mapped_status = self._map_status(status_info)
+
+        # If still in_transit, double-check the latest event status text
+        # Sometimes the status text contains "delivered" even if statusMilestone doesn't
+        if mapped_status == "in_transit" and latest_status_text:
+            text_based_status = self._map_status(latest_status_text)
+            if text_based_status == "delivered":
+                mapped_status = "delivered"
+                logger.info(f"Status corrected to 'delivered' based on event status text: {latest_status_text}")
+
         result["status"] = {
-            "code": status_text,
-            "status": self._map_status(status_info),
-            "description": latest_event.get("status", status_text),
+            "code": status_text or status_info,
+            "status": mapped_status,
+            "description": latest_status_text or status_text or status_info,
             "timestamp": latest_timestamp,
             "location": latest_event.get("location", ""),
         }
