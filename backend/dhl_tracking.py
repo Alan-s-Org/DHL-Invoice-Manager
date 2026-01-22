@@ -1062,6 +1062,216 @@ class TrackingService:
         db.commit()
         return matches
 
+    async def process_webhook(self, db, webhook_data: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Process a Ship24 webhook notification.
+
+        Ship24 webhooks contain tracking updates pushed automatically when
+        new events are detected, eliminating the need for polling.
+
+        Args:
+            db: Database session
+            webhook_data: The webhook payload from Ship24
+
+        Returns:
+            Dictionary with processing results
+        """
+        from .models import TrackedShipment, TrackingEvent
+        from .push_notification import push_service
+
+        results = {
+            "processed": 0,
+            "not_found": 0,
+            "errors": [],
+            "updates": []
+        }
+
+        trackings = webhook_data.get("trackings", [])
+        if not trackings:
+            logger.warning("Webhook received with no trackings data")
+            return results
+
+        for tracking in trackings:
+            try:
+                # Extract tracker info
+                tracker_info = tracking.get("tracker", {})
+                tracker_id = tracker_info.get("trackerId")
+                tracking_number = tracker_info.get("trackingNumber", "").strip()
+
+                if not tracking_number and not tracker_id:
+                    logger.warning("Webhook tracking entry missing both trackerId and trackingNumber")
+                    continue
+
+                # Find the tracked shipment - try by tracker_id first, then by AWB
+                tracked = None
+                if tracker_id:
+                    tracked = db.query(TrackedShipment).filter(
+                        TrackedShipment.ship24_tracker_id == tracker_id
+                    ).first()
+
+                if not tracked and tracking_number:
+                    # Clean the tracking number
+                    clean_awb = tracking_number.replace(" ", "").replace("-", "")
+                    tracked = db.query(TrackedShipment).filter(
+                        TrackedShipment.awb_number == clean_awb
+                    ).first()
+
+                if not tracked:
+                    logger.info(f"Webhook for unknown shipment: tracker_id={tracker_id}, tracking_number={tracking_number}")
+                    results["not_found"] += 1
+                    continue
+
+                # Store tracker_id if we didn't have it
+                if tracker_id and not tracked.ship24_tracker_id:
+                    tracked.ship24_tracker_id = tracker_id
+
+                # Capture old status for comparison
+                old_status = tracked.tracking_status
+
+                # Process events from webhook
+                events = tracking.get("events", [])
+                shipment_info = tracking.get("shipment", {})
+
+                # Get the latest event to update status
+                new_status = old_status
+                new_status_detail = tracked.tracking_status_detail
+                new_location = tracked.tracking_location
+                latest_event_time = None
+
+                for event_data in events:
+                    # Parse event timestamp
+                    timestamp_str = event_data.get("occurrenceDatetime") or event_data.get("datetime")
+                    if not timestamp_str:
+                        continue
+
+                    try:
+                        event_timestamp = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
+                    except:
+                        continue
+
+                    # Check if this is a new event (not already in DB)
+                    existing = db.query(TrackingEvent).filter(
+                        TrackingEvent.tracked_shipment_id == tracked.id,
+                        TrackingEvent.event_timestamp == event_timestamp
+                    ).first()
+
+                    if not existing:
+                        # Determine status from Ship24's normalized fields
+                        status_milestone = event_data.get("statusMilestone", "").lower()
+                        status_code = event_data.get("statusCode", "").lower()
+                        status_category = event_data.get("statusCategory", "").lower()
+                        raw_status = event_data.get("status", "")
+
+                        # Map to our internal status using Ship24's statusMilestone first
+                        mapped_status = SHIP24_STATUS_MAP.get(status_milestone)
+                        if not mapped_status:
+                            mapped_status = SHIP24_STATUS_MAP.get(status_code)
+                        if not mapped_status:
+                            mapped_status = SHIP24_STATUS_MAP.get(status_category)
+                        if not mapped_status:
+                            mapped_status = "in_transit"  # Default
+
+                        # Extract location
+                        location_info = event_data.get("location", {})
+                        if isinstance(location_info, dict):
+                            location_parts = [
+                                location_info.get("city", ""),
+                                location_info.get("country", "")
+                            ]
+                            event_location = ", ".join(p for p in location_parts if p)
+                            location_code = location_info.get("countryCode", "")
+                        else:
+                            event_location = str(location_info) if location_info else ""
+                            location_code = ""
+
+                        # Create new event
+                        new_event = TrackingEvent(
+                            tracked_shipment_id=tracked.id,
+                            event_timestamp=event_timestamp,
+                            status_code=status_code[:100] if status_code else "",
+                            status=raw_status[:500] if raw_status else "",
+                            description=event_data.get("description", "")[:500],
+                            location=event_location[:200],
+                            location_code=location_code[:10],
+                            raw_data=json.dumps(event_data),
+                        )
+                        db.add(new_event)
+
+                        # Track latest event for status update
+                        if latest_event_time is None or event_timestamp > latest_event_time:
+                            latest_event_time = event_timestamp
+                            new_status = mapped_status
+                            new_status_detail = raw_status[:200] if raw_status else ""
+                            new_location = event_location[:200]
+
+                        logger.info(f"Added new event for AWB {tracked.awb_number}: {raw_status}")
+
+                # Update shipment status if we processed new events
+                if latest_event_time:
+                    tracked.tracking_status = new_status
+                    tracked.tracking_status_detail = new_status_detail
+                    tracked.tracking_location = new_location
+                    tracked.last_tracking_check = datetime.utcnow()
+                    tracked.tracking_error = None
+
+                    # Update delivery info
+                    if new_status == "delivered" and not tracked.actual_delivery:
+                        tracked.actual_delivery = latest_event_time
+
+                    # Send push notification if status changed
+                    if old_status != new_status and push_service.is_configured():
+                        try:
+                            await push_service.notify_tracking_update(
+                                db=db,
+                                awb_number=tracked.awb_number,
+                                old_status=old_status,
+                                new_status=new_status,
+                                location=new_location,
+                                shipment_type=tracked.shipment_type
+                            )
+                            logger.info(f"Sent push notification for AWB {tracked.awb_number}: {old_status} -> {new_status}")
+                        except Exception as e:
+                            logger.warning(f"Failed to send push notification: {e}")
+
+                    results["updates"].append({
+                        "awb_number": tracked.awb_number,
+                        "old_status": old_status,
+                        "new_status": new_status,
+                        "location": new_location
+                    })
+
+                # Update origin/destination from shipment info
+                origin_info = shipment_info.get("origin", {})
+                dest_info = shipment_info.get("destination", {})
+
+                if origin_info and isinstance(origin_info, dict):
+                    if origin_info.get("countryCode") and not tracked.origin:
+                        tracked.origin = origin_info.get("countryCode")
+                    if origin_info.get("city") and not tracked.origin_city:
+                        tracked.origin_city = origin_info.get("city")
+
+                if dest_info and isinstance(dest_info, dict):
+                    if dest_info.get("countryCode") and not tracked.destination:
+                        tracked.destination = dest_info.get("countryCode")
+                    if dest_info.get("city") and not tracked.destination_city:
+                        tracked.destination_city = dest_info.get("city")
+
+                db.commit()
+                results["processed"] += 1
+
+                # Try to match invoices
+                try:
+                    await self.match_invoices(db, tracked)
+                except Exception as e:
+                    logger.warning(f"Failed to match invoices for {tracked.awb_number}: {e}")
+
+            except Exception as e:
+                logger.error(f"Error processing webhook tracking entry: {e}")
+                results["errors"].append(str(e))
+
+        logger.info(f"Webhook processed: {results['processed']} updated, {results['not_found']} not found")
+        return results
+
 
 # Global service instance
 tracking_service = TrackingService()

@@ -7945,6 +7945,153 @@ async def cleanup_delivered_shipments(
     }
 
 
+# ============== Ship24 Webhooks ==============
+
+# Ship24 webhook secret - set this in your .env file
+# Get it from your Ship24 dashboard: https://dashboard.ship24.com/integrations
+SHIP24_WEBHOOK_SECRET = os.getenv("SHIP24_WEBHOOK_SECRET", "")
+
+
+@app.post("/api/webhooks/ship24")
+async def ship24_webhook(
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    Receive tracking updates from Ship24 webhooks.
+
+    Ship24 pushes tracking updates automatically when new events are detected.
+    This eliminates the need for polling and provides near real-time updates.
+
+    Configure your webhook URL in Ship24 dashboard:
+    https://dashboard.ship24.com/integrations
+
+    Set SHIP24_WEBHOOK_SECRET in .env to validate incoming webhooks.
+    """
+    # Validate webhook secret if configured
+    if SHIP24_WEBHOOK_SECRET:
+        auth_header = request.headers.get("Authorization", "")
+        # Ship24 sends: "Bearer <secret>" or just "<secret>"
+        provided_secret = auth_header.replace("Bearer ", "").strip()
+
+        if provided_secret != SHIP24_WEBHOOK_SECRET:
+            logger.warning(f"Ship24 webhook rejected: invalid secret")
+            raise HTTPException(status_code=401, detail="Invalid webhook secret")
+
+    try:
+        # Parse webhook payload
+        payload = await request.json()
+        logger.info(f"Received Ship24 webhook with {len(payload.get('trackings', []))} tracking(s)")
+
+        # Process the webhook
+        result = await tracking_service.process_webhook(db, payload)
+
+        # Log results
+        if result["updates"]:
+            for update in result["updates"]:
+                logger.info(
+                    f"Ship24 webhook updated AWB {update['awb_number']}: "
+                    f"{update['old_status']} -> {update['new_status']}"
+                )
+
+        return {
+            "status": "ok",
+            "processed": result["processed"],
+            "not_found": result["not_found"],
+            "updates": result["updates"]
+        }
+
+    except json.JSONDecodeError:
+        logger.error("Ship24 webhook: invalid JSON payload")
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+    except Exception as e:
+        logger.error(f"Ship24 webhook error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/webhooks/ship24/config")
+async def get_ship24_webhook_config(request: Request):
+    """
+    Get Ship24 webhook configuration info.
+
+    Returns the webhook URL to configure in Ship24 dashboard
+    and the status of the webhook secret.
+    """
+    # Get the base URL from the request
+    base_url = str(request.base_url).rstrip("/")
+    webhook_url = f"{base_url}/api/webhooks/ship24"
+
+    return {
+        "webhook_url": webhook_url,
+        "secret_configured": bool(SHIP24_WEBHOOK_SECRET),
+        "ship24_api_configured": bool(SHIP24_API_KEY),
+        "instructions": {
+            "step1": "Go to https://dashboard.ship24.com/integrations",
+            "step2": f"Set Webhook URL to: {webhook_url}",
+            "step3": "Copy the Webhook Secret from Ship24",
+            "step4": "Add SHIP24_WEBHOOK_SECRET=<secret> to your .env file",
+            "step5": "Restart the server to apply changes"
+        }
+    }
+
+
+@app.post("/api/webhooks/ship24/test")
+async def test_ship24_webhook(
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    Test the Ship24 webhook endpoint with a sample payload.
+
+    This simulates receiving a webhook to verify your setup works.
+    """
+    # Sample Ship24 webhook payload structure
+    test_payload = {
+        "trackings": [
+            {
+                "metadata": {
+                    "generatedAt": datetime.utcnow().isoformat() + "Z",
+                    "messageId": "test-" + str(uuid.uuid4())
+                },
+                "tracker": {
+                    "trackerId": "test-tracker-id",
+                    "trackingNumber": "TEST123456"
+                },
+                "shipment": {
+                    "shipmentId": "test-shipment-id",
+                    "origin": {"city": "Paris", "country": "France", "countryCode": "FR"},
+                    "destination": {"city": "Gustavia", "country": "Saint Barthelemy", "countryCode": "BL"}
+                },
+                "events": [
+                    {
+                        "eventId": "test-event-" + str(uuid.uuid4()),
+                        "status": "Test webhook received successfully",
+                        "occurrenceDatetime": datetime.utcnow().isoformat(),
+                        "statusCode": "test",
+                        "statusCategory": "test",
+                        "statusMilestone": "in_transit",
+                        "location": {
+                            "city": "Test City",
+                            "country": "Test Country",
+                            "countryCode": "XX"
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+
+    logger.info("Processing test Ship24 webhook")
+    result = await tracking_service.process_webhook(db, test_payload)
+
+    return {
+        "status": "ok",
+        "message": "Test webhook processed successfully",
+        "note": "Since TEST123456 is not a real tracked shipment, it was marked as not_found",
+        "result": result
+    }
+
+
 # ============== Push Notifications ==============
 
 class PushSubscriptionRequest(BaseModel):
