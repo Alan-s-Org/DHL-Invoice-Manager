@@ -309,6 +309,172 @@ class Ship24TrackingClient:
         self.base_url = SHIP24_API_BASE_URL
         self._last_request_time = None
 
+    async def create_tracker(self, awb_number: str) -> Optional[str]:
+        """
+        Create a tracker in Ship24 and return the tracker_id.
+        If tracker already exists, return the existing tracker_id.
+
+        Returns:
+            tracker_id if successful, None otherwise
+        """
+        if not self.api_key:
+            return None
+
+        clean_awb = awb_number.strip().replace(" ", "").replace("-", "")
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+        payload = {
+            "trackingNumber": clean_awb,
+            "courierCode": ["dhl"],
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                response = await client.post(
+                    f"{self.base_url}/trackers",
+                    headers=headers,
+                    json=payload
+                )
+
+                if response.status_code in (200, 201):
+                    data = response.json()
+                    tracker = data.get("data", {}).get("tracker", {})
+                    return tracker.get("trackerId")
+
+                return None
+
+        except Exception as e:
+            logger.warning(f"Failed to create Ship24 tracker: {e}")
+            return None
+
+    async def unsubscribe_tracker(self, tracker_id: str) -> bool:
+        """
+        Unsubscribe from a tracker (stop tracking updates).
+        Ship24 doesn't support deletion, but we can unsubscribe.
+
+        Returns:
+            True if successful, False otherwise
+        """
+        if not self.api_key or not tracker_id:
+            return False
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+        payload = {
+            "isSubscribed": False
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                response = await client.patch(
+                    f"{self.base_url}/trackers/{tracker_id}",
+                    headers=headers,
+                    json=payload
+                )
+
+                return response.status_code == 200
+
+        except Exception as e:
+            logger.warning(f"Failed to unsubscribe Ship24 tracker: {e}")
+            return False
+
+    async def get_tracker_results(self, tracker_id: str) -> Dict[str, Any]:
+        """
+        Get tracking results for an existing tracker by its tracker_id.
+        This returns cached data without calling couriers.
+        """
+        if not self.api_key or not tracker_id:
+            return {"found": False, "error": "No tracker_id"}
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                response = await client.get(
+                    f"{self.base_url}/trackers/{tracker_id}/results",
+                    headers=headers
+                )
+
+                if response.status_code == 200:
+                    data = response.json()
+                    trackings = data.get("data", {}).get("trackings", [])
+                    if trackings:
+                        return self._parse_tracking_result(trackings[0])
+
+                return {"found": False, "error": "No tracking data"}
+
+        except Exception as e:
+            logger.warning(f"Failed to get Ship24 tracker results: {e}")
+            return {"found": False, "error": str(e)}
+
+    def _parse_tracking_result(self, tracking: Dict) -> Dict[str, Any]:
+        """Parse a single tracking result from Ship24."""
+        shipment = tracking.get("shipment", {})
+        events = tracking.get("events", [])
+        tracker = tracking.get("tracker", {})
+
+        # Build result
+        result = {
+            "found": True,
+            "awb_number": tracker.get("trackingNumber", ""),
+            "tracker_id": tracker.get("trackerId"),
+        }
+
+        # Service type
+        result["service"] = shipment.get("delivery", {}).get("service", "DHL Express")
+
+        # Origin/Destination
+        result["origin"] = {
+            "code": shipment.get("originCountryCode", ""),
+            "city": "",
+        }
+        result["destination"] = {
+            "code": shipment.get("destinationCountryCode", ""),
+            "city": "",
+        }
+
+        # Current status
+        status_milestone = shipment.get("statusMilestone", "in_transit")
+        latest_event = events[0] if events else {}
+
+        result["status"] = {
+            "code": shipment.get("statusCode", ""),
+            "status": self._map_status(status_milestone),
+            "description": latest_event.get("status", status_milestone),
+            "timestamp": latest_event.get("occurrenceDatetime") or latest_event.get("datetime"),
+            "location": latest_event.get("location", ""),
+        }
+
+        # Estimated delivery
+        delivery_info = shipment.get("delivery", {})
+        if delivery_info.get("estimatedDeliveryDate"):
+            result["estimated_delivery"] = delivery_info["estimatedDeliveryDate"]
+
+        # Events - use Ship24's event list directly
+        result["events"] = []
+        for event in events:
+            parsed_event = {
+                "timestamp": event.get("occurrenceDatetime") or event.get("datetime"),
+                "status_code": event.get("statusCode", ""),
+                "status": event.get("status", ""),
+                "description": event.get("statusMilestone", event.get("status", "")),
+                "location": event.get("location", ""),
+                "location_code": event.get("courierCode", ""),
+            }
+            result["events"].append(parsed_event)
+
+        return result
+
     async def track_shipment(self, awb_number: str) -> Dict[str, Any]:
         """
         Track a shipment by AWB number using Ship24 API.
@@ -602,15 +768,17 @@ class TrackingService:
             if result.get("service"):
                 tracked_shipment.service_type = result["service"]
 
-            # Add new events
-            existing_timestamps = {
-                e.event_timestamp.isoformat() if e.event_timestamp else None
-                for e in tracked_shipment.events
-            }
+            # Replace all events with fresh data from Ship24
+            # This avoids duplicates and ensures we have the exact history from the API
 
+            # Delete existing events
+            for event in tracked_shipment.events:
+                db.delete(event)
+
+            # Add fresh events from API
             for event_data in result.get("events", []):
                 timestamp_str = event_data.get("timestamp")
-                if not timestamp_str or timestamp_str in existing_timestamps:
+                if not timestamp_str:
                     continue
 
                 try:

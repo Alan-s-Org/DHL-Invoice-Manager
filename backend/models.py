@@ -623,6 +623,7 @@ class TrackedShipment(Base):
     # API tracking
     last_tracking_check = Column(DateTime)
     tracking_error = Column(String(500))  # Last error from DHL API
+    ship24_tracker_id = Column(String(100))  # Ship24 tracker ID for management
 
     # Receipt PDF for outgoing shipments (DHL shipping receipt)
     receipt_pdf_path = Column(String(500))  # Path to uploaded DHL receipt PDF

@@ -327,8 +327,11 @@ export const deleteTrackedShipment = (id) =>
 export const refreshTrackedShipment = (id) =>
   fetchApi(`/tracking/${id}/refresh`, { method: 'POST' })
 
-export const refreshAllTracking = () =>
-  fetchApi('/tracking/refresh-all', { method: 'POST' })
+export const refreshAllTracking = (sync = true) =>
+  fetchApi(`/tracking/refresh-all?sync=${sync}`, { method: 'POST' })
+
+export const cleanupDeliveredTracking = (hours = 48) =>
+  fetchApi(`/tracking/cleanup-delivered?hours=${hours}`, { method: 'POST' })
 
 export const matchTrackedWithInvoices = () =>
   fetchApi('/tracking/match-invoices', { method: 'POST' })

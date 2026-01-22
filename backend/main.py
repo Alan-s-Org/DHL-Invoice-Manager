@@ -29,7 +29,7 @@ from .models import (
     TrackedShipment, TrackingEvent, PushSubscription
 )
 from .matcher import InvoiceMatcher
-from .dhl_tracking import tracking_service, DHLTrackingError, DHLRateLimitError
+from .dhl_tracking import tracking_service, DHLTrackingError, DHLRateLimitError, SHIP24_API_KEY
 from .push_notification import push_service
 from .odoo_client import OdooClient
 from .pdf_parser import PdfParser
@@ -7423,13 +7423,18 @@ async def download_tracking_receipt(
 async def refresh_all_tracked_shipments(
     request: Request,
     background_tasks: BackgroundTasks,
+    sync: bool = False,
     db: Session = Depends(get_db)
 ):
     """
-    Refresh tracking for all active shipments.
-    This runs in the background to avoid timeout.
+    Refresh tracking for all active shipments that are NOT delivered.
+    If sync=true, wait for all refreshes to complete and return results.
+    If sync=false (default), run in background and return immediately.
     """
-    query = db.query(TrackedShipment).filter(TrackedShipment.is_active == True)
+    query = db.query(TrackedShipment).filter(
+        TrackedShipment.is_active == True,
+        TrackedShipment.tracking_status != "delivered"  # Exclude delivered
+    )
 
     # Multi-tenant filtering - only show shipments assigned to current user
     if is_multi_tenant_mode():
@@ -7438,16 +7443,44 @@ async def refresh_all_tracked_shipments(
             query = query.filter(TrackedShipment.user_id == user.id)
 
     active_shipments = query.all()
-
     count = len(active_shipments)
 
-    for tracked in active_shipments:
-        background_tasks.add_task(refresh_tracking_task, tracked.id)
+    if sync and count > 0:
+        # Synchronous refresh - wait for all and return results
+        results = []
+        for tracked in active_shipments:
+            try:
+                result = await tracking_service.refresh_tracking(db, tracked)
+                await tracking_service.match_invoices(db, tracked)
+                results.append({
+                    "id": tracked.id,
+                    "awb_number": tracked.awb_number,
+                    "tracking_status": tracked.tracking_status,
+                    "tracking_location": tracked.tracking_location,
+                    "found": result.get("found", False),
+                    "error": result.get("error"),
+                })
+            except Exception as e:
+                results.append({
+                    "id": tracked.id,
+                    "awb_number": tracked.awb_number,
+                    "error": str(e),
+                })
 
-    return {
-        "message": f"Scheduled refresh for {count} active shipments",
-        "count": count
-    }
+        return {
+            "message": f"Refreshed {count} shipments",
+            "count": count,
+            "results": results
+        }
+    else:
+        # Background refresh
+        for tracked in active_shipments:
+            background_tasks.add_task(refresh_tracking_task, tracked.id)
+
+        return {
+            "message": f"Scheduled refresh for {count} active shipments",
+            "count": count
+        }
 
 
 @app.post("/api/tracking/assign-user")
@@ -7787,6 +7820,71 @@ async def cleanup_old_shipments(
     return {
         "message": f"Cleanup completed: {result['deleted_count']} shipments removed",
         **result
+    }
+
+
+@app.post("/api/tracking/cleanup-delivered")
+async def cleanup_delivered_shipments(
+    request: Request,
+    hours: int = 48,
+    db: Session = Depends(get_db)
+):
+    """
+    Cleanup tracked shipments that have been delivered for more than the specified hours.
+    Also unsubscribes from Ship24 trackers to free up quota.
+
+    Default is 48 hours after delivery.
+    """
+    from datetime import timedelta
+
+    cutoff = datetime.utcnow() - timedelta(hours=hours)
+
+    query = db.query(TrackedShipment).filter(
+        TrackedShipment.tracking_status == "delivered",
+        TrackedShipment.actual_delivery.isnot(None),
+        TrackedShipment.actual_delivery < cutoff
+    )
+
+    # Multi-tenant filtering
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            query = query.filter(TrackedShipment.user_id == user.id)
+
+    old_delivered = query.all()
+
+    deleted_count = 0
+    deleted_awbs = []
+    unsubscribed_count = 0
+
+    # Try to unsubscribe from Ship24 for each tracker
+    if SHIP24_API_KEY:
+        from .dhl_tracking import Ship24TrackingClient
+        ship24_client = Ship24TrackingClient()
+
+        for tracked in old_delivered:
+            if tracked.ship24_tracker_id:
+                try:
+                    success = await ship24_client.unsubscribe_tracker(tracked.ship24_tracker_id)
+                    if success:
+                        unsubscribed_count += 1
+                except Exception as e:
+                    logger.warning(f"Failed to unsubscribe Ship24 tracker {tracked.ship24_tracker_id}: {e}")
+
+    # Delete the shipments
+    for tracked in old_delivered:
+        deleted_awbs.append(tracked.awb_number)
+        db.delete(tracked)
+        deleted_count += 1
+
+    db.commit()
+
+    return {
+        "message": f"Cleanup completed: {deleted_count} delivered shipments removed",
+        "deleted_count": deleted_count,
+        "deleted_awbs": deleted_awbs,
+        "unsubscribed_from_ship24": unsubscribed_count,
+        "hours_threshold": hours
     }
 
 

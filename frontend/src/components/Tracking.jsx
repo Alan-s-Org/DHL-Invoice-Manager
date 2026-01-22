@@ -17,7 +17,8 @@ import {
   deleteTrackingReceipt,
   importTrackingReceipt,
   getAutoTrackingConfig,
-  setAutoTrackingConfig
+  setAutoTrackingConfig,
+  cleanupDeliveredTracking
 } from '../api'
 
 function Tracking() {
@@ -173,13 +174,33 @@ function Tracking() {
     },
   })
 
-  // Refresh all mutation
+  // Refresh all mutation (synchronous)
   const refreshAllMutation = useMutation({
-    mutationFn: refreshAllTracking,
+    mutationFn: () => refreshAllTracking(true),  // sync=true
+    onSuccess: (data) => {
+      queryClient.invalidateQueries(['tracked-shipments'])
+      queryClient.invalidateQueries(['tracked-detail'])
+      queryClient.invalidateQueries(['tracking-stats'])
+      const errors = data.results?.filter(r => r.error)?.length || 0
+      const success = (data.count || 0) - errors
+      if (errors > 0) {
+        alert(`${success} colis actualises, ${errors} erreur(s)`)
+      } else {
+        alert(`${data.count} colis actualises avec succes`)
+      }
+    },
+    onError: (error) => {
+      alert(`Erreur: ${error.message}`)
+    }
+  })
+
+  // Cleanup delivered mutation
+  const cleanupMutation = useMutation({
+    mutationFn: () => cleanupDeliveredTracking(48),
     onSuccess: (data) => {
       queryClient.invalidateQueries(['tracked-shipments'])
       queryClient.invalidateQueries(['tracking-stats'])
-      alert(`Actualisation programmee pour ${data.count} colis`)
+      alert(`${data.deleted_count} colis livre(s) supprime(s)`)
     },
   })
 
@@ -319,6 +340,442 @@ function Tracking() {
     return type === 'incoming' ? 'Reception' : 'Envoi'
   }
 
+  // Render a single shipment card
+  const renderShipmentCard = (item) => (
+    <div
+      key={item.id}
+      className={`card overflow-hidden border-l-4 ${
+        item.shipment_type === 'incoming' ? 'border-l-green-400' : 'border-l-blue-400'
+      } ${item.tracking_status === 'delivered' ? 'opacity-75' : ''}`}
+    >
+      {/* Header */}
+      <div
+        className="p-4 cursor-pointer hover:bg-gray-50"
+        onClick={() => setExpandedId(expandedId === item.id ? null : item.id)}
+      >
+        <div className="flex items-start justify-between">
+          <div className="flex-1">
+            <div className="flex items-center gap-3 flex-wrap">
+              <span className="text-xl" title={getTypeLabel(item.shipment_type)}>
+                {getTypeIcon(item.shipment_type)}
+              </span>
+              <AWBLink awbNumber={item.awb_number} size="lg" />
+              <span className={`text-xs px-2 py-1 rounded font-medium ${getStatusColor(item.tracking_status)}`}>
+                {getStatusLabel(item.tracking_status)}
+              </span>
+              {item.tracking_location && (
+                <span className="text-sm text-gray-500">
+                  @ {item.tracking_location}
+                </span>
+              )}
+            </div>
+
+            {/* Label and counterpart */}
+            <div className="flex items-center gap-3 mt-1 text-sm">
+              {item.label ? (
+                <span className="font-medium text-gray-700">{item.label}</span>
+              ) : (
+                <span className="text-gray-400 italic">Sans description</span>
+              )}
+              <button
+                onClick={(e) => {
+                  e.stopPropagation()
+                  startEditing(item)
+                }}
+                className="text-gray-400 hover:text-blue-600 transition-colors"
+                title="Modifier"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                </svg>
+              </button>
+              {item.counterpart_name && (
+                <span className="text-gray-500">
+                  ({item.shipment_type === 'incoming' ? 'de' : 'pour'} {item.counterpart_name})
+                </span>
+              )}
+            </div>
+
+            {/* Route info */}
+            {(item.origin || item.destination) && (
+              <div className="flex items-center gap-2 mt-2 text-sm text-gray-600">
+                <span className="font-medium">{item.origin || '?'}</span>
+                {item.origin_city && <span className="text-xs">({item.origin_city})</span>}
+                <span>→</span>
+                <span className="font-medium">{item.destination || '?'}</span>
+                {item.destination_city && <span className="text-xs">({item.destination_city})</span>}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-4">
+            {item.quote_amount_usd && (
+              <div className="text-right">
+                <p className="text-xs text-gray-500">Quote</p>
+                <p className="font-medium">{formatCurrency(item.quote_amount_usd)}</p>
+              </div>
+            )}
+            {item.estimated_delivery && item.tracking_status !== 'delivered' && (
+              <div className="text-right">
+                <p className="text-xs text-gray-500">Livraison prevue</p>
+                <p className="font-medium">{formatDate(item.estimated_delivery)}</p>
+              </div>
+            )}
+            {item.actual_delivery && item.tracking_status === 'delivered' && (
+              <div className="text-right">
+                <p className="text-xs text-green-600">Livre le</p>
+                <p className="font-medium text-green-700">{formatDateTime(item.actual_delivery)}</p>
+              </div>
+            )}
+            <svg
+              className={`w-5 h-5 text-gray-400 transition-transform ${expandedId === item.id ? 'rotate-180' : ''}`}
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+            </svg>
+          </div>
+        </div>
+
+        {/* Status detail and invoice badges */}
+        <div className="flex items-center gap-3 mt-2">
+          {item.tracking_status_detail && (
+            <span className="text-xs text-gray-500">{item.tracking_status_detail}</span>
+          )}
+          {item.fddq_invoice_id && (
+            <span className="text-xs px-2 py-0.5 rounded bg-purple-50 text-purple-700">
+              DDQ associee
+            </span>
+          )}
+          {item.fret_invoice_id && (
+            <span className="text-xs px-2 py-0.5 rounded bg-orange-50 text-orange-700">
+              FRET associee
+            </span>
+          )}
+          {item.tracking_error && (
+            <span className="text-xs text-red-600" title={item.tracking_error}>
+              ⚠️ Erreur
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Edit Form Modal */}
+      {editingId === item.id && (
+        <div className="border-t bg-blue-50 p-4" onClick={(e) => e.stopPropagation()}>
+          <h4 className="font-semibold text-sm mb-4 flex items-center gap-2">
+            <svg className="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+            </svg>
+            Modifier l'envoi
+          </h4>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium mb-1">Type d'envoi</label>
+              <select
+                value={editData.shipment_type}
+                onChange={(e) => setEditData({ ...editData, shipment_type: e.target.value })}
+                className="input w-full"
+              >
+                <option value="incoming">Reception (fournisseur → moi)</option>
+                <option value="outgoing">Envoi (moi → client)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">Description</label>
+              <input
+                type="text"
+                value={editData.label}
+                onChange={(e) => setEditData({ ...editData, label: e.target.value })}
+                placeholder="Ex: Commande Apple, Pieces iPhone..."
+                className="input w-full"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">
+                {editData.shipment_type === 'incoming' ? 'Fournisseur' : 'Client'}
+              </label>
+              <input
+                type="text"
+                value={editData.counterpart_name}
+                onChange={(e) => setEditData({ ...editData, counterpart_name: e.target.value })}
+                placeholder={editData.shipment_type === 'incoming' ? 'Nom du fournisseur' : 'Nom du client'}
+                className="input w-full"
+              />
+            </div>
+            {editData.shipment_type === 'outgoing' && (
+              <div>
+                <label className="block text-sm font-medium mb-1">Quote (USD)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={editData.quote_amount_usd}
+                  onChange={(e) => setEditData({ ...editData, quote_amount_usd: e.target.value })}
+                  placeholder="Prix de la quote"
+                  className="input w-full"
+                />
+              </div>
+            )}
+          </div>
+          <div className="flex gap-2 justify-end mt-4">
+            <button
+              type="button"
+              onClick={cancelEditing}
+              className="btn-secondary text-sm"
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              onClick={saveEditing}
+              disabled={updateMutation.isLoading}
+              className="btn-primary text-sm"
+            >
+              {updateMutation.isLoading ? 'Enregistrement...' : 'Enregistrer'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Expanded Details */}
+      {expandedId === item.id && expandedDetail && (
+        <div className="border-t bg-gray-50 p-4 space-y-4">
+          {/* Actions */}
+          <div className="flex gap-2 flex-wrap">
+            <button
+              onClick={() => startEditing(item)}
+              className="btn-secondary text-sm flex items-center gap-1"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+              </svg>
+              Modifier
+            </button>
+            <button
+              onClick={() => refreshMutation.mutate(item.id)}
+              disabled={refreshMutation.isPending}
+              className="btn-secondary text-sm"
+            >
+              {refreshMutation.isPending ? '...' : 'Actualiser le tracking'}
+            </button>
+            <button
+              onClick={() => {
+                if (confirm('Supprimer ce suivi ?')) {
+                  deleteMutation.mutate(item.id)
+                }
+              }}
+              className="text-red-600 hover:text-red-700 text-sm px-3 py-1 border border-red-200 rounded hover:bg-red-50"
+            >
+              Supprimer
+            </button>
+          </div>
+
+          {/* Receipt PDF - Only for outgoing shipments */}
+          {item.shipment_type === 'outgoing' && (
+            <div className="bg-white p-4 rounded border">
+              <h4 className="font-medium text-sm mb-3">Recu DHL</h4>
+              {expandedDetail.receipt_pdf_path ? (
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={() => setPdfModal({
+                      isOpen: true,
+                      url: `/api/tracking/${item.id}/receipt`,
+                      title: `Recu DHL - ${item.awb_number}`
+                    })}
+                    className="flex items-center gap-2 text-blue-600 hover:text-blue-700"
+                  >
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                    </svg>
+                    Voir
+                  </button>
+                  <a
+                    href={`/api/tracking/${item.id}/receipt?download=true`}
+                    className="flex items-center gap-1 text-green-600 hover:text-green-700 text-sm"
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                    </svg>
+                    Telecharger
+                  </a>
+                  <button
+                    onClick={() => {
+                      if (confirm('Supprimer le recu ?')) {
+                        deleteReceiptMutation.mutate(item.id)
+                      }
+                    }}
+                    disabled={deleteReceiptMutation.isPending}
+                    className="text-red-500 hover:text-red-600 text-sm"
+                  >
+                    {deleteReceiptMutation.isPending ? '...' : 'Supprimer'}
+                  </button>
+                  <label className="text-gray-500 hover:text-gray-600 text-sm cursor-pointer">
+                    Remplacer
+                    <input
+                      type="file"
+                      accept=".pdf"
+                      className="hidden"
+                      onChange={(e) => handleReceiptUpload(item.id, e)}
+                    />
+                  </label>
+                </div>
+              ) : (
+                <div className="flex items-center gap-3">
+                  <label className={`btn-secondary text-sm cursor-pointer ${uploadingReceipt === item.id ? 'opacity-50' : ''}`}>
+                    {uploadingReceipt === item.id ? 'Envoi en cours...' : 'Ajouter un recu PDF'}
+                    <input
+                      type="file"
+                      accept=".pdf"
+                      className="hidden"
+                      disabled={uploadingReceipt === item.id}
+                      onChange={(e) => handleReceiptUpload(item.id, e)}
+                    />
+                  </label>
+                  <span className="text-xs text-gray-500">Conservez le recu de l'envoi DHL</span>
+                </div>
+              )}
+              {uploadReceiptMutation.isError && (
+                <p className="text-red-500 text-sm mt-2">{uploadReceiptMutation.error.message}</p>
+              )}
+            </div>
+          )}
+
+          {/* Package Info */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            {expandedDetail.pieces && (
+              <div className="bg-white p-3 rounded border">
+                <p className="text-xs text-gray-500">Colis</p>
+                <p className="font-medium">{expandedDetail.pieces}</p>
+              </div>
+            )}
+            {(expandedDetail.weight_lbs || expandedDetail.weight_kg) && (
+              <div className="bg-white p-3 rounded border">
+                <p className="text-xs text-gray-500">Poids</p>
+                <p className="font-medium">
+                  {expandedDetail.weight_lbs ? `${expandedDetail.weight_lbs} lbs` : ''}
+                  {expandedDetail.weight_lbs && expandedDetail.weight_kg ? ' / ' : ''}
+                  {expandedDetail.weight_kg ? `${expandedDetail.weight_kg} kg` : ''}
+                </p>
+              </div>
+            )}
+            {expandedDetail.service_type && (
+              <div className="bg-white p-3 rounded border">
+                <p className="text-xs text-gray-500">Service</p>
+                <p className="font-medium text-sm">{expandedDetail.service_type}</p>
+              </div>
+            )}
+            {expandedDetail.actual_delivery && (
+              <div className="bg-white p-3 rounded border bg-green-50">
+                <p className="text-xs text-green-600">Livre le</p>
+                <p className="font-medium text-green-700">{formatDateTime(expandedDetail.actual_delivery)}</p>
+              </div>
+            )}
+          </div>
+
+          {/* Linked Invoices */}
+          {(expandedDetail.fddq_invoice || expandedDetail.fret_invoice) && (
+            <div className="bg-white p-4 rounded border">
+              <h4 className="font-medium text-sm mb-3">Factures associees</h4>
+              <div className="space-y-2">
+                {expandedDetail.fddq_invoice && (
+                  <div className="flex items-center justify-between p-2 bg-purple-50 rounded">
+                    <div>
+                      <span className="text-xs text-purple-600 font-medium">DDQ</span>
+                      <Link
+                        to={`/fddq/${expandedDetail.fddq_invoice.id}`}
+                        className="ml-2 font-mono text-sm text-purple-700 hover:underline"
+                      >
+                        {expandedDetail.fddq_invoice.invoice_number}
+                      </Link>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">{formatCurrency(expandedDetail.fddq_invoice.amount, 'EUR')}</span>
+                      <span className={`badge badge-sm ${expandedDetail.fddq_invoice.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
+                        {expandedDetail.fddq_invoice.status === 'paid' ? 'Paye' : 'A payer'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                {expandedDetail.fret_invoice && (
+                  <div className="flex items-center justify-between p-2 bg-orange-50 rounded">
+                    <div>
+                      <span className="text-xs text-orange-600 font-medium">FRET</span>
+                      <Link
+                        to={`/fret/${expandedDetail.fret_invoice.id}`}
+                        className="ml-2 font-mono text-sm text-orange-700 hover:underline"
+                      >
+                        {expandedDetail.fret_invoice.invoice_number}
+                      </Link>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">{formatCurrency(expandedDetail.fret_invoice.amount, 'EUR')}</span>
+                      <span className={`badge badge-sm ${expandedDetail.fret_invoice.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
+                        {expandedDetail.fret_invoice.status === 'paid' ? 'Paye' : 'A payer'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Tracking Events */}
+          {expandedDetail.events?.length > 0 && (
+            <div className="bg-white p-4 rounded border">
+              <h4 className="font-medium text-sm mb-3">Historique du tracking</h4>
+              <div className="space-y-3">
+                {expandedDetail.events.map((event, idx) => (
+                  <div key={event.id || idx} className="flex gap-3">
+                    <div className="flex flex-col items-center">
+                      <div className={`w-3 h-3 rounded-full ${idx === 0 ? 'bg-dhl-red' : 'bg-gray-300'}`}></div>
+                      {idx < expandedDetail.events.length - 1 && (
+                        <div className="w-0.5 flex-1 bg-gray-200 my-1"></div>
+                      )}
+                    </div>
+                    <div className="flex-1 pb-3">
+                      <div className="flex items-start justify-between">
+                        <div>
+                          <p className="font-medium text-sm">{event.status || event.description}</p>
+                          {event.description && event.status !== event.description && (
+                            <p className="text-xs text-gray-500">{event.description}</p>
+                          )}
+                          {event.location && (
+                            <p className="text-xs text-gray-500 mt-1">
+                              📍 {event.location}
+                              {event.location_code && ` (${event.location_code})`}
+                            </p>
+                          )}
+                        </div>
+                        <span className="text-xs text-gray-400">
+                          {formatDateTime(event.timestamp)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Meta info */}
+          <div className="text-xs text-gray-400 flex items-center gap-4">
+            {expandedDetail.last_tracking_check && (
+              <span>Derniere verification: {formatDateTime(expandedDetail.last_tracking_check)}</span>
+            )}
+            {expandedDetail.created_at && (
+              <span>Ajoute le: {formatDateTime(expandedDetail.created_at)}</span>
+            )}
+            {expandedDetail.tracking_error && (
+              <span className="text-red-500">Erreur: {expandedDetail.tracking_error}</span>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+
   return (
     <div className="space-y-6 pb-8">
       {/* Header */}
@@ -352,6 +809,21 @@ function Tracking() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
             </svg>
             {matchMutation.isPending ? 'Matching...' : 'Matcher'}
+          </button>
+          <button
+            onClick={() => {
+              if (confirm('Supprimer tous les colis livres depuis plus de 48h ?')) {
+                cleanupMutation.mutate()
+              }
+            }}
+            disabled={cleanupMutation.isPending}
+            className="inline-flex items-center gap-2 px-3 py-2 bg-white border-2 border-gray-200 rounded-xl text-sm font-medium text-gray-700 hover:border-red-300 hover:bg-red-50 transition-all disabled:opacity-50"
+            title="Nettoyer les colis livres (+48h)"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+            </svg>
+            {cleanupMutation.isPending ? 'Nettoyage...' : 'Nettoyer'}
           </button>
           <button
             onClick={() => {
@@ -722,7 +1194,7 @@ function Tracking() {
 
       {/* List */}
       {!isLoading && (
-        <div className="space-y-2">
+        <div className="space-y-6">
           {data?.items?.length === 0 && (
             <div className="empty-state">
               <div className="empty-state-icon">📍</div>
@@ -733,434 +1205,32 @@ function Tracking() {
             </div>
           )}
 
-          {data?.items?.map((item) => (
-            <div
-              key={item.id}
-              className={`card overflow-hidden border-l-4 ${
-                item.shipment_type === 'incoming' ? 'border-l-green-400' : 'border-l-blue-400'
-              }`}
-            >
-              {/* Header */}
-              <div
-                className="p-4 cursor-pointer hover:bg-gray-50"
-                onClick={() => setExpandedId(expandedId === item.id ? null : item.id)}
-              >
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <div className="flex items-center gap-3 flex-wrap">
-                      <span className="text-xl" title={getTypeLabel(item.shipment_type)}>
-                        {getTypeIcon(item.shipment_type)}
-                      </span>
-                      <AWBLink awbNumber={item.awb_number} size="lg" />
-                      <span className={`text-xs px-2 py-1 rounded font-medium ${getStatusColor(item.tracking_status)}`}>
-                        {getStatusLabel(item.tracking_status)}
-                      </span>
-                      {item.tracking_location && (
-                        <span className="text-sm text-gray-500">
-                          @ {item.tracking_location}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Label and counterpart */}
-                    <div className="flex items-center gap-3 mt-1 text-sm">
-                      {item.label ? (
-                        <span className="font-medium text-gray-700">{item.label}</span>
-                      ) : (
-                        <span className="text-gray-400 italic">Sans description</span>
-                      )}
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          startEditing(item)
-                        }}
-                        className="text-gray-400 hover:text-blue-600 transition-colors"
-                        title="Modifier"
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                        </svg>
-                      </button>
-                      {item.counterpart_name && (
-                        <span className="text-gray-500">
-                          ({item.shipment_type === 'incoming' ? 'de' : 'pour'} {item.counterpart_name})
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Route info */}
-                    {(item.origin || item.destination) && (
-                      <div className="flex items-center gap-2 mt-2 text-sm text-gray-600">
-                        <span className="font-medium">{item.origin || '?'}</span>
-                        {item.origin_city && <span className="text-xs">({item.origin_city})</span>}
-                        <span>→</span>
-                        <span className="font-medium">{item.destination || '?'}</span>
-                        {item.destination_city && <span className="text-xs">({item.destination_city})</span>}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-4">
-                    {item.quote_amount_usd && (
-                      <div className="text-right">
-                        <p className="text-xs text-gray-500">Quote</p>
-                        <p className="font-medium">{formatCurrency(item.quote_amount_usd)}</p>
-                      </div>
-                    )}
-                    {item.estimated_delivery && (
-                      <div className="text-right">
-                        <p className="text-xs text-gray-500">Livraison prevue</p>
-                        <p className="font-medium">{formatDate(item.estimated_delivery)}</p>
-                      </div>
-                    )}
-                    <svg
-                      className={`w-5 h-5 text-gray-400 transition-transform ${expandedId === item.id ? 'rotate-180' : ''}`}
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                    </svg>
-                  </div>
-                </div>
-
-                {/* Status detail and invoice badges */}
-                <div className="flex items-center gap-3 mt-2">
-                  {item.tracking_status_detail && (
-                    <span className="text-xs text-gray-500">{item.tracking_status_detail}</span>
-                  )}
-                  {item.fddq_invoice_id && (
-                    <span className="text-xs px-2 py-0.5 rounded bg-purple-50 text-purple-700">
-                      DDQ associee
-                    </span>
-                  )}
-                  {item.fret_invoice_id && (
-                    <span className="text-xs px-2 py-0.5 rounded bg-orange-50 text-orange-700">
-                      FRET associee
-                    </span>
-                  )}
-                  {item.tracking_error && (
-                    <span className="text-xs text-red-600" title={item.tracking_error}>
-                      ⚠️ Erreur
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* Edit Form Modal */}
-              {editingId === item.id && (
-                <div className="border-t bg-blue-50 p-4" onClick={(e) => e.stopPropagation()}>
-                  <h4 className="font-semibold text-sm mb-4 flex items-center gap-2">
-                    <svg className="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                    </svg>
-                    Modifier l'envoi
-                  </h4>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-sm font-medium mb-1">Type d'envoi</label>
-                      <select
-                        value={editData.shipment_type}
-                        onChange={(e) => setEditData({ ...editData, shipment_type: e.target.value })}
-                        className="input w-full"
-                      >
-                        <option value="incoming">Reception (fournisseur → moi)</option>
-                        <option value="outgoing">Envoi (moi → client)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium mb-1">Description</label>
-                      <input
-                        type="text"
-                        value={editData.label}
-                        onChange={(e) => setEditData({ ...editData, label: e.target.value })}
-                        placeholder="Ex: Commande Apple, Pieces iPhone..."
-                        className="input w-full"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium mb-1">
-                        {editData.shipment_type === 'incoming' ? 'Fournisseur' : 'Client'}
-                      </label>
-                      <input
-                        type="text"
-                        value={editData.counterpart_name}
-                        onChange={(e) => setEditData({ ...editData, counterpart_name: e.target.value })}
-                        placeholder={editData.shipment_type === 'incoming' ? 'Nom du fournisseur' : 'Nom du client'}
-                        className="input w-full"
-                      />
-                    </div>
-                    {editData.shipment_type === 'outgoing' && (
-                      <div>
-                        <label className="block text-sm font-medium mb-1">Quote (USD)</label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={editData.quote_amount_usd}
-                          onChange={(e) => setEditData({ ...editData, quote_amount_usd: e.target.value })}
-                          placeholder="Prix de la quote"
-                          className="input w-full"
-                        />
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex gap-2 justify-end mt-4">
-                    <button
-                      type="button"
-                      onClick={cancelEditing}
-                      className="btn-secondary text-sm"
-                    >
-                      Annuler
-                    </button>
-                    <button
-                      type="button"
-                      onClick={saveEditing}
-                      disabled={updateMutation.isLoading}
-                      className="btn-primary text-sm"
-                    >
-                      {updateMutation.isLoading ? 'Enregistrement...' : 'Enregistrer'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Expanded Details */}
-              {expandedId === item.id && expandedDetail && (
-                <div className="border-t bg-gray-50 p-4 space-y-4">
-                  {/* Actions */}
-                  <div className="flex gap-2 flex-wrap">
-                    <button
-                      onClick={() => startEditing(item)}
-                      className="btn-secondary text-sm flex items-center gap-1"
-                    >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                      </svg>
-                      Modifier
-                    </button>
-                    <button
-                      onClick={() => refreshMutation.mutate(item.id)}
-                      disabled={refreshMutation.isLoading}
-                      className="btn-secondary text-sm"
-                    >
-                      {refreshMutation.isLoading ? '...' : 'Actualiser le tracking'}
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (confirm('Supprimer ce suivi ?')) {
-                          deleteMutation.mutate(item.id)
-                        }
-                      }}
-                      className="text-red-600 hover:text-red-700 text-sm px-3 py-1 border border-red-200 rounded hover:bg-red-50"
-                    >
-                      Supprimer
-                    </button>
-                  </div>
-
-                  {/* Receipt PDF - Only for outgoing shipments */}
-                  {item.shipment_type === 'outgoing' && (
-                    <div className="bg-white p-4 rounded border">
-                      <h4 className="font-medium text-sm mb-3">Recu DHL</h4>
-                      {expandedDetail.receipt_pdf_path ? (
-                        <div className="flex items-center gap-3">
-                          <button
-                            onClick={() => setPdfModal({
-                              isOpen: true,
-                              url: `/api/tracking/${item.id}/receipt`,
-                              title: `Recu DHL - ${item.awb_number}`
-                            })}
-                            className="flex items-center gap-2 text-blue-600 hover:text-blue-700"
-                          >
-                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                            </svg>
-                            Voir
-                          </button>
-                          <a
-                            href={`/api/tracking/${item.id}/receipt?download=true`}
-                            className="flex items-center gap-1 text-green-600 hover:text-green-700 text-sm"
-                          >
-                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                            </svg>
-                            Télécharger
-                          </a>
-                          <button
-                            onClick={() => {
-                              if (confirm('Supprimer le recu ?')) {
-                                deleteReceiptMutation.mutate(item.id)
-                              }
-                            }}
-                            disabled={deleteReceiptMutation.isLoading}
-                            className="text-red-500 hover:text-red-600 text-sm"
-                          >
-                            {deleteReceiptMutation.isLoading ? '...' : 'Supprimer'}
-                          </button>
-                          <label className="text-gray-500 hover:text-gray-600 text-sm cursor-pointer">
-                            Remplacer
-                            <input
-                              type="file"
-                              accept=".pdf"
-                              className="hidden"
-                              onChange={(e) => handleReceiptUpload(item.id, e)}
-                            />
-                          </label>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-3">
-                          <label className={`btn-secondary text-sm cursor-pointer ${uploadingReceipt === item.id ? 'opacity-50' : ''}`}>
-                            {uploadingReceipt === item.id ? 'Envoi en cours...' : 'Ajouter un recu PDF'}
-                            <input
-                              type="file"
-                              accept=".pdf"
-                              className="hidden"
-                              disabled={uploadingReceipt === item.id}
-                              onChange={(e) => handleReceiptUpload(item.id, e)}
-                            />
-                          </label>
-                          <span className="text-xs text-gray-500">Conservez le recu de l'envoi DHL</span>
-                        </div>
-                      )}
-                      {uploadReceiptMutation.isError && (
-                        <p className="text-red-500 text-sm mt-2">{uploadReceiptMutation.error.message}</p>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Package Info */}
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    {expandedDetail.pieces && (
-                      <div className="bg-white p-3 rounded border">
-                        <p className="text-xs text-gray-500">Colis</p>
-                        <p className="font-medium">{expandedDetail.pieces}</p>
-                      </div>
-                    )}
-                    {(expandedDetail.weight_lbs || expandedDetail.weight_kg) && (
-                      <div className="bg-white p-3 rounded border">
-                        <p className="text-xs text-gray-500">Poids</p>
-                        <p className="font-medium">
-                          {expandedDetail.weight_lbs ? `${expandedDetail.weight_lbs} lbs` : ''}
-                          {expandedDetail.weight_lbs && expandedDetail.weight_kg ? ' / ' : ''}
-                          {expandedDetail.weight_kg ? `${expandedDetail.weight_kg} kg` : ''}
-                        </p>
-                      </div>
-                    )}
-                    {expandedDetail.service_type && (
-                      <div className="bg-white p-3 rounded border">
-                        <p className="text-xs text-gray-500">Service</p>
-                        <p className="font-medium text-sm">{expandedDetail.service_type}</p>
-                      </div>
-                    )}
-                    {expandedDetail.actual_delivery && (
-                      <div className="bg-white p-3 rounded border bg-green-50">
-                        <p className="text-xs text-green-600">Livre le</p>
-                        <p className="font-medium text-green-700">{formatDateTime(expandedDetail.actual_delivery)}</p>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Linked Invoices */}
-                  {(expandedDetail.fddq_invoice || expandedDetail.fret_invoice) && (
-                    <div className="bg-white p-4 rounded border">
-                      <h4 className="font-medium text-sm mb-3">Factures associees</h4>
-                      <div className="space-y-2">
-                        {expandedDetail.fddq_invoice && (
-                          <div className="flex items-center justify-between p-2 bg-purple-50 rounded">
-                            <div>
-                              <span className="text-xs text-purple-600 font-medium">DDQ</span>
-                              <Link
-                                to={`/fddq/${expandedDetail.fddq_invoice.id}`}
-                                className="ml-2 font-mono text-sm text-purple-700 hover:underline"
-                              >
-                                {expandedDetail.fddq_invoice.invoice_number}
-                              </Link>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-medium">{formatCurrency(expandedDetail.fddq_invoice.amount, 'EUR')}</span>
-                              <span className={`badge badge-sm ${expandedDetail.fddq_invoice.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
-                                {expandedDetail.fddq_invoice.status === 'paid' ? 'Paye' : 'A payer'}
-                              </span>
-                            </div>
-                          </div>
-                        )}
-                        {expandedDetail.fret_invoice && (
-                          <div className="flex items-center justify-between p-2 bg-orange-50 rounded">
-                            <div>
-                              <span className="text-xs text-orange-600 font-medium">FRET</span>
-                              <Link
-                                to={`/fret/${expandedDetail.fret_invoice.id}`}
-                                className="ml-2 font-mono text-sm text-orange-700 hover:underline"
-                              >
-                                {expandedDetail.fret_invoice.invoice_number}
-                              </Link>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-medium">{formatCurrency(expandedDetail.fret_invoice.amount, 'EUR')}</span>
-                              <span className={`badge badge-sm ${expandedDetail.fret_invoice.status === 'paid' ? 'badge-paid' : 'badge-unpaid'}`}>
-                                {expandedDetail.fret_invoice.status === 'paid' ? 'Paye' : 'A payer'}
-                              </span>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Tracking Events */}
-                  {expandedDetail.events?.length > 0 && (
-                    <div className="bg-white p-4 rounded border">
-                      <h4 className="font-medium text-sm mb-3">Historique du tracking</h4>
-                      <div className="space-y-3">
-                        {expandedDetail.events.map((event, idx) => (
-                          <div key={event.id} className="flex gap-3">
-                            <div className="flex flex-col items-center">
-                              <div className={`w-3 h-3 rounded-full ${idx === 0 ? 'bg-dhl-red' : 'bg-gray-300'}`}></div>
-                              {idx < expandedDetail.events.length - 1 && (
-                                <div className="w-0.5 flex-1 bg-gray-200 my-1"></div>
-                              )}
-                            </div>
-                            <div className="flex-1 pb-3">
-                              <div className="flex items-start justify-between">
-                                <div>
-                                  <p className="font-medium text-sm">{event.status || event.description}</p>
-                                  {event.description && event.status !== event.description && (
-                                    <p className="text-xs text-gray-500">{event.description}</p>
-                                  )}
-                                  {event.location && (
-                                    <p className="text-xs text-gray-500 mt-1">
-                                      📍 {event.location}
-                                      {event.location_code && ` (${event.location_code})`}
-                                    </p>
-                                  )}
-                                </div>
-                                <span className="text-xs text-gray-400">
-                                  {formatDateTime(event.timestamp)}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Meta info */}
-                  <div className="text-xs text-gray-400 flex items-center gap-4">
-                    {expandedDetail.last_tracking_check && (
-                      <span>Derniere verification: {formatDateTime(expandedDetail.last_tracking_check)}</span>
-                    )}
-                    {expandedDetail.created_at && (
-                      <span>Ajoute le: {formatDateTime(expandedDetail.created_at)}</span>
-                    )}
-                    {expandedDetail.tracking_error && (
-                      <span className="text-red-500">Erreur: {expandedDetail.tracking_error}</span>
-                    )}
-                  </div>
-                </div>
-              )}
+          {/* Active shipments section */}
+          {data?.items?.filter(item => item.tracking_status !== 'delivered').length > 0 && (
+            <div className="space-y-2">
+              <h2 className="text-lg font-semibold text-gray-800 flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
+                En cours ({data?.items?.filter(item => item.tracking_status !== 'delivered').length})
+              </h2>
+              {data?.items?.filter(item => item.tracking_status !== 'delivered').map(renderShipmentCard)}
             </div>
-          ))}
+          )}
+
+          {/* Delivered shipments section */}
+          {data?.items?.filter(item => item.tracking_status === 'delivered').length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold text-gray-500 flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-green-500"></span>
+                  Livres ({data?.items?.filter(item => item.tracking_status === 'delivered').length})
+                </h2>
+                <p className="text-xs text-gray-400">
+                  Les colis livres depuis +48h seront automatiquement nettoyes
+                </p>
+              </div>
+              {data?.items?.filter(item => item.tracking_status === 'delivered').map(renderShipmentCard)}
+            </div>
+          )}
         </div>
       )}
 
