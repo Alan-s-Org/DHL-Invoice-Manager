@@ -182,7 +182,7 @@ class SyncManager:
         self._cancel_requested: bool = False
         # Auto-tracking refresh config (persisted to DB)
         self._auto_tracking_enabled = True
-        self._auto_tracking_interval_minutes = 60  # Default: 1 hour
+        self._auto_tracking_interval_minutes = 20  # Default: 20 min (optimal for ~250 API calls/day)
         self._last_tracking_refresh_time: Optional[datetime] = None
         self._tracking_scheduler_task: Optional[asyncio.Task] = None
 

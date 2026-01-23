@@ -784,8 +784,19 @@ function Tracking() {
         <div>
           <h1 className="text-2xl font-black text-gray-900 tracking-tight">Suivi Colis</h1>
           <p className="text-sm text-gray-400 mt-1 flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            Actualisation auto toutes les 2 min
+            {autoTrackingConfig?.enabled ? (
+              <>
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                Actualisation auto toutes les {autoTrackingConfig?.interval_minutes >= 60
+                  ? `${autoTrackingConfig.interval_minutes / 60}h`
+                  : `${autoTrackingConfig.interval_minutes} min`}
+              </>
+            ) : (
+              <>
+                <span className="w-2 h-2 rounded-full bg-gray-300"></span>
+                Actualisation auto désactivée
+              </>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -965,10 +976,12 @@ function Tracking() {
             </button>
 
             <select
-              value={autoTrackingConfig?.interval_minutes || 60}
+              value={autoTrackingConfig?.interval_minutes || 20}
               onChange={(e) => updateTrackingConfig(autoTrackingConfig?.enabled, parseInt(e.target.value))}
               className="border border-gray-200 rounded-lg px-3 py-1.5 text-sm font-medium bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
             >
+              <option value={15}>15 min</option>
+              <option value={20}>20 min (recommandé)</option>
               <option value={30}>30 min</option>
               <option value={60}>1 heure</option>
               <option value={120}>2 heures</option>
