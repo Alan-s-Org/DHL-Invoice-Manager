@@ -428,7 +428,8 @@ class OdooClient:
         self,
         invoice_type: str = "all",
         max_pages: int = None,
-        quick_mode: bool = False
+        quick_mode: bool = False,
+        existing_check: callable = None
     ) -> list[dict]:
         """
         Scrape list of invoices from Odoo portal.
@@ -437,6 +438,9 @@ class OdooClient:
             invoice_type: 'fret', 'fddq', or 'all'
             max_pages: Maximum number of pages to fetch (None = no limit, up to 50)
             quick_mode: If True, only fetch first page (fastest option)
+            existing_check: Optional callback(invoice_number) -> bool that returns True
+                           if invoice already exists. When provided, stops fetching
+                           when a page has ALL invoices already existing (caught up).
 
         Returns:
             List of invoice dictionaries with basic info
@@ -514,8 +518,28 @@ class OdooClient:
                     break
             else:
                 consecutive_empty_pages = 0
-                invoices.extend(page_invoices)
-                logger.info(f"[ODOO] Page {page_num}: added {len(page_invoices)} {invoice_type.upper()} invoices (total: {len(invoices)})")
+
+                # Incremental mode: check how many already exist
+                if existing_check:
+                    new_invoices = []
+                    existing_count = 0
+                    for inv in page_invoices:
+                        if existing_check(inv["invoice_number"]):
+                            existing_count += 1
+                        else:
+                            new_invoices.append(inv)
+
+                    # Add only new invoices
+                    invoices.extend(new_invoices)
+                    logger.info(f"[ODOO] Page {page_num}: {len(new_invoices)} new, {existing_count} existing {invoice_type.upper()} invoices (total new: {len(invoices)})")
+
+                    # If ALL invoices on this page already exist, we've caught up
+                    if existing_count == len(page_invoices) and page_num > 1:
+                        logger.info(f"[ODOO] Incremental mode: all {existing_count} invoices on page {page_num} already exist - caught up!")
+                        break
+                else:
+                    invoices.extend(page_invoices)
+                    logger.info(f"[ODOO] Page {page_num}: added {len(page_invoices)} {invoice_type.upper()} invoices (total: {len(invoices)})")
 
             page_num += 1
 

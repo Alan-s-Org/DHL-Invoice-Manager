@@ -724,7 +724,8 @@ async def fast_sync(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     quick: bool = False,
-    max_pages: int = None
+    max_pages: int = None,
+    incremental: bool = False
 ):
     """
     Ultra-fast sync with parallel downloads and parsing.
@@ -736,6 +737,7 @@ async def fast_sync(
     Query params:
     - quick: If true, only fetch first page of invoices (fastest option for getting latest)
     - max_pages: Limit number of pages to fetch (default: all pages)
+    - incremental: If true, stop fetching when hitting existing invoices (smart sync)
     """
     # Check if already syncing
     if sync_manager.is_syncing():
@@ -781,10 +783,11 @@ async def fast_sync(
         odoo_password,
         user_id,
         quick_mode=quick,
-        max_pages=max_pages
+        max_pages=max_pages,
+        incremental=incremental
     ))
 
-    mode_desc = "quick (latest invoices only)" if quick else ("limited pages" if max_pages else "full")
+    mode_desc = "incremental (nouvelles factures seulement)" if incremental else ("quick (latest invoices only)" if quick else ("limited pages" if max_pages else "full"))
     return {
         "status": "started",
         "sync_id": sync_log.id,
@@ -1837,7 +1840,8 @@ async def run_fast_sync_task_with_progress(
     odoo_password: str = None,
     user_id: int = None,
     quick_mode: bool = False,
-    max_pages: int = None
+    max_pages: int = None,
+    incremental: bool = False
 ):
     """
     Background task to run FAST sync with real-time progress updates via SSE.
@@ -1849,6 +1853,7 @@ async def run_fast_sync_task_with_progress(
         user_id: Optional user ID for multi-tenant mode
         quick_mode: If True, only fetch first page of invoices (fastest)
         max_pages: Maximum number of pages to fetch per invoice type
+        incremental: If True, only fetch new invoices (stops when hitting existing ones)
     """
     import logging
     import time
@@ -1864,7 +1869,7 @@ async def run_fast_sync_task_with_progress(
     db = SessionLocal()
     sync_log = db.query(SyncLog).filter(SyncLog.id == sync_log_id).first()
 
-    mode_str = "quick" if quick_mode else ("limited" if max_pages else "full")
+    mode_str = "incremental" if incremental else ("quick" if quick_mode else ("limited" if max_pages else "full"))
 
     # Create SyncTask for persistence across page reloads
     sync_task = SyncTask(
@@ -1937,10 +1942,28 @@ async def run_fast_sync_task_with_progress(
             progress.current_action = "Chargement listes Odoo"
             await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
+            # Create existing checks for incremental mode
+            fret_existing_check = None
+            fddq_existing_check = None
+            if incremental:
+                # Build sets of existing invoice numbers for fast lookup
+                fret_query = db.query(FretInvoice.invoice_number)
+                fddq_query = db.query(FddqInvoice.invoice_number)
+                if user_id is not None:
+                    fret_query = fret_query.filter(FretInvoice.user_id == user_id)
+                    fddq_query = fddq_query.filter(FddqInvoice.user_id == user_id)
+                existing_fret = {row[0] for row in fret_query.all()}
+                existing_fddq = {row[0] for row in fddq_query.all()}
+                fret_existing_check = lambda inv_num: inv_num in existing_fret
+                fddq_existing_check = lambda inv_num: inv_num in existing_fddq
+                logger.info(f"[FAST-SYNC] Incremental mode: {len(existing_fret)} FRET, {len(existing_fddq)} FDDQ existantes")
+
             fret_invoices, fddq_invoices = await fetch_all_invoices_concurrent(
                 client,
                 quick_mode=quick_mode,
-                max_pages=max_pages
+                max_pages=max_pages,
+                fret_existing_check=fret_existing_check,
+                fddq_existing_check=fddq_existing_check
             )
 
             progress.fret_total = len(fret_invoices)
