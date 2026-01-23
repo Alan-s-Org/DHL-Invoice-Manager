@@ -1967,7 +1967,7 @@ async def run_fast_sync_task_with_progress(
                 progress.message = f"FRET: {processed}/{total} - {stats.get('new', 0)} new, {stats.get('skipped', 0)} skipped"
                 await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
-            fret_stats = await fast_sync_fret(client, db, fret_invoices, fret_progress_callback)
+            fret_stats = await fast_sync_fret(client, db, fret_invoices, fret_progress_callback, user_id=user_id)
             progress.fret_new = fret_stats["new"]
             progress.fret_updated = fret_stats["updated"]
             progress.fret_skipped = fret_stats.get("skipped", 0)
@@ -1992,7 +1992,7 @@ async def run_fast_sync_task_with_progress(
                 progress.message = f"DDQ: {processed}/{total} - {stats.get('new', 0)} new, {stats.get('skipped', 0)} skipped"
                 await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
-            fddq_stats = await fast_sync_fddq(client, db, fddq_invoices, fddq_progress_callback)
+            fddq_stats = await fast_sync_fddq(client, db, fddq_invoices, fddq_progress_callback, user_id=user_id)
             progress.fddq_new = fddq_stats["new"]
             progress.fddq_updated = fddq_stats["updated"]
             progress.fddq_skipped = fddq_stats.get("skipped", 0)
@@ -7992,6 +7992,145 @@ async def cleanup_delivered_shipments(
         "unsubscribed_from_ship24": unsubscribed_count,
         "hours_threshold": hours
     }
+
+
+@app.post("/api/invoices/deduplicate")
+async def deduplicate_invoices(
+    request: Request,
+    invoice_type: str = Query(None, description="Filter by type: fret, fddq, or both (default)"),
+    dry_run: bool = Query(True, description="If true, only show what would be deleted without actually deleting"),
+    db: Session = Depends(get_db)
+):
+    """
+    Find and remove duplicate invoices (same invoice_number).
+    Keeps the invoice with the most complete data (has PDF, AWB, amount, etc).
+    If tied, keeps the oldest one (lowest ID).
+
+    This fixes issues caused by the multi-tenant sync bug where user_id wasn't
+    properly set, allowing duplicate invoices to be created.
+    """
+    from sqlalchemy import func
+
+    # Multi-tenant filtering
+    user_id = None
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user:
+            user_id = user.id
+
+    results = {
+        "dry_run": dry_run,
+        "fret": {"duplicates_found": 0, "deleted": 0, "details": []},
+        "fddq": {"duplicates_found": 0, "deleted": 0, "details": []}
+    }
+
+    # Process FRET invoices
+    if invoice_type in (None, "fret"):
+        # Find invoice_numbers that appear more than once
+        fret_query = db.query(
+            FretInvoice.invoice_number,
+            func.count(FretInvoice.id).label("count")
+        ).group_by(FretInvoice.invoice_number).having(func.count(FretInvoice.id) > 1)
+
+        if user_id is not None:
+            fret_query = fret_query.filter(FretInvoice.user_id == user_id)
+
+        fret_duplicates = fret_query.all()
+
+        for inv_number, count in fret_duplicates:
+            results["fret"]["duplicates_found"] += count - 1  # count - 1 = duplicates
+
+            # Get all invoices with this number, ordered to prefer the best one first
+            invoices_query = db.query(FretInvoice).filter(
+                FretInvoice.invoice_number == inv_number
+            )
+            if user_id is not None:
+                invoices_query = invoices_query.filter(FretInvoice.user_id == user_id)
+
+            invoices = invoices_query.order_by(
+                # Prefer ones with PDF (NULLS LAST makes non-null come first)
+                FretInvoice.pdf_path.is_(None).asc(),
+                # Then prefer ones with amount
+                FretInvoice.amount.is_(None).asc(),
+                # Then oldest (lowest ID)
+                FretInvoice.id.asc()
+            ).all()
+
+            # Keep first one, delete rest
+            keep = invoices[0]
+            to_delete = invoices[1:]
+
+            results["fret"]["details"].append({
+                "invoice_number": inv_number,
+                "total_copies": count,
+                "keeping_id": keep.id,
+                "deleting_ids": [inv.id for inv in to_delete]
+            })
+
+            if not dry_run:
+                for inv in to_delete:
+                    db.delete(inv)
+                results["fret"]["deleted"] += len(to_delete)
+
+    # Process FDDQ invoices
+    if invoice_type in (None, "fddq"):
+        fddq_query = db.query(
+            FddqInvoice.invoice_number,
+            func.count(FddqInvoice.id).label("count")
+        ).group_by(FddqInvoice.invoice_number).having(func.count(FddqInvoice.id) > 1)
+
+        if user_id is not None:
+            fddq_query = fddq_query.filter(FddqInvoice.user_id == user_id)
+
+        fddq_duplicates = fddq_query.all()
+
+        for inv_number, count in fddq_duplicates:
+            results["fddq"]["duplicates_found"] += count - 1
+
+            invoices_query = db.query(FddqInvoice).filter(
+                FddqInvoice.invoice_number == inv_number
+            )
+            if user_id is not None:
+                invoices_query = invoices_query.filter(FddqInvoice.user_id == user_id)
+
+            invoices = invoices_query.order_by(
+                # Prefer ones with PDF
+                FddqInvoice.pdf_path.is_(None).asc(),
+                # Then prefer ones with AWB
+                FddqInvoice.awb_number.is_(None).asc(),
+                # Then prefer ones with amount
+                FddqInvoice.amount.is_(None).asc(),
+                # Then oldest
+                FddqInvoice.id.asc()
+            ).all()
+
+            keep = invoices[0]
+            to_delete = invoices[1:]
+
+            results["fddq"]["details"].append({
+                "invoice_number": inv_number,
+                "total_copies": count,
+                "keeping_id": keep.id,
+                "deleting_ids": [inv.id for inv in to_delete]
+            })
+
+            if not dry_run:
+                for inv in to_delete:
+                    db.delete(inv)
+                results["fddq"]["deleted"] += len(to_delete)
+
+    if not dry_run:
+        db.commit()
+
+    total_duplicates = results["fret"]["duplicates_found"] + results["fddq"]["duplicates_found"]
+    total_deleted = results["fret"]["deleted"] + results["fddq"]["deleted"]
+
+    if dry_run:
+        results["message"] = f"Found {total_duplicates} duplicate invoices. Run with dry_run=false to delete them."
+    else:
+        results["message"] = f"Deleted {total_deleted} duplicate invoices."
+
+    return results
 
 
 # ============== Ship24 Webhooks ==============

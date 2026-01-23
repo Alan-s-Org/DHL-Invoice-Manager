@@ -195,12 +195,17 @@ async def fast_sync_fret(
     client,
     db,
     fret_invoices: List[Dict],
-    progress_callback=None
+    progress_callback=None,
+    user_id: int = None
 ) -> Dict[str, Any]:
     """
     Fast sync for FRET invoices with concurrent downloads and parallel parsing.
     OPTIMIZED: Skip existing invoices that already have PDFs.
     Now with real-time progress callbacks!
+
+    Args:
+        user_id: User ID for multi-tenant mode. When provided, invoices are
+                 filtered and created with this user_id to prevent duplicates.
     """
     from .models import FretInvoice, FretDocument
     from .pdf_parser import PdfParser
@@ -239,9 +244,13 @@ async def fast_sync_fret(
             stats["current_item"] = inv_data.get("invoice_number", "")
             await notify_progress(idx)
 
-        existing = db.query(FretInvoice).filter(
+        # Query by both invoice_number and user_id to properly handle multi-tenant
+        query = db.query(FretInvoice).filter(
             FretInvoice.invoice_number == inv_data["invoice_number"]
-        ).first()
+        )
+        if user_id is not None:
+            query = query.filter(FretInvoice.user_id == user_id)
+        existing = query.first()
 
         if existing:
             # Update status from Odoo
@@ -267,6 +276,7 @@ async def fast_sync_fret(
                 amount=inv_data.get("amount"),
                 odoo_status=inv_data.get("status"),
                 status=inv_data.get("status") or "unpaid",
+                user_id=user_id,
             )
             db.add(fret)
             stats["new"] += 1
@@ -470,13 +480,18 @@ async def fast_sync_fddq(
     client,
     db,
     fddq_invoices: List[Dict],
-    progress_callback=None
+    progress_callback=None,
+    user_id: int = None
 ) -> Dict[str, Any]:
     """
     Fast sync for FDDQ invoices with concurrent downloads and parallel parsing.
     OPTIMIZED: Skip existing invoices that already have PDFs and AWB.
     Downloads attached documents (declaration, invoice PDFs).
     Now with real-time progress callbacks!
+
+    Args:
+        user_id: User ID for multi-tenant mode. When provided, invoices are
+                 filtered and created with this user_id to prevent duplicates.
     """
     from .models import FddqInvoice, FddqDocument
 
@@ -514,9 +529,13 @@ async def fast_sync_fddq(
             stats["current_item"] = inv_data.get("invoice_number", "")
             await notify_progress(idx)
 
-        existing = db.query(FddqInvoice).filter(
+        # Query by both invoice_number and user_id to properly handle multi-tenant
+        query = db.query(FddqInvoice).filter(
             FddqInvoice.invoice_number == inv_data["invoice_number"]
-        ).first()
+        )
+        if user_id is not None:
+            query = query.filter(FddqInvoice.user_id == user_id)
+        existing = query.first()
 
         if existing:
             # Update status from Odoo
@@ -548,6 +567,7 @@ async def fast_sync_fddq(
                 amount=inv_data.get("amount"),
                 odoo_status=inv_data.get("status"),
                 status=inv_data.get("status") or "unpaid",
+                user_id=user_id,
             )
             db.add(fddq)
             stats["new"] += 1
