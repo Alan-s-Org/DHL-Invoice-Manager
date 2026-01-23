@@ -19,11 +19,6 @@ DHL_API_BASE_URL = "https://api-eu.dhl.com/track/shipments"
 DHL_API_KEY = os.getenv("DHL_API_KEY", "")
 DHL_API_SECRET = os.getenv("DHL_API_SECRET", "")
 
-# DHL Sandbox/Test Mode
-# When enabled, uses DHL's demo-key which returns mocked responses for testing
-DHL_USE_SANDBOX = os.getenv("DHL_USE_SANDBOX", "false").lower() in ("true", "1", "yes")
-DHL_DEMO_KEY = "demo-key"  # DHL's official demo key for testing
-
 # Ship24 API Configuration (free alternative)
 SHIP24_API_BASE_URL = "https://api.ship24.com/public/v1"
 SHIP24_API_KEY = os.getenv("SHIP24_API_KEY", "")
@@ -81,26 +76,9 @@ class DHLRateLimitError(DHLTrackingError):
 class DHLTrackingClient:
     """Client for DHL Shipment Tracking API."""
 
-    def __init__(self, api_key: str = None, api_secret: str = None, use_sandbox: bool = None):
-        """
-        Initialize DHL Tracking client.
-
-        Args:
-            api_key: DHL API key (optional, uses env var if not provided)
-            api_secret: DHL API secret (optional, uses env var if not provided)
-            use_sandbox: Force sandbox mode (optional, uses env var if not provided)
-        """
-        self.use_sandbox = use_sandbox if use_sandbox is not None else DHL_USE_SANDBOX
-
-        if self.use_sandbox:
-            # Use DHL's demo-key for testing - returns mocked responses
-            self.api_key = DHL_DEMO_KEY
-            self.api_secret = ""  # No secret needed for demo-key
-            logger.info("DHL Tracking: Using SANDBOX mode with demo-key (mocked responses)")
-        else:
-            self.api_key = api_key or DHL_API_KEY
-            self.api_secret = api_secret or DHL_API_SECRET
-
+    def __init__(self, api_key: str = None, api_secret: str = None):
+        self.api_key = api_key or DHL_API_KEY
+        self.api_secret = api_secret or DHL_API_SECRET
         self.base_url = DHL_API_BASE_URL
         self._last_request_time = None
         self._daily_request_count = 0
@@ -140,20 +118,16 @@ class DHLTrackingClient:
         Returns:
             Dictionary with tracking information
         """
-        # Skip API key validation in sandbox mode (uses demo-key)
-        if not self.use_sandbox:
-            if not self.api_key:
-                raise DHLTrackingError(
-                    "DHL_API_KEY not configured. Please add it to your .env file. "
-                    "Tip: Set DHL_USE_SANDBOX=true to test with DHL's demo-key."
-                )
+        if not self.api_key:
+            raise DHLTrackingError(
+                "DHL_API_KEY not configured. Please add it to your .env file."
+            )
 
-            if not self.api_secret:
-                raise DHLTrackingError(
-                    "DHL_API_SECRET not configured. Please add it to your .env file. "
-                    "Both DHL_API_KEY and DHL_API_SECRET are required for tracking. "
-                    "Tip: Set DHL_USE_SANDBOX=true to test with DHL's demo-key."
-                )
+        if not self.api_secret:
+            raise DHLTrackingError(
+                "DHL_API_SECRET not configured. Please add it to your .env file. "
+                "Both DHL_API_KEY and DHL_API_SECRET are required for tracking."
+            )
 
         # Validate AWB format (10 digits)
         clean_awb = awb_number.strip().replace(" ", "").replace("-", "")
@@ -767,10 +741,6 @@ def get_tracking_client():
     - "ship24": Force Ship24 API
     - "dhl": Force DHL API
     - "" (empty): Auto-detect (DHL if configured, else Ship24)
-
-    DHL Sandbox Mode:
-    - Set DHL_USE_SANDBOX=true to use DHL's demo-key for testing
-    - Returns mocked responses, useful while waiting for API approval
     """
     # Check if provider is forced
     if TRACKING_PROVIDER == "ship24":
@@ -783,18 +753,10 @@ def get_tracking_client():
             )
 
     if TRACKING_PROVIDER == "dhl":
-        # DHL forced - check for sandbox mode or valid credentials
-        if DHL_USE_SANDBOX:
-            logger.info("Using DHL Tracking API in SANDBOX mode (demo-key)")
-            return DHLTrackingClient(use_sandbox=True)
         logger.info("Using DHL Tracking API (forced by TRACKING_PROVIDER)")
         return DHLTrackingClient()
 
-    # Auto-detect: check sandbox mode first, then credentials
-    if DHL_USE_SANDBOX:
-        logger.info("Using DHL Tracking API in SANDBOX mode (demo-key)")
-        return DHLTrackingClient(use_sandbox=True)
-
+    # Auto-detect: prefer DHL if fully configured
     if DHL_API_KEY and DHL_API_SECRET:
         logger.info("Using DHL Tracking API")
         return DHLTrackingClient()
