@@ -857,7 +857,7 @@ function OutgoingShipments() {
                                           Payer
                                         </a>
                                       )}
-                                      {/* Document buttons (Decl/Fact) */}
+                                      {/* Document buttons (DEC/FACT/AWB) */}
                                       {cost.documents?.length > 0 && (
                                         <div className="flex flex-wrap gap-1">
                                           {cost.documents.map((doc) => (
@@ -870,12 +870,14 @@ function OutgoingShipments() {
                                               className={`text-xs px-2 py-0.5 rounded ${
                                                 doc.document_type === 'declaration'
                                                   ? 'bg-blue-100 text-blue-700 hover:bg-blue-200'
+                                                  : doc.document_type === 'awb'
+                                                  ? 'bg-purple-100 text-purple-700 hover:bg-purple-200'
                                                   : 'bg-green-100 text-green-700 hover:bg-green-200'
                                               }`}
                                               title={doc.document_name}
                                               disabled={!doc.has_pdf}
                                             >
-                                              {doc.document_type === 'declaration' ? 'Decl' : 'Fact'}
+                                              {doc.document_type === 'declaration' ? 'DEC' : doc.document_type === 'awb' ? 'AWB' : 'FACT'}
                                             </button>
                                           ))}
                                         </div>
