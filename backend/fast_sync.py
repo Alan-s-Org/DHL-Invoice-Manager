@@ -57,22 +57,37 @@ async def download_pdf_with_semaphore(
             return None
 
 
-async def fetch_all_invoices_concurrent(client) -> Tuple[List[Dict], List[Dict]]:
-    """Fetch FRET and FDDQ invoice lists sequentially (Playwright can't handle concurrent navigation)."""
-    logger.info("[FETCH] Récupération des listes de factures...")
+async def fetch_all_invoices_concurrent(
+    client,
+    quick_mode: bool = False,
+    max_pages: int = None
+) -> Tuple[List[Dict], List[Dict]]:
+    """
+    Fetch FRET and FDDQ invoice lists sequentially (Playwright can't handle concurrent navigation).
+
+    Args:
+        client: OdooClient instance
+        quick_mode: If True, only fetch first page of each type (fastest option)
+        max_pages: Maximum number of pages to fetch per type (None = all)
+
+    Returns:
+        Tuple of (fret_invoices, fddq_invoices)
+    """
+    mode_str = "quick (1 page)" if quick_mode else (f"limited ({max_pages} pages)" if max_pages else "full")
+    logger.info(f"[FETCH] Récupération des listes de factures (mode: {mode_str})...")
     start = time.time()
 
     check_cancel()  # Check before starting
 
     # Must be sequential - Playwright can't navigate to multiple pages at once
     logger.info("[FETCH] Chargement liste FRET...")
-    fret_invoices = await client.get_invoices_list("fret")
+    fret_invoices = await client.get_invoices_list("fret", max_pages=max_pages, quick_mode=quick_mode)
     logger.info(f"[FETCH] {len(fret_invoices)} factures FRET trouvées")
 
     check_cancel()  # Check between operations
 
     logger.info("[FETCH] Chargement liste FDDQ...")
-    fddq_invoices = await client.get_invoices_list("fddq")
+    fddq_invoices = await client.get_invoices_list("fddq", max_pages=max_pages, quick_mode=quick_mode)
     logger.info(f"[FETCH] {len(fddq_invoices)} factures FDDQ trouvées")
 
     elapsed = time.time() - start

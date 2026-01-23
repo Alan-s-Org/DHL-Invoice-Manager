@@ -31,42 +31,59 @@ MIN_REQUEST_INTERVAL = 5  # seconds
 MAX_DAILY_REQUESTS = 250
 
 # Status mapping from DHL to our internal statuses
-# DHL Unified Tracking API official statuses: pre-transit, transit, delivered, failure, unknown
+# DHL Unified Tracking API official statusCode values: pre-transit, transit, delivered, failure, unknown
 # See: https://support-developer.dhl.com/support/solutions/articles/47001197243
+#
+# IMPORTANT: As of Jan 30, 2025, DHL changed the API response:
+# - statusCode: High-level status (the 5 official values above)
+# - status: Now contains ecommerce codes (e.g. "600"), NOT text
+# - description: Human-readable status text
+#
+# We map statusCode values first (exact match), then fall back to description text matching.
 DHL_STATUS_MAP = {
-    # Pre-transit (official DHL status)
+    # === OFFICIAL DHL statusCode VALUES (exact match, lowercase) ===
     "pre-transit": "pending",
-    "electronic shipment information received": "pending",
-    "shipment information received": "pending",
-
-    # Unknown (official DHL status - when simplified status is not available)
+    "transit": "in_transit",
+    "delivered": "delivered",
+    "failure": "exception",
     "unknown": "pending",
 
-    # In transit (official DHL status: "transit")
-    "transit": "in_transit",
+    # === DESCRIPTION TEXT FALLBACKS (for partial matching) ===
+    # Pre-transit descriptions
+    "electronic shipment information received": "pending",
+    "shipment information received": "pending",
+    "information received": "pending",
+    "label created": "pending",
+
+    # In transit descriptions
     "in transit": "in_transit",
     "departed facility": "in_transit",
     "arrived at facility": "in_transit",
     "processed": "in_transit",
     "clearance event": "in_transit",
     "customs clearance": "in_transit",
+    "customs": "in_transit",
     "arrived at delivery facility": "in_transit",
+    "in transit to destination": "in_transit",
+    "shipment picked up": "in_transit",
 
     # Out for delivery (planned DHL status - not yet officially released)
     "out for delivery": "out_for_delivery",
     "with delivery courier": "out_for_delivery",
 
-    # Delivered (official DHL status)
-    "delivered": "delivered",
+    # Delivered descriptions
     "shipment delivered": "delivered",
+    "successfully delivered": "delivered",
+    "signed for by": "delivered",
 
-    # Failure/Exception (official DHL status: "failure")
+    # Failure/Exception descriptions
     # Failure = shipment could not be delivered (no name on doorbell, moved, wrong address, customs, expired, returned)
-    "failure": "exception",
     "exception": "exception",
     "delivery exception": "exception",
     "returned": "exception",
     "undeliverable": "exception",
+    "delivery attempt failed": "exception",
+    "failed delivery attempt": "exception",
 }
 
 
@@ -269,7 +286,16 @@ class DHLTrackingClient:
             raise DHLTrackingError(f"Network error: {str(e)}")
 
     def _parse_tracking_response(self, awb_number: str, data: Dict) -> Dict[str, Any]:
-        """Parse the DHL API response into our internal format."""
+        """Parse the DHL API response into our internal format.
+
+        NOTE: As of Jan 30, 2025, DHL changed the API response:
+        - status.statusCode: High-level status (pre-transit, transit, delivered, failure, unknown)
+        - status.status: Now contains ecommerce codes (e.g. "600"), NOT text
+        - status.description: Human-readable status text (where old status.status moved)
+        - status.remark: Secondary event description
+
+        We must use statusCode for mapping, not status.status anymore.
+        """
         result = {
             "found": True,
             "awb_number": awb_number,
@@ -304,27 +330,44 @@ class DHLTrackingClient:
             "city": destination.get("address", {}).get("addressLocality", ""),
         }
 
-        # Status - check both shipment level and latest event (like Ship24 does)
+        # Status - DHL API changed Jan 30, 2025:
+        # - statusCode = high-level (pre-transit, transit, delivered, failure, unknown)
+        # - status = now ecommerce codes (e.g. "600"), not text
+        # - description = human-readable text
         status = shipment.get("status", {})
-        status_text = status.get("status", "").lower()
+        status_code = status.get("statusCode", "").lower()  # Primary: transit, delivered, etc.
+        status_description = status.get("description", "")  # Human-readable detail
         events = shipment.get("events", [])
         latest_event = events[0] if events else {}
 
-        # Map the shipment-level status first
-        mapped_status = self._map_status(status_text)
+        # Map using the official statusCode first (this is the most reliable)
+        mapped_status = self._map_status(status_code)
 
-        # If still in_transit, check the latest event status (DHL API sometimes lags)
+        logger.info(f"DHL API - statusCode: '{status_code}', description: '{status_description}', "
+                    f"mapped: '{mapped_status}'")
+
+        # If still in_transit, check the latest event for delivered status
+        # (DHL API sometimes has status lag between shipment level and events)
         if mapped_status == "in_transit" and latest_event:
-            latest_event_status = latest_event.get("status", "").lower()
-            event_based_status = self._map_status(latest_event_status)
-            if event_based_status == "delivered":
-                mapped_status = "delivered"
-                logger.info(f"DHL status corrected to 'delivered' based on latest event: {latest_event_status}")
+            # Check event's statusCode first (most reliable)
+            event_status_code = latest_event.get("statusCode", "").lower()
+            if event_status_code:
+                event_based_status = self._map_status(event_status_code)
+                if event_based_status == "delivered":
+                    mapped_status = "delivered"
+                    logger.info(f"DHL status corrected to 'delivered' based on event statusCode: {event_status_code}")
+
+            # Also check event's description for "delivered" keyword
+            if mapped_status == "in_transit":
+                event_description = latest_event.get("description", "").lower()
+                if "delivered" in event_description or "livré" in event_description:
+                    mapped_status = "delivered"
+                    logger.info(f"DHL status corrected to 'delivered' based on event description: {event_description}")
 
         result["status"] = {
-            "code": status.get("statusCode", ""),
+            "code": status_code,  # Use statusCode, not the ecommerce code
             "status": mapped_status,
-            "description": status.get("description", status_text),
+            "description": status_description or status_code,  # Human-readable
             "timestamp": status.get("timestamp"),
             "location": status.get("location", {}).get("address", {}).get("addressLocality", ""),
         }
@@ -340,14 +383,20 @@ class DHLTrackingClient:
         result["weight_kg"] = details.get("weight", {}).get("value")
 
         # Events (already fetched above for status check)
+        # Note: Event structure also changed - description is the main human-readable field
         result["events"] = []
 
         for event in events:
+            event_status_code = event.get("statusCode", "")
+            event_description = event.get("description", "")
+            # For display, prefer description (human-readable) over statusCode
+            display_status = event_description or event_status_code
+
             parsed_event = {
                 "timestamp": event.get("timestamp"),
-                "status_code": event.get("statusCode", ""),
-                "status": event.get("status", ""),
-                "description": event.get("description", ""),
+                "status_code": event_status_code,
+                "status": display_status,  # Human-readable for UI
+                "description": event_description,
                 "location": event.get("location", {}).get("address", {}).get("addressLocality", ""),
                 "location_code": event.get("location", {}).get("address", {}).get("countryCode", ""),
             }

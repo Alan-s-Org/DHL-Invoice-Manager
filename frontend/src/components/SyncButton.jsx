@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { startSync, startFetchOnly, startMatchParse, startFastSync, cancelSync, resetSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync, subscribeReparseProgress, reparseObAddresses, resyncDdqDocuments } from '../api'
+import { startSync, startFetchOnly, startMatchParse, startFastSync, startQuickSync, cancelSync, resetSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync, subscribeReparseProgress, reparseObAddresses, resyncDdqDocuments } from '../api'
 
 function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const [syncId, setSyncId] = useState(null)
@@ -147,7 +147,9 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const fullSyncMutation = createSyncMutation(startSync)
   const fetchOnlyMutation = createSyncMutation(startFetchOnly)
   const matchParseMutation = createSyncMutation(startMatchParse)
-  // Fast sync now uses SSE streaming like full sync!
+  // Quick sync: first page only (fastest - recommended default)
+  const quickSyncMutation = createSyncMutation(startQuickSync)
+  // Fast sync: all pages with parallel processing
   const fastSyncMutation = createSyncMutation(startFastSync)
 
   // Reparse OB addresses
@@ -235,7 +237,8 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     }
   }
 
-  const isLoading = fullSyncMutation.isPending || fetchOnlyMutation.isPending || matchParseMutation.isPending || fastSyncMutation.isPending ||
+  const isLoading = fullSyncMutation.isPending || fetchOnlyMutation.isPending || matchParseMutation.isPending ||
+    quickSyncMutation.isPending || fastSyncMutation.isPending ||
     (syncId && progress?.phase !== 'completed' && progress?.phase !== 'error' && progress?.phase !== 'cancelled')
   const progressPercent = progress?.progress_percent || 0
 
@@ -294,13 +297,14 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
         <div className="relative">
           <div className="flex">
             <button
-              onClick={() => isLoading ? null : fullSyncMutation.mutate()}
+              onClick={() => isLoading ? null : quickSyncMutation.mutate()}
               className={`relative px-4 py-2.5 rounded-l-xl font-semibold text-sm transition-all duration-200 overflow-hidden ${
                 isLoading
                   ? 'bg-gray-100 text-gray-700 cursor-default'
                   : 'bg-dhl-red text-white hover:bg-red-700 active:scale-[0.98]'
               }`}
               style={{ minWidth: '130px' }}
+              title="Sync rapide - nouvelles factures uniquement"
             >
               {/* Progress fill */}
               {isLoading && (
@@ -324,7 +328,7 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
                 ) : (
                   <>
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
                     </svg>
                     <span>Sync</span>
                   </>
@@ -390,7 +394,10 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
                       <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
                     </svg>
                   </div>
-                  <span className="font-medium text-gray-700">Sync Rapide</span>
+                  <div>
+                    <span className="font-medium text-gray-700">Sync Complet</span>
+                    <p className="text-xs text-gray-400">Toutes les factures</p>
+                  </div>
                 </button>
 
                 <div className="my-2 border-t border-gray-100" />

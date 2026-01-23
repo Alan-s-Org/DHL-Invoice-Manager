@@ -424,19 +424,32 @@ class OdooClient:
 
         raise RuntimeError("Failed to login to Odoo after multiple attempts")
 
-    async def get_invoices_list(self, invoice_type: str = "all") -> list[dict]:
+    async def get_invoices_list(
+        self,
+        invoice_type: str = "all",
+        max_pages: int = None,
+        quick_mode: bool = False
+    ) -> list[dict]:
         """
         Scrape list of invoices from Odoo portal.
 
         Args:
             invoice_type: 'fret', 'fddq', or 'all'
+            max_pages: Maximum number of pages to fetch (None = no limit, up to 50)
+            quick_mode: If True, only fetch first page (fastest option)
 
         Returns:
             List of invoice dictionaries with basic info
         """
         import time
         start_time = time.time()
-        logger.info(f"[ODOO] ====== START get_invoices_list('{invoice_type}') ======")
+
+        # Quick mode = only first page
+        if quick_mode:
+            max_pages = 1
+
+        mode_str = f"quick({max_pages} page)" if quick_mode else (f"limited({max_pages} pages)" if max_pages else "full")
+        logger.info(f"[ODOO] ====== START get_invoices_list('{invoice_type}', mode={mode_str}) ======")
 
         if not self.page or not self.logged_in:
             logger.info(f"[ODOO] Not connected, reconnecting...")
@@ -447,14 +460,16 @@ class OdooClient:
         consecutive_empty_pages = 0
         max_empty_pages = 2  # Stop after 2 consecutive empty pages
 
-        # Navigate to portal invoices page - get all pages
+        # Navigate to portal invoices page - get pages based on mode
         page_num = 1
-        while True:
+        page_limit = max_pages if max_pages else 50  # Default safety limit
+
+        while page_num <= page_limit:
             self._check_cancel()  # Check for cancellation on each page
             page_start = time.time()
 
             url = f"{ODOO_URL}/my/invoices?page={page_num}"
-            logger.info(f"[ODOO] Loading {invoice_type.upper()} list page {page_num}...")
+            logger.info(f"[ODOO] Loading {invoice_type.upper()} list page {page_num}/{page_limit}...")
 
             if not await self._safe_goto(url):
                 logger.error(f"[ODOO] Failed to load page {page_num} after retries")
@@ -503,11 +518,6 @@ class OdooClient:
                 logger.info(f"[ODOO] Page {page_num}: added {len(page_invoices)} {invoice_type.upper()} invoices (total: {len(invoices)})")
 
             page_num += 1
-
-            # Safety limit
-            if page_num > 50:
-                logger.warning("[ODOO] Reached page limit (50)")
-                break
 
         elapsed = time.time() - start_time
         logger.info(f"[ODOO] ====== END get_invoices_list('{invoice_type}') ======")

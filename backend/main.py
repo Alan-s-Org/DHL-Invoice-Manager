@@ -719,13 +719,23 @@ async def reset_sync_state(db: Session = Depends(get_db)):
 
 
 @app.post("/api/sync/fast")
-async def fast_sync(request: Request, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+async def fast_sync(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    quick: bool = False,
+    max_pages: int = None
+):
     """
     Ultra-fast sync with parallel downloads and parsing.
     - Downloads PDFs concurrently (10 at a time)
     - Parses PDFs in parallel using all CPU cores
     - Batches database operations
     - Now with real-time progress updates via SSE!
+
+    Query params:
+    - quick: If true, only fetch first page of invoices (fastest option for getting latest)
+    - max_pages: Limit number of pages to fetch (default: all pages)
     """
     # Check if already syncing
     if sync_manager.is_syncing():
@@ -765,12 +775,21 @@ async def fast_sync(request: Request, background_tasks: BackgroundTasks, db: Ses
             user_id = user.id
 
     # Run fast sync in background with progress tracking (same as full sync)
-    asyncio.create_task(run_fast_sync_task_with_progress(sync_log.id, odoo_username, odoo_password, user_id))
+    asyncio.create_task(run_fast_sync_task_with_progress(
+        sync_log.id,
+        odoo_username,
+        odoo_password,
+        user_id,
+        quick_mode=quick,
+        max_pages=max_pages
+    ))
 
+    mode_desc = "quick (latest invoices only)" if quick else ("limited pages" if max_pages else "full")
     return {
         "status": "started",
         "sync_id": sync_log.id,
-        "message": "Fast sync started in background"
+        "mode": mode_desc,
+        "message": f"Fast sync started in background ({mode_desc})"
     }
 
 
@@ -1812,8 +1831,25 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
         db.close()
 
 
-async def run_fast_sync_task_with_progress(sync_log_id: int, odoo_username: str = None, odoo_password: str = None, user_id: int = None):
-    """Background task to run FAST sync with real-time progress updates via SSE."""
+async def run_fast_sync_task_with_progress(
+    sync_log_id: int,
+    odoo_username: str = None,
+    odoo_password: str = None,
+    user_id: int = None,
+    quick_mode: bool = False,
+    max_pages: int = None
+):
+    """
+    Background task to run FAST sync with real-time progress updates via SSE.
+
+    Args:
+        sync_log_id: ID of the sync log entry
+        odoo_username: Optional Odoo username for multi-tenant mode
+        odoo_password: Optional Odoo password for multi-tenant mode
+        user_id: Optional user ID for multi-tenant mode
+        quick_mode: If True, only fetch first page of invoices (fastest)
+        max_pages: Maximum number of pages to fetch per invoice type
+    """
     import logging
     import time
     logger = logging.getLogger("fast-sync")
@@ -1828,12 +1864,14 @@ async def run_fast_sync_task_with_progress(sync_log_id: int, odoo_username: str 
     db = SessionLocal()
     sync_log = db.query(SyncLog).filter(SyncLog.id == sync_log_id).first()
 
+    mode_str = "quick" if quick_mode else ("limited" if max_pages else "full")
+
     # Create SyncTask for persistence across page reloads
     sync_task = SyncTask(
         task_type="fast_sync",
         status="running",
         phase="connecting",
-        message="Initialisation sync rapide...",
+        message=f"Initialisation sync rapide ({mode_str})...",
         progress_percent=0,
         started_at=datetime.utcnow(),
         user_id=user_id
@@ -1899,7 +1937,11 @@ async def run_fast_sync_task_with_progress(sync_log_id: int, odoo_username: str 
             progress.current_action = "Chargement listes Odoo"
             await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
-            fret_invoices, fddq_invoices = await fetch_all_invoices_concurrent(client)
+            fret_invoices, fddq_invoices = await fetch_all_invoices_concurrent(
+                client,
+                quick_mode=quick_mode,
+                max_pages=max_pages
+            )
 
             progress.fret_total = len(fret_invoices)
             progress.fddq_total = len(fddq_invoices)
