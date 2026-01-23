@@ -92,6 +92,9 @@ export const setAutoTrackingConfig = (config) => fetchApi('/tracking/auto-config
   body: JSON.stringify(config)
 })
 
+// API usage stats
+export const getApiUsage = () => fetchApi('/tracking/api-usage')
+
 // FRET Invoices
 export const fetchFretInvoices = (params = {}) => {
   const searchParams = new URLSearchParams()

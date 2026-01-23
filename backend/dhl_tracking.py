@@ -63,6 +63,71 @@ DHL_STATUS_MAP = {
 }
 
 
+# ============== API CALL TRACKING ==============
+
+def get_api_call_count(db) -> int:
+    """Get today's API call count from database."""
+    from .models import AppSetting
+    today_key = f"api_calls_{date.today().isoformat()}"
+    setting = db.query(AppSetting).filter(AppSetting.key == today_key).first()
+    return int(setting.value) if setting else 0
+
+
+def increment_api_call_count(db) -> int:
+    """Increment today's API call count and return new value."""
+    from .models import AppSetting
+    today_key = f"api_calls_{date.today().isoformat()}"
+    setting = db.query(AppSetting).filter(AppSetting.key == today_key).first()
+
+    if setting:
+        new_count = int(setting.value) + 1
+        setting.value = str(new_count)
+    else:
+        new_count = 1
+        setting = AppSetting(key=today_key, value="1")
+        db.add(setting)
+
+    db.commit()
+    return new_count
+
+
+def get_api_usage_stats(db) -> Dict[str, Any]:
+    """Get API usage statistics including remaining calls and recommended interval."""
+    from .models import TrackedShipment
+
+    today_calls = get_api_call_count(db)
+    remaining = max(0, MAX_DAILY_REQUESTS - today_calls)
+
+    # Count active shipments
+    active_count = db.query(TrackedShipment).filter(
+        TrackedShipment.is_active == True
+    ).count()
+
+    # Calculate optimal interval based on remaining calls and active shipments
+    # Formula: We want to spread remaining calls evenly over remaining hours
+    now = datetime.now()
+    hours_remaining = max(1, 24 - now.hour - (now.minute / 60))
+
+    if active_count > 0 and remaining > 0:
+        # How many refresh cycles can we do with remaining calls?
+        cycles_possible = remaining / active_count
+        # Spread them over remaining hours
+        optimal_interval = max(10, int((hours_remaining * 60) / cycles_possible))
+        # Cap at reasonable max
+        optimal_interval = min(optimal_interval, 120)
+    else:
+        optimal_interval = 60  # Default when no active shipments
+
+    return {
+        "today_calls": today_calls,
+        "max_daily": MAX_DAILY_REQUESTS,
+        "remaining": remaining,
+        "active_shipments": active_count,
+        "optimal_interval_minutes": optimal_interval,
+        "hours_remaining": round(hours_remaining, 1),
+    }
+
+
 class DHLTrackingError(Exception):
     """Exception raised for DHL API errors."""
     pass
@@ -796,6 +861,9 @@ class TrackingService:
 
         try:
             result = await self.client.track_shipment(tracked_shipment.awb_number)
+
+            # Track API call in database
+            increment_api_call_count(db)
 
             if not result.get("found"):
                 tracked_shipment.tracking_error = result.get("error", "Not found")

@@ -668,13 +668,20 @@ class AutoTrackingConfigRequest(BaseModel):
 
 
 @app.post("/api/tracking/auto-config")
-def set_auto_tracking_config(config: AutoTrackingConfigRequest):
+def set_auto_tracking_config(config: AutoTrackingConfigRequest, db: Session = Depends(get_db)):
     """Configure auto-tracking refresh and persist to database."""
     sync_manager.set_auto_tracking(config.enabled, config.interval_minutes)
     # Persist to database
     save_setting_to_db("auto_tracking_enabled", "true" if config.enabled else "false")
     save_setting_to_db("auto_tracking_interval_minutes", str(config.interval_minutes))
     return sync_manager.get_auto_tracking_config()
+
+
+@app.get("/api/tracking/api-usage")
+def get_api_usage(db: Session = Depends(get_db)):
+    """Get API call usage statistics and recommended interval."""
+    from .dhl_tracking import get_api_usage_stats
+    return get_api_usage_stats(db)
 
 
 @app.post("/api/sync/cancel")
