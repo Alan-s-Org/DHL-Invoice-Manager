@@ -1375,9 +1375,12 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
 
             # Pre-count how many PDFs need downloading
             existing_numbers = {inv['invoice_number'] for inv in fret_invoices}
-            existing_frets = db.query(FretInvoice).filter(
+            fret_query = db.query(FretInvoice).filter(
                 FretInvoice.invoice_number.in_(existing_numbers)
-            ).all()
+            )
+            if user_id is not None:
+                fret_query = fret_query.filter(FretInvoice.user_id == user_id)
+            existing_frets = fret_query.all()
             existing_map = {f.invoice_number: f for f in existing_frets}
 
             fret_pdfs_needed = 0
@@ -1415,9 +1418,12 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
                     rate = (idx + 1) / elapsed if elapsed > 0 else 0
                     logger.info(f"[SYNC {sync_task.id}] FRET {idx + 1}/{len(fret_invoices)} ({progress.progress_percent}%) - {rate:.1f} inv/s - new:{fret_count} updated:{fret_updated} skipped:{fret_skipped}")
 
-                existing = db.query(FretInvoice).filter(
+                fret_check_query = db.query(FretInvoice).filter(
                     FretInvoice.invoice_number == inv_number
-                ).first()
+                )
+                if user_id is not None:
+                    fret_check_query = fret_check_query.filter(FretInvoice.user_id == user_id)
+                existing = fret_check_query.first()
 
                 if existing:
                     # Check if invoice is complete (has PDF and amount)
@@ -1508,6 +1514,7 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
                         odoo_status=inv_data.get("status"),
                         status=inv_data.get("status") or "unpaid",
                         is_credit_note=is_credit,
+                        user_id=user_id,
                     )
                     db.add(fret)
                     db.commit()
@@ -1641,9 +1648,12 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
 
             # Pre-count how many FDDQ PDFs need downloading
             fddq_existing_numbers = {inv['invoice_number'] for inv in fddq_invoices}
-            existing_fddqs = db.query(FddqInvoice).filter(
+            fddq_query = db.query(FddqInvoice).filter(
                 FddqInvoice.invoice_number.in_(fddq_existing_numbers)
-            ).all()
+            )
+            if user_id is not None:
+                fddq_query = fddq_query.filter(FddqInvoice.user_id == user_id)
+            existing_fddqs = fddq_query.all()
             fddq_existing_map = {f.invoice_number: f for f in existing_fddqs}
 
             fddq_pdfs_needed = 0
@@ -1680,9 +1690,12 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
                     rate = (idx + 1) / elapsed if elapsed > 0 else 0
                     logger.info(f"[SYNC {sync_task.id}] FDDQ {idx + 1}/{len(fddq_invoices)} ({progress.progress_percent}%) - {rate:.1f} inv/s - new:{fddq_count} updated:{fddq_updated} skipped:{fddq_skipped}")
 
-                existing = db.query(FddqInvoice).filter(
+                fddq_check_query = db.query(FddqInvoice).filter(
                     FddqInvoice.invoice_number == inv_data["invoice_number"]
-                ).first()
+                )
+                if user_id is not None:
+                    fddq_check_query = fddq_check_query.filter(FddqInvoice.user_id == user_id)
+                existing = fddq_check_query.first()
 
                 if existing:
                     existing.odoo_status = inv_data.get("status")
@@ -1758,6 +1771,7 @@ async def run_sync_task_with_progress(sync_log_id: int, odoo_username: str = Non
                         amount=None,  # Will be set from PDF parsing
                         odoo_status=inv_data.get("status"),
                         status=inv_data.get("status") or "unpaid",
+                        user_id=user_id,
                     )
                     db.add(fddq)
                     db.commit()
@@ -2332,9 +2346,12 @@ async def run_fetch_only_task(sync_log_id: int, odoo_username: str = None, odoo_
                 progress.phase = SyncPhase.PROCESSING_FRET
                 await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
-                existing = db.query(FretInvoice).filter(
+                fret_fetch_query = db.query(FretInvoice).filter(
                     FretInvoice.invoice_number == inv_data["invoice_number"]
-                ).first()
+                )
+                if user_id is not None:
+                    fret_fetch_query = fret_fetch_query.filter(FretInvoice.user_id == user_id)
+                existing = fret_fetch_query.first()
 
                 if existing:
                     existing.odoo_status = inv_data.get("status")
@@ -2376,6 +2393,7 @@ async def run_fetch_only_task(sync_log_id: int, odoo_username: str = None, odoo_
                         odoo_status=inv_data.get("status"),
                         status=inv_data.get("status") or "unpaid",
                         is_credit_note=is_credit,
+                        user_id=user_id,
                     )
                     db.add(fret)
                     db.commit()
@@ -2438,9 +2456,12 @@ async def run_fetch_only_task(sync_log_id: int, odoo_username: str = None, odoo_
                 progress.phase = SyncPhase.PROCESSING_FDDQ
                 await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
-                existing = db.query(FddqInvoice).filter(
+                fddq_fetch_query = db.query(FddqInvoice).filter(
                     FddqInvoice.invoice_number == inv_data["invoice_number"]
-                ).first()
+                )
+                if user_id is not None:
+                    fddq_fetch_query = fddq_fetch_query.filter(FddqInvoice.user_id == user_id)
+                existing = fddq_fetch_query.first()
 
                 if existing:
                     existing.odoo_status = inv_data.get("status")
@@ -2480,6 +2501,7 @@ async def run_fetch_only_task(sync_log_id: int, odoo_username: str = None, odoo_
                         amount=None,  # Will be set from PDF parsing
                         odoo_status=inv_data.get("status"),
                         status=inv_data.get("status") or "unpaid",
+                        user_id=user_id,
                     )
                     db.add(fddq)
                     db.commit()
