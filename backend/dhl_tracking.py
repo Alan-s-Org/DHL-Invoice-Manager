@@ -31,13 +31,18 @@ MIN_REQUEST_INTERVAL = 5  # seconds
 MAX_DAILY_REQUESTS = 250
 
 # Status mapping from DHL to our internal statuses
+# DHL Unified Tracking API official statuses: pre-transit, transit, delivered, failure, unknown
+# See: https://support-developer.dhl.com/support/solutions/articles/47001197243
 DHL_STATUS_MAP = {
-    # Pre-transit
+    # Pre-transit (official DHL status)
     "pre-transit": "pending",
     "electronic shipment information received": "pending",
     "shipment information received": "pending",
 
-    # In transit
+    # Unknown (official DHL status - when simplified status is not available)
+    "unknown": "pending",
+
+    # In transit (official DHL status: "transit")
     "transit": "in_transit",
     "in transit": "in_transit",
     "departed facility": "in_transit",
@@ -47,15 +52,17 @@ DHL_STATUS_MAP = {
     "customs clearance": "in_transit",
     "arrived at delivery facility": "in_transit",
 
-    # Out for delivery
+    # Out for delivery (planned DHL status - not yet officially released)
     "out for delivery": "out_for_delivery",
     "with delivery courier": "out_for_delivery",
 
-    # Delivered
+    # Delivered (official DHL status)
     "delivered": "delivered",
     "shipment delivered": "delivered",
 
-    # Exception
+    # Failure/Exception (official DHL status: "failure")
+    # Failure = shipment could not be delivered (no name on doorbell, moved, wrong address, customs, expired, returned)
+    "failure": "exception",
     "exception": "exception",
     "delivery exception": "exception",
     "returned": "exception",
@@ -353,12 +360,14 @@ class DHLTrackingClient:
 
 
 # Ship24 status mapping - covers various statusMilestone and statusCode values
+# Ship24 provides normalized status milestones across carriers
 SHIP24_STATUS_MAP = {
     # Pending states
     "pending": "pending",
     "info_received": "pending",
     "information_received": "pending",
     "shipment_information_received": "pending",
+    "unknown": "pending",  # Added for consistency with DHL mapping
 
     # In transit states
     "in_transit": "in_transit",
@@ -381,7 +390,8 @@ SHIP24_STATUS_MAP = {
     "shipment_delivered": "delivered",
     "picked_up": "delivered",
 
-    # Exception states
+    # Exception/Failure states
+    "failure": "exception",  # Added for consistency with DHL mapping
     "failed_attempt": "exception",
     "delivery_failed": "exception",
     "exception": "exception",
