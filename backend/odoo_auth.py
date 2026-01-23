@@ -13,7 +13,7 @@ from .crypto import encrypt_credential, decrypt_credential
 logger = logging.getLogger("odoo-auth")
 
 # Session settings
-SESSION_DURATION_HOURS = 24
+SESSION_DURATION_HOURS = 720  # 30 days
 LOGIN_TIMEOUT = 30000  # 30 seconds
 
 
@@ -219,6 +219,12 @@ class OdooAuthService:
         user = db.query(User).filter(User.id == session.user_id).first()
         if not user or not user.is_active:
             return None
+
+        # Refresh session if less than 15 days remaining
+        days_remaining = (session.expires_at - datetime.utcnow()).days
+        if days_remaining < 15:
+            session.expires_at = datetime.utcnow() + timedelta(hours=SESSION_DURATION_HOURS)
+            db.commit()
 
         return user
 

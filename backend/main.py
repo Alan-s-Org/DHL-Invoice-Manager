@@ -3862,7 +3862,7 @@ async def login(request: Request, response: Response, db: Session = Depends(get_
         httponly=True,
         secure=is_https,
         samesite="lax",
-        max_age=24 * 60 * 60  # 24 hours
+        max_age=30 * 24 * 60 * 60  # 30 days
     )
 
     result = {"success": True, "token": token}
@@ -3929,7 +3929,7 @@ async def register(request: Request, response: Response, db: Session = Depends(g
         httponly=True,
         secure=is_https,
         samesite="lax",
-        max_age=24 * 60 * 60
+        max_age=30 * 24 * 60 * 60  # 30 days
     )
 
     return {

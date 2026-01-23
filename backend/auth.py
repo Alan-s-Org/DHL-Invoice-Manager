@@ -24,7 +24,7 @@ load_dotenv()
 
 # Configuration
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")  # If set, use legacy single-user mode
-SESSION_DURATION_HOURS = int(os.getenv("SESSION_DURATION_HOURS", "24"))
+SESSION_DURATION_HOURS = int(os.getenv("SESSION_DURATION_HOURS", "720"))  # 30 days default
 
 # In-memory session store for legacy mode
 _legacy_sessions: dict[str, datetime] = {}
@@ -69,6 +69,10 @@ def validate_legacy_session(token: str) -> bool:
     if datetime.utcnow() > expiry:
         del _legacy_sessions[token]
         return False
+    # Refresh session if less than 15 days remaining
+    days_remaining = (expiry - datetime.utcnow()).days
+    if days_remaining < 15:
+        _legacy_sessions[token] = datetime.utcnow() + timedelta(hours=SESSION_DURATION_HOURS)
     return True
 
 
