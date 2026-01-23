@@ -3157,7 +3157,15 @@ async def get_payment_url(
 
     Returns the direct Odoo invoice URL where the user can click "Payer" manually.
     """
-    odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+    # Get Odoo URL - user's URL in multi-tenant mode, else from env
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_url:
+            odoo_url = user.odoo_url.rstrip('/')
+        else:
+            raise HTTPException(status_code=401, detail="Authentication required")
+    else:
+        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
 
     logger.info(f"[PAYMENT] Getting payment URL for {invoice_type} invoice {invoice_id}")
 
