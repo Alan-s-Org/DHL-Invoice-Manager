@@ -1,0 +1,425 @@
+"""
+Odoo API client using XML-RPC for fast, reliable invoice sync.
+Replaces Playwright scraping with direct API calls.
+"""
+import asyncio
+import base64
+import logging
+import os
+import xmlrpc.client
+from datetime import datetime, date
+from typing import List, Dict, Any, Optional, Tuple
+from pathlib import Path
+
+logger = logging.getLogger("odoo-api")
+
+# Default Odoo configuration
+ODOO_URL = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+ODOO_DB = os.getenv("ODOO_DB", "irokoo-antelope-main-8818808")
+
+# PDF storage directory
+PDF_DIR = Path(os.getenv("PDF_DIR", "/app/data/pdfs"))
+
+
+class OdooAPIClient:
+    """
+    Odoo API client using XML-RPC.
+    Much faster and more reliable than web scraping.
+    """
+
+    def __init__(
+        self,
+        url: str = None,
+        db: str = None,
+        username: str = None,
+        password: str = None
+    ):
+        """
+        Initialize the Odoo API client.
+
+        Args:
+            url: Odoo server URL (default: from ODOO_URL env)
+            db: Database name (default: from ODOO_DB env)
+            username: Odoo username/email
+            password: Odoo password
+        """
+        self.url = (url or ODOO_URL).rstrip('/')
+        self.db = db or ODOO_DB
+        self.username = username
+        self.password = password
+        self.uid = None
+
+        # XML-RPC endpoints
+        self.common = xmlrpc.client.ServerProxy(f'{self.url}/xmlrpc/2/common')
+        self.models = xmlrpc.client.ServerProxy(f'{self.url}/xmlrpc/2/object')
+
+    def authenticate(self) -> int:
+        """
+        Authenticate with Odoo and get user ID.
+
+        Returns:
+            User ID if successful
+
+        Raises:
+            Exception if authentication fails
+        """
+        logger.info(f"[ODOO-API] Authenticating {self.username} on {self.db}...")
+
+        self.uid = self.common.authenticate(
+            self.db,
+            self.username,
+            self.password,
+            {}
+        )
+
+        if not self.uid:
+            raise Exception(f"Authentication failed for {self.username}")
+
+        logger.info(f"[ODOO-API] Authenticated as user {self.uid}")
+        return self.uid
+
+    def _execute(self, model: str, method: str, *args, **kwargs) -> Any:
+        """Execute an Odoo API method."""
+        if not self.uid:
+            self.authenticate()
+
+        return self.models.execute_kw(
+            self.db,
+            self.uid,
+            self.password,
+            model,
+            method,
+            args,
+            kwargs
+        )
+
+    def get_invoices(
+        self,
+        invoice_type: str = "all",
+        since_date: date = None,
+        limit: int = None
+    ) -> List[Dict[str, Any]]:
+        """
+        Get invoices from Odoo.
+
+        Args:
+            invoice_type: 'fret' (DHL/RDHL), 'fddq', or 'all'
+            since_date: Only get invoices after this date
+            limit: Maximum number of invoices to return
+
+        Returns:
+            List of invoice dictionaries
+        """
+        # Build domain filter
+        domain = []
+
+        # Filter by invoice type based on name pattern
+        if invoice_type == "fret":
+            # DHL or RDHL invoices
+            domain.append('|')
+            domain.append(['name', '=like', 'DHL%'])
+            domain.append(['name', '=like', 'RDHL%'])
+        elif invoice_type == "fddq":
+            domain.append(['name', '=like', 'FDDQ%'])
+        # 'all' = no name filter
+
+        # Filter by date
+        if since_date:
+            domain.append(['invoice_date', '>', since_date.isoformat()])
+
+        # Sort by date descending (newest first)
+        kwargs = {
+            'fields': [
+                'id',
+                'name',
+                'invoice_date',
+                'invoice_date_due',
+                'amount_total',
+                'payment_state',
+                'state',
+            ],
+            'order': 'invoice_date desc',
+        }
+
+        if limit:
+            kwargs['limit'] = limit
+
+        logger.info(f"[ODOO-API] Fetching {invoice_type} invoices (since={since_date}, limit={limit})...")
+
+        invoices = self._execute('account.move', 'search_read', domain, **kwargs)
+
+        logger.info(f"[ODOO-API] Found {len(invoices)} {invoice_type} invoices")
+
+        # Transform to match existing format
+        result = []
+        for inv in invoices:
+            result.append({
+                'odoo_id': inv['id'],
+                'invoice_number': inv['name'],
+                'invoice_date': self._parse_date(inv.get('invoice_date')),
+                'due_date': self._parse_date(inv.get('invoice_date_due')),
+                'amount': float(inv.get('amount_total', 0)),
+                'status': self._map_payment_state(inv.get('payment_state')),
+                'odoo_status': inv.get('payment_state'),
+            })
+
+        return result
+
+    def get_invoice_attachments(self, invoice_id: int) -> List[Dict[str, Any]]:
+        """
+        Get all attachments for an invoice.
+
+        Args:
+            invoice_id: Odoo invoice ID
+
+        Returns:
+            List of attachment metadata
+        """
+        attachments = self._execute(
+            'ir.attachment',
+            'search_read',
+            [
+                ['res_model', '=', 'account.move'],
+                ['res_id', '=', invoice_id],
+            ],
+            fields=['id', 'name', 'mimetype', 'file_size'],
+        )
+
+        return attachments
+
+    def download_attachment(self, attachment_id: int) -> Optional[bytes]:
+        """
+        Download attachment content.
+
+        Args:
+            attachment_id: Odoo attachment ID
+
+        Returns:
+            File content as bytes, or None if failed
+        """
+        try:
+            result = self._execute(
+                'ir.attachment',
+                'read',
+                [attachment_id],
+                fields=['datas'],
+            )
+
+            if result and result[0].get('datas'):
+                return base64.b64decode(result[0]['datas'])
+
+        except Exception as e:
+            logger.error(f"[ODOO-API] Failed to download attachment {attachment_id}: {e}")
+
+        return None
+
+    def get_invoice_with_attachments(
+        self,
+        invoice_id: int
+    ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        """
+        Get invoice details and all its attachments.
+
+        Args:
+            invoice_id: Odoo invoice ID
+
+        Returns:
+            Tuple of (invoice_data, attachments_list)
+        """
+        # Get invoice details
+        invoices = self._execute(
+            'account.move',
+            'read',
+            [invoice_id],
+            fields=[
+                'id', 'name', 'invoice_date', 'invoice_date_due',
+                'amount_total', 'payment_state', 'partner_id',
+            ],
+        )
+
+        invoice = invoices[0] if invoices else None
+
+        # Get attachments
+        attachments = self.get_invoice_attachments(invoice_id)
+
+        return invoice, attachments
+
+    def download_invoice_pdf(
+        self,
+        invoice_id: int,
+        invoice_number: str,
+        subfolder: str = None
+    ) -> Optional[str]:
+        """
+        Download the main invoice PDF.
+
+        Args:
+            invoice_id: Odoo invoice ID
+            invoice_number: Invoice number for filename
+            subfolder: Optional subfolder (e.g., 'fret' or 'fddq')
+
+        Returns:
+            Path to downloaded PDF, or None if failed
+        """
+        attachments = self.get_invoice_attachments(invoice_id)
+
+        # Find the main invoice PDF
+        invoice_pdf = None
+        for att in attachments:
+            name = att['name'].lower()
+            if att['mimetype'] == 'application/pdf':
+                # Prefer files named exactly like the invoice or "Facture_XXX.pdf"
+                if invoice_number.lower() in name or 'facture' in name:
+                    invoice_pdf = att
+                    break
+
+        if not invoice_pdf:
+            # Fallback: first PDF
+            for att in attachments:
+                if att['mimetype'] == 'application/pdf':
+                    invoice_pdf = att
+                    break
+
+        if not invoice_pdf:
+            logger.warning(f"[ODOO-API] No PDF found for invoice {invoice_number}")
+            return None
+
+        # Download content
+        content = self.download_attachment(invoice_pdf['id'])
+        if not content:
+            return None
+
+        # Save to file
+        if subfolder:
+            save_dir = PDF_DIR / subfolder / invoice_number
+        else:
+            save_dir = PDF_DIR / invoice_number
+
+        save_dir.mkdir(parents=True, exist_ok=True)
+        save_path = save_dir / f"{invoice_number}.pdf"
+
+        save_path.write_bytes(content)
+        logger.info(f"[ODOO-API] Saved {invoice_number}.pdf ({len(content)} bytes)")
+
+        return str(save_path)
+
+    def download_all_attachments(
+        self,
+        invoice_id: int,
+        invoice_number: str,
+        subfolder: str = None
+    ) -> Dict[str, str]:
+        """
+        Download all PDF attachments for an invoice.
+
+        Args:
+            invoice_id: Odoo invoice ID
+            invoice_number: Invoice number for folder naming
+            subfolder: Optional subfolder
+
+        Returns:
+            Dict mapping attachment name -> saved path
+        """
+        attachments = self.get_invoice_attachments(invoice_id)
+        result = {}
+
+        if subfolder:
+            save_dir = PDF_DIR / subfolder / invoice_number
+        else:
+            save_dir = PDF_DIR / invoice_number
+
+        save_dir.mkdir(parents=True, exist_ok=True)
+
+        for att in attachments:
+            if att['mimetype'] != 'application/pdf':
+                continue
+
+            content = self.download_attachment(att['id'])
+            if not content:
+                continue
+
+            # Sanitize filename
+            filename = att['name'].replace('/', '_').replace('\\', '_')
+            save_path = save_dir / filename
+
+            save_path.write_bytes(content)
+            result[att['name']] = str(save_path)
+
+            logger.debug(f"[ODOO-API] Saved {filename} ({len(content)} bytes)")
+
+        return result
+
+    @staticmethod
+    def _parse_date(date_val) -> Optional[date]:
+        """Parse date from Odoo format."""
+        if not date_val:
+            return None
+        if isinstance(date_val, date):
+            return date_val
+        if isinstance(date_val, str):
+            try:
+                return datetime.strptime(date_val, '%Y-%m-%d').date()
+            except ValueError:
+                return None
+        return None
+
+    @staticmethod
+    def _map_payment_state(state: str) -> str:
+        """Map Odoo payment state to our status."""
+        mapping = {
+            'paid': 'paid',
+            'not_paid': 'unpaid',
+            'partial': 'partial',
+            'in_payment': 'pending',
+            'reversed': 'reversed',
+        }
+        return mapping.get(state, 'unpaid')
+
+
+class AsyncOdooAPIClient:
+    """
+    Async wrapper for OdooAPIClient.
+    Runs sync operations in thread pool for non-blocking IO.
+    """
+
+    def __init__(self, *args, **kwargs):
+        self._client = OdooAPIClient(*args, **kwargs)
+        self._loop = None
+
+    async def __aenter__(self):
+        self._loop = asyncio.get_event_loop()
+        await self._loop.run_in_executor(None, self._client.authenticate)
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+    async def get_invoices(self, *args, **kwargs) -> List[Dict[str, Any]]:
+        return await self._loop.run_in_executor(
+            None,
+            lambda: self._client.get_invoices(*args, **kwargs)
+        )
+
+    async def get_invoice_attachments(self, invoice_id: int) -> List[Dict[str, Any]]:
+        return await self._loop.run_in_executor(
+            None,
+            lambda: self._client.get_invoice_attachments(invoice_id)
+        )
+
+    async def download_invoice_pdf(self, *args, **kwargs) -> Optional[str]:
+        return await self._loop.run_in_executor(
+            None,
+            lambda: self._client.download_invoice_pdf(*args, **kwargs)
+        )
+
+    async def download_all_attachments(self, *args, **kwargs) -> Dict[str, str]:
+        return await self._loop.run_in_executor(
+            None,
+            lambda: self._client.download_all_attachments(*args, **kwargs)
+        )
+
+    async def download_attachment(self, attachment_id: int) -> Optional[bytes]:
+        return await self._loop.run_in_executor(
+            None,
+            lambda: self._client.download_attachment(attachment_id)
+        )

@@ -796,6 +796,150 @@ async def fast_sync(
     }
 
 
+@app.post("/api/sync/api")
+async def api_sync(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    since_date: str = None
+):
+    """
+    Ultra-fast sync using Odoo XML-RPC API (no browser needed).
+    - 10x faster than Playwright scraping
+    - More reliable (no HTML parsing)
+    - Native date filtering for incremental sync
+
+    Query params:
+    - since_date: Only sync invoices after this date (YYYY-MM-DD format)
+    """
+    from datetime import datetime as dt
+
+    # Check if already syncing
+    if sync_manager.is_syncing():
+        current = sync_manager.get_current_sync()
+        return {
+            "status": "already_running",
+            "sync_id": current.sync_id if current else None,
+            "message": "Sync already in progress"
+        }
+
+    # Get user credentials for multi-tenant mode
+    odoo_username = None
+    odoo_password = None
+    user_id = None
+
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+            user_id = user.id
+            if not odoo_password:
+                raise HTTPException(status_code=400, detail="Unable to decrypt Odoo credentials")
+        else:
+            raise HTTPException(status_code=400, detail="Odoo credentials required")
+
+    # Parse since_date if provided
+    parsed_since = None
+    if since_date:
+        try:
+            parsed_since = dt.strptime(since_date, '%Y-%m-%d').date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+
+    # Create sync log
+    sync_log = SyncLog(
+        started_at=datetime.utcnow(),
+        status="running"
+    )
+    db.add(sync_log)
+    db.commit()
+    db.refresh(sync_log)
+
+    # Run API sync in background
+    asyncio.create_task(run_api_sync_task(
+        sync_log.id,
+        odoo_username,
+        odoo_password,
+        user_id,
+        parsed_since
+    ))
+
+    return {
+        "status": "started",
+        "sync_id": sync_log.id,
+        "mode": "api",
+        "message": "API sync started (10x faster than scraping)"
+    }
+
+
+async def run_api_sync_task(
+    sync_log_id: int,
+    odoo_username: str,
+    odoo_password: str,
+    user_id: int = None,
+    since_date=None
+):
+    """Background task for API-based sync."""
+    from .api_sync import api_sync_invoices
+
+    db = SessionLocal()
+    sync_log = db.query(SyncLog).filter(SyncLog.id == sync_log_id).first()
+
+    # Initialize progress tracker
+    progress = SyncProgress(
+        sync_id=sync_log_id,
+        started_at=datetime.utcnow().isoformat()
+    )
+    sync_manager._current_sync = progress
+    sync_manager._last_sync_time = datetime.utcnow()
+
+    async def progress_callback(message: str, percent: int, stats: dict):
+        progress.message = message
+        progress.progress_percent = percent
+        progress.fret_new = stats.get("fret_new", 0)
+        progress.fddq_new = stats.get("fddq_new", 0)
+        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+    try:
+        stats = await api_sync_invoices(
+            db,
+            odoo_username,
+            odoo_password,
+            user_id=user_id,
+            since_date=since_date,
+            progress_callback=progress_callback
+        )
+
+        # Update sync log
+        sync_log.status = "success"
+        sync_log.completed_at = datetime.utcnow()
+        sync_log.new_fret = stats.get("fret_new", 0)
+        sync_log.new_fddq = stats.get("fddq_new", 0)
+        sync_log.new_matches = stats.get("matches_created", 0)
+        db.commit()
+
+        progress.phase = SyncPhase.COMPLETED
+        progress.completed_at = datetime.utcnow().isoformat()
+        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+    except Exception as e:
+        logger.error(f"[API-SYNC] Error: {e}")
+        sync_log.status = "error"
+        sync_log.error_message = str(e)
+        sync_log.completed_at = datetime.utcnow()
+        db.commit()
+
+        progress.phase = SyncPhase.ERROR
+        progress.error = str(e)
+        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+    finally:
+        sync_manager._current_sync = None
+        db.close()
+
+
 def compute_invoice_status(db: Session, invoice_type: str, invoice_id: int, odoo_status: str) -> str:
     """
     Compute the effective status of an invoice.

@@ -1,0 +1,332 @@
+"""
+API-based sync module using Odoo XML-RPC API.
+Much faster and more reliable than Playwright scraping.
+"""
+import asyncio
+import logging
+import time
+from datetime import date, datetime, timedelta
+from typing import Dict, Any, Optional, List
+
+from .odoo_api_client import AsyncOdooAPIClient
+from .sync_manager import sync_manager
+
+logger = logging.getLogger("api-sync")
+
+
+async def api_sync_invoices(
+    db,
+    username: str,
+    password: str,
+    user_id: int = None,
+    since_date: date = None,
+    progress_callback=None
+) -> Dict[str, Any]:
+    """
+    Sync invoices using Odoo API (much faster than scraping).
+
+    Args:
+        db: Database session
+        username: Odoo username
+        password: Odoo password
+        user_id: User ID for multi-tenant mode
+        since_date: Only sync invoices after this date (incremental)
+        progress_callback: Optional async callback for progress updates
+
+    Returns:
+        Sync statistics
+    """
+    from .models import FretInvoice, FddqInvoice, FddqDocument
+    from .parallel_parser import parse_fddq_batch
+
+    stats = {
+        "fret_new": 0,
+        "fret_updated": 0,
+        "fret_skipped": 0,
+        "fddq_new": 0,
+        "fddq_updated": 0,
+        "fddq_skipped": 0,
+        "pdfs_downloaded": 0,
+        "errors": [],
+        "duration_seconds": 0,
+    }
+
+    start_time = time.time()
+
+    async def notify(message: str, percent: int = 0):
+        if progress_callback:
+            await progress_callback(message, percent, stats)
+
+    try:
+        await notify("Connexion à l'API Odoo...", 5)
+
+        async with AsyncOdooAPIClient(username=username, password=password) as client:
+            # Determine incremental date
+            if since_date is None:
+                # Get the most recent invoice date from DB as starting point
+                latest_fret = db.query(FretInvoice.invoice_date).filter(
+                    FretInvoice.user_id == user_id if user_id else True
+                ).order_by(FretInvoice.invoice_date.desc()).first()
+
+                latest_fddq = db.query(FddqInvoice.invoice_date).filter(
+                    FddqInvoice.user_id == user_id if user_id else True
+                ).order_by(FddqInvoice.invoice_date.desc()).first()
+
+                latest_date = None
+                if latest_fret and latest_fret[0]:
+                    latest_date = latest_fret[0]
+                if latest_fddq and latest_fddq[0]:
+                    if latest_date is None or latest_fddq[0] > latest_date:
+                        latest_date = latest_fddq[0]
+
+                if latest_date:
+                    # Sync from 1 day before latest to catch any we might have missed
+                    since_date = latest_date - timedelta(days=1)
+                    logger.info(f"[API-SYNC] Incremental sync from {since_date}")
+
+            # Fetch FRET invoices
+            await notify("Récupération factures FRET...", 10)
+            fret_invoices = await client.get_invoices("fret", since_date=since_date)
+            logger.info(f"[API-SYNC] Found {len(fret_invoices)} FRET invoices")
+
+            # Fetch FDDQ invoices
+            await notify("Récupération factures FDDQ...", 20)
+            fddq_invoices = await client.get_invoices("fddq", since_date=since_date)
+            logger.info(f"[API-SYNC] Found {len(fddq_invoices)} FDDQ invoices")
+
+            total_invoices = len(fret_invoices) + len(fddq_invoices)
+            processed = 0
+
+            # Process FRET invoices
+            await notify(f"Traitement {len(fret_invoices)} factures FRET...", 25)
+
+            for inv_data in fret_invoices:
+                # Check for existing
+                query = db.query(FretInvoice).filter(
+                    FretInvoice.invoice_number == inv_data["invoice_number"]
+                )
+                if user_id is not None:
+                    query = query.filter(FretInvoice.user_id == user_id)
+                existing = query.first()
+
+                if existing:
+                    # Update status
+                    existing.odoo_status = inv_data.get("odoo_status")
+                    if inv_data.get("invoice_date"):
+                        existing.invoice_date = inv_data["invoice_date"]
+                    if inv_data.get("due_date"):
+                        existing.due_date = inv_data["due_date"]
+                    if inv_data.get("amount"):
+                        existing.amount = inv_data["amount"]
+
+                    if not existing.pdf_path:
+                        # Download PDF if missing
+                        pdf_path = await client.download_invoice_pdf(
+                            inv_data["odoo_id"],
+                            inv_data["invoice_number"],
+                            subfolder="fret"
+                        )
+                        if pdf_path:
+                            existing.pdf_path = pdf_path
+                            stats["pdfs_downloaded"] += 1
+                        stats["fret_updated"] += 1
+                    else:
+                        stats["fret_skipped"] += 1
+                else:
+                    # Create new invoice
+                    fret = FretInvoice(
+                        invoice_number=inv_data["invoice_number"],
+                        odoo_id=inv_data["odoo_id"],
+                        invoice_date=inv_data.get("invoice_date"),
+                        due_date=inv_data.get("due_date"),
+                        amount=inv_data.get("amount"),
+                        odoo_status=inv_data.get("odoo_status"),
+                        status=inv_data.get("status") or "unpaid",
+                        user_id=user_id,
+                    )
+
+                    # Download PDF
+                    pdf_path = await client.download_invoice_pdf(
+                        inv_data["odoo_id"],
+                        inv_data["invoice_number"],
+                        subfolder="fret"
+                    )
+                    if pdf_path:
+                        fret.pdf_path = pdf_path
+                        stats["pdfs_downloaded"] += 1
+
+                    db.add(fret)
+                    stats["fret_new"] += 1
+
+                processed += 1
+                percent = 25 + int((processed / max(total_invoices, 1)) * 35)
+                await notify(f"FRET: {inv_data['invoice_number']}", percent)
+
+            db.commit()
+
+            # Process FDDQ invoices
+            await notify(f"Traitement {len(fddq_invoices)} factures FDDQ...", 60)
+
+            fddq_to_parse = []
+
+            for inv_data in fddq_invoices:
+                query = db.query(FddqInvoice).filter(
+                    FddqInvoice.invoice_number == inv_data["invoice_number"]
+                )
+                if user_id is not None:
+                    query = query.filter(FddqInvoice.user_id == user_id)
+                existing = query.first()
+
+                if existing:
+                    # Update status
+                    existing.odoo_status = inv_data.get("odoo_status")
+                    if inv_data.get("invoice_date"):
+                        existing.invoice_date = inv_data["invoice_date"]
+                    if inv_data.get("due_date"):
+                        existing.due_date = inv_data["due_date"]
+                    if inv_data.get("amount"):
+                        existing.amount = inv_data["amount"]
+
+                    if not existing.pdf_path or not existing.awb_number:
+                        # Download all attachments
+                        attachments = await client.download_all_attachments(
+                            inv_data["odoo_id"],
+                            inv_data["invoice_number"],
+                            subfolder="fddq"
+                        )
+
+                        # Find main invoice PDF
+                        for name, path in attachments.items():
+                            if inv_data["invoice_number"].lower() in name.lower():
+                                existing.pdf_path = path
+                                fddq_to_parse.append(existing)
+                                stats["pdfs_downloaded"] += 1
+                                break
+
+                        # Store other documents
+                        for name, path in attachments.items():
+                            if inv_data["invoice_number"].lower() not in name.lower():
+                                # Create document record
+                                doc_type = _detect_document_type(name)
+                                existing_doc = db.query(FddqDocument).filter(
+                                    FddqDocument.fddq_invoice_id == existing.id,
+                                    FddqDocument.document_name == name
+                                ).first()
+                                if not existing_doc:
+                                    doc = FddqDocument(
+                                        fddq_invoice_id=existing.id,
+                                        document_name=name,
+                                        document_type=doc_type,
+                                        pdf_path=path,
+                                    )
+                                    db.add(doc)
+
+                        stats["fddq_updated"] += 1
+                    else:
+                        stats["fddq_skipped"] += 1
+                else:
+                    # Create new invoice
+                    fddq = FddqInvoice(
+                        invoice_number=inv_data["invoice_number"],
+                        odoo_id=inv_data["odoo_id"],
+                        invoice_date=inv_data.get("invoice_date"),
+                        due_date=inv_data.get("due_date"),
+                        amount=inv_data.get("amount"),
+                        odoo_status=inv_data.get("odoo_status"),
+                        status=inv_data.get("status") or "unpaid",
+                        user_id=user_id,
+                    )
+                    db.add(fddq)
+                    db.flush()  # Get ID
+
+                    # Download all attachments
+                    attachments = await client.download_all_attachments(
+                        inv_data["odoo_id"],
+                        inv_data["invoice_number"],
+                        subfolder="fddq"
+                    )
+
+                    for name, path in attachments.items():
+                        if inv_data["invoice_number"].lower() in name.lower():
+                            fddq.pdf_path = path
+                            fddq_to_parse.append(fddq)
+                            stats["pdfs_downloaded"] += 1
+                        else:
+                            doc_type = _detect_document_type(name)
+                            doc = FddqDocument(
+                                fddq_invoice_id=fddq.id,
+                                document_name=name,
+                                document_type=doc_type,
+                                pdf_path=path,
+                            )
+                            db.add(doc)
+
+                    stats["fddq_new"] += 1
+
+                processed += 1
+                percent = 60 + int(((processed - len(fret_invoices)) / max(len(fddq_invoices), 1)) * 20)
+                await notify(f"FDDQ: {inv_data['invoice_number']}", percent)
+
+            db.commit()
+
+            # Parse FDDQ PDFs to extract AWB numbers
+            if fddq_to_parse:
+                await notify(f"Parsing {len(fddq_to_parse)} factures FDDQ...", 85)
+                pdf_paths = [f.pdf_path for f in fddq_to_parse if f.pdf_path]
+
+                if pdf_paths:
+                    parse_results = parse_fddq_batch(pdf_paths)
+
+                    for fddq in fddq_to_parse:
+                        if not fddq.pdf_path:
+                            continue
+                        result = parse_results.get(fddq.pdf_path)
+                        if result and result.get("data"):
+                            data = result["data"]
+                            if data.get("awb_number"):
+                                fddq.awb_number = data["awb_number"]
+                            if data.get("total_amount") is not None:
+                                fddq.amount = data["total_amount"]
+                            if data.get("shipper_name"):
+                                fddq.shipper_name = data["shipper_name"]
+                            if data.get("consignee_name"):
+                                fddq.consignee_name = data["consignee_name"]
+
+                    db.commit()
+
+            # Run matching
+            await notify("Matching FRET/FDDQ via AWB...", 90)
+            from .matcher import InvoiceMatcher
+            matcher = InvoiceMatcher(db)
+            match_stats = matcher.run_matching()
+            stats["matches_created"] = match_stats.get("new_matches_created", 0)
+
+            await notify("Sync terminé!", 100)
+
+    except Exception as e:
+        logger.error(f"[API-SYNC] Error: {e}")
+        stats["errors"].append(str(e))
+        raise
+
+    finally:
+        stats["duration_seconds"] = round(time.time() - start_time, 2)
+
+    return stats
+
+
+def _detect_document_type(filename: str) -> str:
+    """Detect document type from filename."""
+    name_lower = filename.lower()
+
+    if 'declaration' in name_lower or 'ddq' in name_lower:
+        return 'DECLARATION'
+    elif 'awb' in name_lower:
+        return 'AWB'
+    elif 'invoice' in name_lower or 'facture' in name_lower:
+        return 'INVOICE'
+    elif '_ob' in name_lower or 'outbound' in name_lower:
+        return 'OB'
+    elif '_ib' in name_lower or 'inbound' in name_lower:
+        return 'IB'
+    else:
+        return 'OTHER'
