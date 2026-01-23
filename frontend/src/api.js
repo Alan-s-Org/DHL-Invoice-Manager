@@ -25,20 +25,12 @@ async function fetchApi(endpoint, options = {}) {
 // Stats
 export const fetchStats = () => fetchApi('/stats')
 
-// Sync
+// Sync - All modes now use the same fast API sync
 export const startSync = () => fetchApi('/sync', { method: 'POST' })
-export const startFetchOnly = () => fetchApi('/sync/fetch-only', { method: 'POST' })
+export const startFetchOnly = () => fetchApi('/sync', { method: 'POST' })  // Same as startSync
 export const startMatchParse = () => fetchApi('/sync/match-parse', { method: 'POST' })
-// Fast sync with options: quick=true for latest invoices only, max_pages to limit pages
-export const startFastSync = (options = {}) => {
-  const params = new URLSearchParams()
-  if (options.quick) params.append('quick', 'true')
-  if (options.maxPages) params.append('max_pages', options.maxPages)
-  const query = params.toString()
-  return fetchApi(`/sync/fast${query ? '?' + query : ''}`, { method: 'POST' })
-}
-// Quick sync: only fetch latest/new invoices (first page only) - fastest option
-export const startQuickSync = () => startFastSync({ quick: true })
+export const startFastSync = () => fetchApi('/sync', { method: 'POST' })  // Same as startSync
+export const startQuickSync = () => fetchApi('/sync', { method: 'POST' })  // Same as startSync
 export const cancelSync = () => fetchApi('/sync/cancel', { method: 'POST' })
 export const resetSync = () => fetchApi('/sync/reset', { method: 'POST' })
 export const resyncDdqDocuments = (force = false) => fetchApi(`/invoices/fddq/resync-all-documents?force=${force}`, { method: 'POST' })
