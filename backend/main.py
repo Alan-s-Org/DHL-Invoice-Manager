@@ -459,13 +459,14 @@ async def sync_invoices(
         if user:
             user_id = user.id
 
-    # Run sync in background with progress tracking
-    asyncio.create_task(run_sync_task_with_progress(sync_log.id, odoo_username, odoo_password, user_id))
+    # Run API sync in background (faster than Playwright)
+    asyncio.create_task(run_api_sync_task(sync_log.id, odoo_username, odoo_password, user_id))
 
     return {
         "status": "started",
         "sync_id": sync_log.id,
-        "message": "Sync started in background"
+        "mode": "api",
+        "message": "Sync started (API mode)"
     }
 
 
@@ -511,12 +512,14 @@ async def sync_fetch_only(
         if user:
             user_id = user.id
 
-    asyncio.create_task(run_fetch_only_task(sync_log.id, odoo_username, odoo_password, user_id))
+    # Use API sync (includes fetch, parse, and match)
+    asyncio.create_task(run_api_sync_task(sync_log.id, odoo_username, odoo_password, user_id))
 
     return {
         "status": "started",
         "sync_id": sync_log.id,
-        "message": "Fetch started"
+        "mode": "api",
+        "message": "Sync started (API mode)"
     }
 
 
@@ -776,23 +779,19 @@ async def fast_sync(
         if user:
             user_id = user.id
 
-    # Run fast sync in background with progress tracking (same as full sync)
-    asyncio.create_task(run_fast_sync_task_with_progress(
+    # Run API sync in background (API is already fast and incremental by default)
+    asyncio.create_task(run_api_sync_task(
         sync_log.id,
         odoo_username,
         odoo_password,
-        user_id,
-        quick_mode=quick,
-        max_pages=max_pages,
-        incremental=incremental
+        user_id
     ))
 
-    mode_desc = "incremental (nouvelles factures seulement)" if incremental else ("quick (latest invoices only)" if quick else ("limited pages" if max_pages else "full"))
     return {
         "status": "started",
         "sync_id": sync_log.id,
-        "mode": mode_desc,
-        "message": f"Fast sync started in background ({mode_desc})"
+        "mode": "api",
+        "message": "Sync started (API mode - auto-incremental)"
     }
 
 
@@ -879,13 +878,20 @@ async def run_api_sync_task(
     odoo_username: str,
     odoo_password: str,
     user_id: int = None,
-    since_date=None
+    since_date=None,
+    odoo_url: str = None
 ):
     """Background task for API-based sync."""
     from .api_sync import api_sync_invoices
 
     db = SessionLocal()
     sync_log = db.query(SyncLog).filter(SyncLog.id == sync_log_id).first()
+
+    # Get user's Odoo URL in multi-tenant mode
+    if user_id and not odoo_url:
+        user = db.query(User).filter(User.id == user_id).first()
+        if user and user.odoo_url:
+            odoo_url = user.odoo_url
 
     # Initialize progress tracker
     progress = SyncProgress(
@@ -909,7 +915,8 @@ async def run_api_sync_task(
             odoo_password,
             user_id=user_id,
             since_date=since_date,
-            progress_callback=progress_callback
+            progress_callback=progress_callback,
+            odoo_url=odoo_url
         )
 
         # Update sync log

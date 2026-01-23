@@ -20,7 +20,9 @@ async def api_sync_invoices(
     password: str,
     user_id: int = None,
     since_date: date = None,
-    progress_callback=None
+    progress_callback=None,
+    odoo_url: str = None,
+    odoo_db: str = None
 ) -> Dict[str, Any]:
     """
     Sync invoices using Odoo API (much faster than scraping).
@@ -32,6 +34,8 @@ async def api_sync_invoices(
         user_id: User ID for multi-tenant mode
         since_date: Only sync invoices after this date (incremental)
         progress_callback: Optional async callback for progress updates
+        odoo_url: Odoo server URL (for multi-tenant mode)
+        odoo_db: Odoo database name (for multi-tenant mode)
 
     Returns:
         Sync statistics
@@ -60,7 +64,12 @@ async def api_sync_invoices(
     try:
         await notify("Connexion à l'API Odoo...", 5)
 
-        async with AsyncOdooAPIClient(username=username, password=password) as client:
+        async with AsyncOdooAPIClient(
+            url=odoo_url,
+            db=odoo_db,
+            username=username,
+            password=password
+        ) as client:
             # Determine incremental date
             if since_date is None:
                 # Get the most recent invoice date from DB as starting point
