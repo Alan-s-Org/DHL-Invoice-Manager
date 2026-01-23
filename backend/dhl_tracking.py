@@ -304,12 +304,26 @@ class DHLTrackingClient:
             "city": destination.get("address", {}).get("addressLocality", ""),
         }
 
-        # Status
+        # Status - check both shipment level and latest event (like Ship24 does)
         status = shipment.get("status", {})
         status_text = status.get("status", "").lower()
+        events = shipment.get("events", [])
+        latest_event = events[0] if events else {}
+
+        # Map the shipment-level status first
+        mapped_status = self._map_status(status_text)
+
+        # If still in_transit, check the latest event status (DHL API sometimes lags)
+        if mapped_status == "in_transit" and latest_event:
+            latest_event_status = latest_event.get("status", "").lower()
+            event_based_status = self._map_status(latest_event_status)
+            if event_based_status == "delivered":
+                mapped_status = "delivered"
+                logger.info(f"DHL status corrected to 'delivered' based on latest event: {latest_event_status}")
+
         result["status"] = {
             "code": status.get("statusCode", ""),
-            "status": self._map_status(status_text),
+            "status": mapped_status,
             "description": status.get("description", status_text),
             "timestamp": status.get("timestamp"),
             "location": status.get("location", {}).get("address", {}).get("addressLocality", ""),
@@ -325,8 +339,7 @@ class DHLTrackingClient:
         result["pieces"] = details.get("totalNumberOfPieces")
         result["weight_kg"] = details.get("weight", {}).get("value")
 
-        # Events
-        events = shipment.get("events", [])
+        # Events (already fetched above for status check)
         result["events"] = []
 
         for event in events:
