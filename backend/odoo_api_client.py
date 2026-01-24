@@ -1,6 +1,5 @@
 """
-Odoo API client using XML-RPC for fast, reliable invoice sync.
-Replaces Playwright scraping with direct API calls.
+Odoo API client using XML-RPC for invoice sync.
 """
 import asyncio
 import base64
@@ -24,7 +23,6 @@ PDF_DIR = Path(os.getenv("PDF_DIR", "/app/data/pdfs"))
 class OdooAPIClient:
     """
     Odoo API client using XML-RPC.
-    Much faster and more reliable than web scraping.
     """
 
     def __init__(

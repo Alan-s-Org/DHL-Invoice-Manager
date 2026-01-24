@@ -65,10 +65,10 @@ async def fetch_all_invoices_concurrent(
     fddq_existing_check: callable = None
 ) -> Tuple[List[Dict], List[Dict]]:
     """
-    Fetch FRET and FDDQ invoice lists sequentially (Playwright can't handle concurrent navigation).
+    Fetch FRET and FDDQ invoice lists sequentially.
 
     Args:
-        client: OdooClient instance
+        client: Odoo API client instance
         quick_mode: If True, only fetch first page of each type (fastest option)
         max_pages: Maximum number of pages to fetch per type (None = all)
         fret_existing_check: Optional callback(invoice_number) -> bool for incremental FRET sync
@@ -84,7 +84,6 @@ async def fetch_all_invoices_concurrent(
 
     check_cancel()  # Check before starting
 
-    # Must be sequential - Playwright can't navigate to multiple pages at once
     logger.info("[FETCH] Chargement liste FRET...")
     fret_invoices = await client.get_invoices_list(
         "fret",
@@ -120,7 +119,7 @@ async def download_pdfs_concurrent(
     Download multiple PDFs concurrently with semaphore limiting.
 
     Args:
-        client: OdooClient instance
+        client: Odoo API client instance
         download_tasks: List of dicts with 'key', 'func', 'args' for each download
         progress_callback: Optional async callback(completed, total) for progress updates
 

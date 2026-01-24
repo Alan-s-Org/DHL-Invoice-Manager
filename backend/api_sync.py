@@ -1,6 +1,5 @@
 """
 API-based sync module using Odoo XML-RPC API.
-Much faster and more reliable than Playwright scraping.
 """
 import asyncio
 import logging

@@ -23,14 +23,12 @@ Factures de droit de quai, contiennent directement le numero AWB.
 
 - Python 3.11+
 - Node.js 18+
-- Playwright browsers
 
 ### Backend
 
 ```bash
 cd backend
 pip install -r requirements.txt
-playwright install chromium
 
 # Demarrer le serveur
 uvicorn main:app --reload --port 8000
@@ -79,7 +77,7 @@ PDF_STORAGE_PATH=./data/pdfs
 dhl-invoice-matcher/
 ├── backend/
 │   ├── main.py              # FastAPI app
-│   ├── odoo_client.py       # Client scraping Odoo
+│   ├── odoo_api_client.py   # Client API Odoo (XML-RPC)
 │   ├── pdf_parser.py        # Extraction AWB des PDFs
 │   ├── matcher.py           # Logique de matching
 │   ├── models.py            # Modeles SQLAlchemy
