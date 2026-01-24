@@ -2514,13 +2514,15 @@ async def login(request: Request, response: Response, db: Session = Depends(get_
             raise HTTPException(status_code=401, detail=error or "Identifiants invalides")
 
         # Create or update user
+        odoo_db = os.getenv("ODOO_DB", "irokoo-antelope-main-8818808")
         user = OdooAuthService.create_or_update_user(
             db=db,
             email=email,
             odoo_url=odoo_url,
+            odoo_db=odoo_db,
             odoo_username=username,
             odoo_password=password,
-            user_info=user_info
+            display_name=user_info.get("name") if user_info else None
         )
 
         # Create session
