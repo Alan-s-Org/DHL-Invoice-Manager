@@ -417,7 +417,7 @@ class InvoiceMatcher:
             "fret_credit_notes_count": fret_credit_notes_count,
             "fret_credit_notes_amount": float(fret_credit_notes_amount),
             "total_awbs": total_awbs,
-            "last_sync": last_sync.completed_at.isoformat() if last_sync and last_sync.completed_at else None
+            "last_sync": (last_sync.completed_at.isoformat() + "Z") if last_sync and last_sync.completed_at else None
         }
 
     def get_fret_with_matches(self, fret_id: int) -> dict:

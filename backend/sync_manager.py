@@ -281,9 +281,9 @@ class SyncManager:
         return {
             "enabled": self._auto_sync_enabled,
             "interval_minutes": self._auto_sync_interval_minutes,
-            "last_sync": self._last_sync_time.isoformat() if self._last_sync_time else None,
+            "last_sync": (self._last_sync_time.isoformat() + "Z") if self._last_sync_time else None,
             "next_sync": (
-                (self._last_sync_time + timedelta(minutes=self._auto_sync_interval_minutes)).isoformat()
+                (self._last_sync_time + timedelta(minutes=self._auto_sync_interval_minutes)).isoformat() + "Z"
                 if self._last_sync_time and self._auto_sync_enabled else None
             ),
         }
@@ -299,9 +299,9 @@ class SyncManager:
         return {
             "enabled": self._auto_tracking_enabled,
             "interval_minutes": self._auto_tracking_interval_minutes,
-            "last_refresh": self._last_tracking_refresh_time.isoformat() if self._last_tracking_refresh_time else None,
+            "last_refresh": (self._last_tracking_refresh_time.isoformat() + "Z") if self._last_tracking_refresh_time else None,
             "next_refresh": (
-                (self._last_tracking_refresh_time + timedelta(minutes=self._auto_tracking_interval_minutes)).isoformat()
+                (self._last_tracking_refresh_time + timedelta(minutes=self._auto_tracking_interval_minutes)).isoformat() + "Z"
                 if self._last_tracking_refresh_time and self._auto_tracking_enabled else None
             ),
         }

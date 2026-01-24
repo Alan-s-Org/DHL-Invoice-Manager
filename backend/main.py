@@ -894,7 +894,7 @@ async def run_api_sync_task(
     # Initialize progress tracker
     progress = SyncProgress(
         sync_id=sync_log_id,
-        started_at=datetime.utcnow().isoformat()
+        started_at=datetime.utcnow().isoformat() + "Z"
     )
     sync_manager._current_sync = progress
     sync_manager._last_sync_time = datetime.utcnow()
@@ -926,7 +926,7 @@ async def run_api_sync_task(
         db.commit()
 
         progress.phase = SyncPhase.COMPLETED
-        progress.completed_at = datetime.utcnow().isoformat()
+        progress.completed_at = datetime.utcnow().isoformat() + "Z"
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
     except Exception as e:
@@ -1300,7 +1300,7 @@ async def run_match_parse_task(sync_log_id: int, user_id: int = None):
 
     progress = SyncProgress(
         sync_id=sync_log_id,
-        started_at=datetime.utcnow().isoformat()
+        started_at=datetime.utcnow().isoformat() + "Z"
     )
     sync_manager._current_sync = progress
     sync_manager._last_sync_time = datetime.utcnow()
@@ -1378,7 +1378,7 @@ async def run_match_parse_task(sync_log_id: int, user_id: int = None):
         sync_task.shipments_created = shipments_created
         db.commit()
 
-        progress.completed_at = datetime.utcnow().isoformat()
+        progress.completed_at = datetime.utcnow().isoformat() + "Z"
         await update_progress(
             SyncPhase.COMPLETED,
             f"Match/Parse termine: {len(unparsed_docs)} docs, {match_stats['new_matches_created']} matches, {shipments_created} expeditions",
@@ -1401,7 +1401,7 @@ async def run_match_parse_task(sync_log_id: int, user_id: int = None):
         db.commit()
 
         progress.error = str(e)
-        progress.completed_at = datetime.utcnow().isoformat()
+        progress.completed_at = datetime.utcnow().isoformat() + "Z"
         await update_progress(SyncPhase.ERROR, f"Erreur: {str(e)}", progress.progress_percent)
         raise
 
@@ -1420,8 +1420,8 @@ def get_sync_status(sync_id: int, db: Session = Depends(get_db)):
     return {
         "id": sync_log.id,
         "status": sync_log.status,
-        "started_at": sync_log.started_at.isoformat() if sync_log.started_at else None,
-        "completed_at": sync_log.completed_at.isoformat() if sync_log.completed_at else None,
+        "started_at": (sync_log.started_at.isoformat() + "Z") if sync_log.started_at else None,
+        "completed_at": (sync_log.completed_at.isoformat() + "Z") if sync_log.completed_at else None,
         "fret_synced": sync_log.fret_synced,
         "fddq_synced": sync_log.fddq_synced,
         "new_matches": sync_log.new_matches,
@@ -3749,8 +3749,8 @@ def _sync_task_to_dict(task: SyncTask) -> dict:
             },
             "shipments_created": task.shipments_created,
             "error_message": task.error_message,
-            "started_at": task.started_at.isoformat() if task.started_at else None,
-            "completed_at": task.completed_at.isoformat() if task.completed_at else None
+            "started_at": (task.started_at.isoformat() + "Z") if task.started_at else None,
+            "completed_at": (task.completed_at.isoformat() + "Z") if task.completed_at else None
         }
     }
 
