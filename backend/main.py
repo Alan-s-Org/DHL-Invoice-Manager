@@ -2964,6 +2964,14 @@ async def list_shipments(
         # Get note count
         notes_count = db.query(ShipmentNote).filter(ShipmentNote.shipment_id == ship.id).count()
 
+        # Find linked tracking (for outgoing shipments)
+        linked_tracking = None
+        if ship.direction == 'outgoing':
+            linked_tracking = db.query(TrackedShipment).filter(
+                TrackedShipment.awb_number == ship.awb_number,
+                TrackedShipment.shipment_type == 'outgoing'
+            ).first()
+
         result.append({
             "id": ship.id,
             "awb_number": ship.awb_number,
@@ -2975,6 +2983,8 @@ async def list_shipments(
             "direction": ship.direction,  # 'outgoing' (from SBH) or 'incoming' (to SBH)
             "shipper_name": ship.shipper_name,
             "notes_count": notes_count,
+            "tracking_id": linked_tracking.id if linked_tracking else None,
+            "receipt_pdf_path": linked_tracking.receipt_pdf_path if linked_tracking else None,
             "shipper_address": ship.shipper_address,
             "shipper_city": ship.shipper_city,
             "shipper_country": ship.shipper_country,
@@ -5867,6 +5877,22 @@ async def refresh_tracked_shipment(
 
     if not tracked:
         raise HTTPException(status_code=404, detail="Tracked shipment not found")
+
+    # Skip API call for delivered shipments - return cached data
+    if tracked.tracking_status == "delivered":
+        return {
+            "id": tracked.id,
+            "awb_number": tracked.awb_number,
+            "tracking_status": tracked.tracking_status,
+            "tracking_status_detail": tracked.tracking_status_detail,
+            "tracking_location": tracked.tracking_location,
+            "last_tracking_check": tracked.last_tracking_check.isoformat() if tracked.last_tracking_check else None,
+            "tracking_error": None,
+            "found": True,
+            "matches": {},
+            "skipped": True,
+            "reason": "Shipment already delivered"
+        }
 
     try:
         result = await tracking_service.refresh_tracking(db, tracked)

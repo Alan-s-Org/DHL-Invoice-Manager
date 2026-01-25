@@ -561,13 +561,15 @@ function Tracking() {
               </svg>
               Modifier
             </button>
-            <button
-              onClick={() => refreshMutation.mutate(item.id)}
-              disabled={refreshMutation.isPending}
-              className="btn-secondary text-sm"
-            >
-              {refreshMutation.isPending ? '...' : 'Actualiser le tracking'}
-            </button>
+            {item.tracking_status !== 'delivered' && (
+              <button
+                onClick={() => refreshMutation.mutate(item.id)}
+                disabled={refreshMutation.isPending}
+                className="btn-secondary text-sm"
+              >
+                {refreshMutation.isPending ? '...' : 'Actualiser le tracking'}
+              </button>
+            )}
             <button
               onClick={() => {
                 if (confirm('Supprimer ce suivi ?')) {

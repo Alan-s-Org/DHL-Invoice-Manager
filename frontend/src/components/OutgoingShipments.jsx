@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams, Link } from 'react-router-dom'
-import { fetchOutgoingShipments, updateShipment, deleteShipment, deleteTrackedShipment, addShipmentNote, deleteShipmentNote, fetchShipmentDetail, importTrackingReceipt, getFretPdfUrl, getFddqPdfUrl, getDocumentPdfUrl, getFddqDocumentUrl } from '../api'
+import { fetchOutgoingShipments, updateShipment, deleteShipment, deleteTrackedShipment, addShipmentNote, deleteShipmentNote, fetchShipmentDetail, importTrackingReceipt, uploadTrackingReceipt, deleteTrackingReceipt, getFretPdfUrl, getFddqPdfUrl, getDocumentPdfUrl, getFddqDocumentUrl } from '../api'
 import SyncButton from './SyncButton'
 import AWBLink from './AWBLink'
 import InvoiceLink from './InvoiceLink'
@@ -20,6 +20,7 @@ function OutgoingShipments() {
   const [importLabel, setImportLabel] = useState('')
   const [deleteConfirmId, setDeleteConfirmId] = useState(null)
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
+  const [uploadingReceipt, setUploadingReceipt] = useState(null)
 
   const queryClient = useQueryClient()
 
@@ -99,6 +100,23 @@ function OutgoingShipments() {
     },
   })
 
+  // Upload receipt mutation
+  const uploadReceiptMutation = useMutation({
+    mutationFn: ({ id, file }) => uploadTrackingReceipt(id, file),
+    onSuccess: () => {
+      queryClient.invalidateQueries(['outgoing-shipments'])
+      setUploadingReceipt(null)
+    },
+  })
+
+  // Delete receipt mutation
+  const deleteReceiptMutation = useMutation({
+    mutationFn: deleteTrackingReceipt,
+    onSuccess: () => {
+      queryClient.invalidateQueries(['outgoing-shipments'])
+    },
+  })
+
   // Helper: Check if a shipment can be deleted (no FRET or FDDQ invoice associated)
   const canDeleteShipment = (shipment) => {
     // Tracked shipments without invoice can always be deleted
@@ -119,6 +137,15 @@ function OutgoingShipments() {
     e.preventDefault()
     if (!importFile) return
     importReceiptMutation.mutate({ file: importFile, label: importLabel || null })
+  }
+
+  // Handle receipt file upload
+  const handleReceiptUpload = (trackingId, event) => {
+    const file = event.target.files?.[0]
+    if (file) {
+      setUploadingReceipt(trackingId)
+      uploadReceiptMutation.mutate({ id: trackingId, file })
+    }
   }
 
   const formatDate = (dateStr) => {
@@ -720,6 +747,78 @@ function OutgoingShipments() {
                             )}
                             {shipment.origin && (
                               <p className="text-sm text-gray-600">{shipment.origin}</p>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Receipt PDF - Recu DHL */}
+                        {shipment.tracking_id && (
+                          <div className="bg-white p-4 rounded border">
+                            <h4 className="font-medium text-sm mb-3">Recu DHL</h4>
+                            {shipment.receipt_pdf_path ? (
+                              <div className="flex items-center gap-3">
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    openPdf(`/api/tracking/${shipment.tracking_id}/receipt`, `Recu DHL - ${shipment.awb_number}`)
+                                  }}
+                                  className="flex items-center gap-2 text-blue-600 hover:text-blue-700"
+                                >
+                                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                                  </svg>
+                                  Voir
+                                </button>
+                                <a
+                                  href={`/api/tracking/${shipment.tracking_id}/receipt?download=true`}
+                                  className="flex items-center gap-1 text-green-600 hover:text-green-700 text-sm"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                  </svg>
+                                  Telecharger
+                                </a>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    if (confirm('Supprimer le recu ?')) {
+                                      deleteReceiptMutation.mutate(shipment.tracking_id)
+                                    }
+                                  }}
+                                  disabled={deleteReceiptMutation.isPending}
+                                  className="text-red-500 hover:text-red-600 text-sm"
+                                >
+                                  {deleteReceiptMutation.isPending ? '...' : 'Supprimer'}
+                                </button>
+                                <label className="text-gray-500 hover:text-gray-600 text-sm cursor-pointer" onClick={(e) => e.stopPropagation()}>
+                                  Remplacer
+                                  <input
+                                    type="file"
+                                    accept=".pdf"
+                                    className="hidden"
+                                    onChange={(e) => handleReceiptUpload(shipment.tracking_id, e)}
+                                  />
+                                </label>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
+                                <label className={`btn-secondary text-sm cursor-pointer ${uploadingReceipt === shipment.tracking_id ? 'opacity-50' : ''}`}>
+                                  {uploadingReceipt === shipment.tracking_id ? 'Envoi en cours...' : 'Ajouter un recu PDF'}
+                                  <input
+                                    type="file"
+                                    accept=".pdf"
+                                    className="hidden"
+                                    disabled={uploadingReceipt === shipment.tracking_id}
+                                    onChange={(e) => handleReceiptUpload(shipment.tracking_id, e)}
+                                  />
+                                </label>
+                                <span className="text-xs text-gray-500">Conservez le recu de l'envoi DHL</span>
+                              </div>
+                            )}
+                            {uploadReceiptMutation.isError && (
+                              <p className="text-red-500 text-sm mt-2">{uploadReceiptMutation.error.message}</p>
                             )}
                           </div>
                         )}
