@@ -12,6 +12,7 @@ from typing import Optional, Tuple, Dict, Any
 from sqlalchemy.orm import Session
 
 from .models import User, UserSession
+from .crypto import encrypt_credential
 
 logger = logging.getLogger("odoo-auth")
 
@@ -115,15 +116,18 @@ class OdooAuthService:
         """
         user = db.query(User).filter(User.email == email).first()
 
+        # Encrypt password before storing
+        encrypted_password = encrypt_credential(odoo_password)
+
         if user:
             # Update existing user
             user.odoo_url = odoo_url
             user.odoo_db = odoo_db
             user.odoo_username = odoo_username
-            user.odoo_password = odoo_password
+            user.odoo_password_encrypted = encrypted_password
             if display_name:
                 user.display_name = display_name
-            user.last_login = datetime.utcnow()
+            user.last_login_at = datetime.utcnow()
         else:
             # Create new user
             user = User(
@@ -131,10 +135,10 @@ class OdooAuthService:
                 odoo_url=odoo_url,
                 odoo_db=odoo_db,
                 odoo_username=odoo_username,
-                odoo_password=odoo_password,
+                odoo_password_encrypted=encrypted_password,
                 display_name=display_name or email.split('@')[0],
                 created_at=datetime.utcnow(),
-                last_login=datetime.utcnow()
+                last_login_at=datetime.utcnow()
             )
             db.add(user)
 
