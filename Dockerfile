@@ -36,11 +36,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install system dependencies for PDF processing
+# Install system dependencies for PDF processing and PostgreSQL
 RUN apt-get update && apt-get install -y --no-install-recommends \
     # Fonts for PDF rendering
     fonts-liberation \
     fonts-dejavu-core \
+    # PostgreSQL client library (required for psycopg2)
+    libpq5 \
     # Cleanup
     && rm -rf /var/lib/apt/lists/*
 
