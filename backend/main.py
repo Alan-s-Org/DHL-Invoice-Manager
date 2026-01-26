@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 import uuid
 import shutil
 
-from .database import get_db, init_db, engine, SessionLocal, is_mysql
+from .database import get_db, init_db, engine, SessionLocal, is_mysql, is_postgresql
 from .models import (
     FretInvoice, FretDocument, AwbEntry,
     FddqInvoice, FddqDocument, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base,
@@ -208,6 +208,32 @@ def run_migrations():
 
                 if current_type != 'TEXT':
                     conn.execute(text('ALTER TABLE tracking_events MODIFY COLUMN status_code TEXT'))
+                    conn.commit()
+                    print(f"Migration: Converted tracking_events.status_code from {current_type} to TEXT")
+            elif is_postgresql:
+                # Check and convert status column using PostgreSQL information_schema
+                result = conn.execute(text(
+                    "SELECT data_type FROM information_schema.columns "
+                    "WHERE table_name = 'tracking_events' AND column_name = 'status'"
+                ))
+                row = result.fetchone()
+                current_type = row[0].upper() if row else ''
+
+                if current_type not in ('TEXT', 'CHARACTER VARYING'):
+                    conn.execute(text('ALTER TABLE tracking_events ALTER COLUMN status TYPE TEXT'))
+                    conn.commit()
+                    print(f"Migration: Converted tracking_events.status from {current_type} to TEXT")
+
+                # Check and convert status_code column
+                result = conn.execute(text(
+                    "SELECT data_type FROM information_schema.columns "
+                    "WHERE table_name = 'tracking_events' AND column_name = 'status_code'"
+                ))
+                row = result.fetchone()
+                current_type = row[0].upper() if row else ''
+
+                if current_type not in ('TEXT', 'CHARACTER VARYING'):
+                    conn.execute(text('ALTER TABLE tracking_events ALTER COLUMN status_code TYPE TEXT'))
                     conn.commit()
                     print(f"Migration: Converted tracking_events.status_code from {current_type} to TEXT")
 

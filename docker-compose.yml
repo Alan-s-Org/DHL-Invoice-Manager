@@ -12,8 +12,8 @@ services:
     volumes:
       - ./data:/app/data
     environment:
-      # Database
-      - DATABASE_URL=mysql+pymysql://${DB_USER:-dhl}:${DB_PASSWORD:-dhlpassword}@mariadb:3306/${DB_NAME:-dhl_invoices}
+      # Database (PostgreSQL)
+      - DATABASE_URL=postgresql://${DB_USER:-dhl}:${DB_PASSWORD:-dhlpassword}@postgresql:5432/${DB_NAME:-dhl_invoices}
       # Legacy single-tenant Odoo (kept for backward compatibility, will be ignored in multi-tenant mode)
       - ODOO_URL=${ODOO_URL:-}
       - ODOO_USER=${ODOO_USER:-}
@@ -32,7 +32,7 @@ services:
       # Legacy single-user auth (deprecated in multi-tenant mode)
       - APP_PASSWORD=${APP_PASSWORD:-}
     depends_on:
-      mariadb:
+      postgresql:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
@@ -41,18 +41,17 @@ services:
       timeout: 10s
       retries: 3
 
-  mariadb:
-    image: mariadb:10.11
+  postgresql:
+    image: postgres:16-alpine
     environment:
-      - MYSQL_ROOT_PASSWORD=${DB_ROOT_PASSWORD:-rootpassword}
-      - MYSQL_DATABASE=${DB_NAME:-dhl_invoices}
-      - MYSQL_USER=${DB_USER:-dhl}
-      - MYSQL_PASSWORD=${DB_PASSWORD:-dhlpassword}
+      - POSTGRES_DB=${DB_NAME:-dhl_invoices}
+      - POSTGRES_USER=${DB_USER:-dhl}
+      - POSTGRES_PASSWORD=${DB_PASSWORD:-dhlpassword}
     volumes:
-      - mariadb_data:/var/lib/mysql
+      - postgresql_data:/var/lib/postgresql/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-dhl} -d ${DB_NAME:-dhl_invoices}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -63,11 +62,11 @@ services:
     ports:
       - "8080:8080"
     environment:
-      - ADMINER_DEFAULT_SERVER=mariadb
+      - ADMINER_DEFAULT_SERVER=postgresql
       - ADMINER_DESIGN=nette
     depends_on:
-      - mariadb
+      - postgresql
     restart: unless-stopped
 
 volumes:
-  mariadb_data:
+  postgresql_data:

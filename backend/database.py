@@ -13,6 +13,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/invoices.db")
 # Determine database type
 is_sqlite = DATABASE_URL.startswith("sqlite:")
 is_mysql = DATABASE_URL.startswith("mysql")
+is_postgresql = DATABASE_URL.startswith("postgresql")
 
 # Ensure data directory exists for SQLite
 if is_sqlite:
@@ -33,8 +34,18 @@ if is_sqlite:
         DATABASE_URL,
         connect_args={"check_same_thread": False}
     )
+elif is_postgresql:
+    # PostgreSQL settings
+    engine = create_engine(
+        DATABASE_URL,
+        poolclass=QueuePool,
+        pool_size=10,
+        max_overflow=20,
+        pool_pre_ping=True,  # Verify connections before using
+        pool_recycle=3600,   # Recycle connections after 1 hour
+    )
 elif is_mysql:
-    # MariaDB/MySQL settings
+    # MariaDB/MySQL settings (legacy support)
     engine = create_engine(
         DATABASE_URL,
         poolclass=QueuePool,
@@ -52,7 +63,7 @@ elif is_mysql:
         cursor.execute("SET CHARACTER SET utf8mb4")
         cursor.close()
 else:
-    # PostgreSQL or other
+    # Other databases
     engine = create_engine(
         DATABASE_URL,
         poolclass=QueuePool,
@@ -176,7 +187,10 @@ def _run_migrations():
                 if 'TEXT' not in col_type:
                     print("[MIGRATION] Converting status column in tracking_events to TEXT...")
                     try:
-                        conn.execute(text("ALTER TABLE tracking_events MODIFY COLUMN status TEXT"))
+                        if is_postgresql:
+                            conn.execute(text("ALTER TABLE tracking_events ALTER COLUMN status TYPE TEXT"))
+                        else:
+                            conn.execute(text("ALTER TABLE tracking_events MODIFY COLUMN status TEXT"))
                         conn.commit()
                         print("[MIGRATION] Done")
                     except Exception as e:
@@ -192,7 +206,10 @@ def _run_migrations():
                         col_length = getattr(status_code_col.get('type'), 'length', 0) or 0
                         if col_length < 100:
                             print("[MIGRATION] Expanding status_code column in tracking_events to VARCHAR(100)...")
-                            conn.execute(text("ALTER TABLE tracking_events MODIFY COLUMN status_code VARCHAR(100)"))
+                            if is_postgresql:
+                                conn.execute(text("ALTER TABLE tracking_events ALTER COLUMN status_code TYPE VARCHAR(100)"))
+                            else:
+                                conn.execute(text("ALTER TABLE tracking_events MODIFY COLUMN status_code VARCHAR(100)"))
                             conn.commit()
                             print("[MIGRATION] Done")
                     except Exception as e:
