@@ -34,7 +34,10 @@ if is_sqlite:
         DATABASE_URL,
         connect_args={"check_same_thread": False}
     )
-elif is_postgresql:
+# Get PostgreSQL schema from environment (default: public)
+POSTGRES_SCHEMA = os.getenv("POSTGRES_SCHEMA", "public")
+
+if is_postgresql:
     # PostgreSQL settings
     engine = create_engine(
         DATABASE_URL,
@@ -44,6 +47,13 @@ elif is_postgresql:
         pool_pre_ping=True,  # Verify connections before using
         pool_recycle=3600,   # Recycle connections after 1 hour
     )
+
+    # Set search_path for PostgreSQL connections
+    @event.listens_for(engine, "connect")
+    def set_search_path(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute(f"SET search_path TO {POSTGRES_SCHEMA}, public")
+        cursor.close()
 elif is_mysql:
     # MariaDB/MySQL settings (legacy support)
     engine = create_engine(
