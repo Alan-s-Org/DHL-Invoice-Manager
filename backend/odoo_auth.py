@@ -204,8 +204,15 @@ class OdooAuthService:
         if not session:
             return None
 
+        # Handle timezone-naive datetimes from database (migrated from MariaDB)
+        expires_at = session.expires_at
+        now = datetime.now(timezone.utc)
+        if expires_at.tzinfo is None:
+            # Make naive datetime timezone-aware (assume UTC)
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+
         # Refresh session if less than 15 days remaining
-        days_remaining = (session.expires_at - datetime.now(timezone.utc)).days
+        days_remaining = (expires_at - now).days
         if days_remaining < 15:
             session.expires_at = datetime.now(timezone.utc) + timedelta(hours=SESSION_DURATION_HOURS)
             db.commit()
