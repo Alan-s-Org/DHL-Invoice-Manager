@@ -13,6 +13,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/invoices.db")
 # Determine database type
 is_sqlite = DATABASE_URL.startswith("sqlite:")
 is_mysql = DATABASE_URL.startswith("mysql")
+is_postgresql = DATABASE_URL.startswith("postgresql")
 
 # Ensure data directory exists for SQLite
 if is_sqlite:
@@ -33,8 +34,28 @@ if is_sqlite:
         DATABASE_URL,
         connect_args={"check_same_thread": False}
     )
+# Get PostgreSQL schema from environment (default: public)
+POSTGRES_SCHEMA = os.getenv("POSTGRES_SCHEMA", "public")
+
+if is_postgresql:
+    # PostgreSQL settings
+    engine = create_engine(
+        DATABASE_URL,
+        poolclass=QueuePool,
+        pool_size=10,
+        max_overflow=20,
+        pool_pre_ping=True,  # Verify connections before using
+        pool_recycle=3600,   # Recycle connections after 1 hour
+    )
+
+    # Set search_path for PostgreSQL connections
+    @event.listens_for(engine, "connect")
+    def set_search_path(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute(f"SET search_path TO {POSTGRES_SCHEMA}, public")
+        cursor.close()
 elif is_mysql:
-    # MariaDB/MySQL settings
+    # MariaDB/MySQL settings (legacy support)
     engine = create_engine(
         DATABASE_URL,
         poolclass=QueuePool,
@@ -52,7 +73,7 @@ elif is_mysql:
         cursor.execute("SET CHARACTER SET utf8mb4")
         cursor.close()
 else:
-    # PostgreSQL or other
+    # Other databases
     engine = create_engine(
         DATABASE_URL,
         poolclass=QueuePool,
@@ -82,6 +103,10 @@ def init_db():
 
     # Run migrations for new columns
     _run_migrations()
+
+    # Fix PostgreSQL sequences (important after pgloader migration)
+    if is_postgresql:
+        _fix_postgresql_sequences()
 
 
 def _run_migrations():
@@ -176,7 +201,10 @@ def _run_migrations():
                 if 'TEXT' not in col_type:
                     print("[MIGRATION] Converting status column in tracking_events to TEXT...")
                     try:
-                        conn.execute(text("ALTER TABLE tracking_events MODIFY COLUMN status TEXT"))
+                        if is_postgresql:
+                            conn.execute(text("ALTER TABLE tracking_events ALTER COLUMN status TYPE TEXT"))
+                        else:
+                            conn.execute(text("ALTER TABLE tracking_events MODIFY COLUMN status TEXT"))
                         conn.commit()
                         print("[MIGRATION] Done")
                     except Exception as e:
@@ -192,8 +220,93 @@ def _run_migrations():
                         col_length = getattr(status_code_col.get('type'), 'length', 0) or 0
                         if col_length < 100:
                             print("[MIGRATION] Expanding status_code column in tracking_events to VARCHAR(100)...")
-                            conn.execute(text("ALTER TABLE tracking_events MODIFY COLUMN status_code VARCHAR(100)"))
+                            if is_postgresql:
+                                conn.execute(text("ALTER TABLE tracking_events ALTER COLUMN status_code TYPE VARCHAR(100)"))
+                            else:
+                                conn.execute(text("ALTER TABLE tracking_events MODIFY COLUMN status_code VARCHAR(100)"))
                             conn.commit()
                             print("[MIGRATION] Done")
                     except Exception as e:
                         print(f"[MIGRATION] Warning: Could not modify status_code column: {e}")
+
+
+def _fix_postgresql_sequences():
+    """Fix PostgreSQL sequences after data migration (e.g., pgloader).
+
+    pgloader and similar tools migrate data but don't update PostgreSQL sequences,
+    causing 'duplicate key value violates unique constraint' errors.
+    """
+    from sqlalchemy import text, inspect
+
+    # Tables that have auto-increment id columns
+    tables_with_sequences = [
+        "users", "user_sessions", "fret_invoices", "fret_documents",
+        "awb_entries", "fddq_invoices", "fddq_documents", "invoice_matches",
+        "sync_logs", "payment_proofs", "invoice_notes", "shipments",
+        "shipment_costs", "shipment_notes", "sync_tasks", "app_settings",
+        "parsing_errors", "tracked_shipments", "tracking_events", "push_subscriptions",
+    ]
+
+    print("[SEQUENCE-FIX] Checking PostgreSQL sequences...")
+    fixed_count = 0
+
+    with engine.connect() as conn:
+        # Set search path
+        conn.execute(text(f"SET search_path TO {POSTGRES_SCHEMA}, public"))
+
+        inspector = inspect(engine)
+        existing_tables = set(inspector.get_table_names())
+
+        for table_name in tables_with_sequences:
+            if table_name not in existing_tables:
+                continue
+
+            try:
+                # Get max id
+                result = conn.execute(text(f"SELECT MAX(id) FROM {table_name}"))
+                max_id = result.scalar()
+
+                if max_id is None:
+                    continue  # Empty table
+
+                # Try to find and fix the sequence
+                sequence_name = None
+                for seq_pattern in [
+                    f"{POSTGRES_SCHEMA}.{table_name}_id_seq",
+                    f"{table_name}_id_seq",
+                ]:
+                    try:
+                        result = conn.execute(text(f"SELECT last_value FROM {seq_pattern}"))
+                        current_val = result.scalar()
+                        sequence_name = seq_pattern
+                        break
+                    except Exception:
+                        continue
+
+                if not sequence_name:
+                    # Try pg_get_serial_sequence
+                    try:
+                        result = conn.execute(text(
+                            f"SELECT pg_get_serial_sequence('{POSTGRES_SCHEMA}.{table_name}', 'id')"
+                        ))
+                        sequence_name = result.scalar()
+                        if sequence_name:
+                            result = conn.execute(text(f"SELECT last_value FROM {sequence_name}"))
+                            current_val = result.scalar()
+                    except Exception:
+                        continue
+
+                if sequence_name and current_val is not None and current_val < max_id:
+                    # Fix the sequence
+                    conn.execute(text(f"SELECT setval('{sequence_name}', {max_id}, true)"))
+                    conn.commit()
+                    print(f"[SEQUENCE-FIX] Fixed {table_name}: {current_val} -> {max_id + 1}")
+                    fixed_count += 1
+
+            except Exception as e:
+                print(f"[SEQUENCE-FIX] Warning for {table_name}: {e}")
+
+    if fixed_count > 0:
+        print(f"[SEQUENCE-FIX] Fixed {fixed_count} sequences")
+    else:
+        print("[SEQUENCE-FIX] All sequences are OK")

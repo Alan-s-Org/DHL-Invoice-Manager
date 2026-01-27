@@ -3,7 +3,7 @@ import os
 import json
 import logging
 import asyncio
-from datetime import datetime, date
+from datetime import datetime, date, timezone
 from typing import Optional, Dict, List, Any
 from decimal import Decimal
 
@@ -191,7 +191,7 @@ class DHLTrackingClient:
     async def _wait_for_rate_limit(self):
         """Wait if needed to respect rate limits."""
         if self._last_request_time:
-            elapsed = (datetime.utcnow() - self._last_request_time).total_seconds()
+            elapsed = (datetime.now(timezone.utc) - self._last_request_time).total_seconds()
             if elapsed < MIN_REQUEST_INTERVAL:
                 wait_time = MIN_REQUEST_INTERVAL - elapsed
                 logger.debug(f"Rate limit: waiting {wait_time:.1f}s")
@@ -242,7 +242,7 @@ class DHLTrackingClient:
 
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
-                self._last_request_time = datetime.utcnow()
+                self._last_request_time = datetime.now(timezone.utc)
                 self._daily_request_count += 1
 
                 response = await client.get(
@@ -694,7 +694,7 @@ class Ship24TrackingClient:
 
         try:
             async with httpx.AsyncClient(timeout=60.0) as client:
-                self._last_request_time = datetime.utcnow()
+                self._last_request_time = datetime.now(timezone.utc)
 
                 response = await client.post(
                     f"{self.base_url}/trackers/track",
@@ -939,13 +939,13 @@ class TrackingService:
 
             if not result.get("found"):
                 tracked_shipment.tracking_error = result.get("error", "Not found")
-                tracked_shipment.last_tracking_check = datetime.utcnow()
+                tracked_shipment.last_tracking_check = datetime.now(timezone.utc)
                 db.commit()
                 return result
 
             # Update shipment info
             tracked_shipment.tracking_error = None
-            tracked_shipment.last_tracking_check = datetime.utcnow()
+            tracked_shipment.last_tracking_check = datetime.now(timezone.utc)
 
             # Update status
             status = result.get("status", {})
@@ -997,7 +997,7 @@ class TrackingService:
                             timestamp.replace("Z", "+00:00")
                         )
                     except:
-                        tracked_shipment.actual_delivery = datetime.utcnow()
+                        tracked_shipment.actual_delivery = datetime.now(timezone.utc)
 
             # Update package info
             if result.get("pieces"):
@@ -1053,13 +1053,13 @@ class TrackingService:
 
         except DHLRateLimitError as e:
             tracked_shipment.tracking_error = str(e)
-            tracked_shipment.last_tracking_check = datetime.utcnow()
+            tracked_shipment.last_tracking_check = datetime.now(timezone.utc)
             db.commit()
             raise
 
         except DHLTrackingError as e:
             tracked_shipment.tracking_error = str(e)
-            tracked_shipment.last_tracking_check = datetime.utcnow()
+            tracked_shipment.last_tracking_check = datetime.now(timezone.utc)
             db.commit()
             return {
                 "found": False,
@@ -1098,7 +1098,7 @@ class TrackingService:
 
             if fddq:
                 tracked_shipment.fddq_invoice_id = fddq.id
-                tracked_shipment.fddq_matched_at = datetime.utcnow()
+                tracked_shipment.fddq_matched_at = datetime.now(timezone.utc)
                 matches["fddq_matched"] = True
                 matches["fddq_invoice_number"] = fddq.invoice_number
                 logger.info(f"Matched FDDQ {fddq.invoice_number} to tracked AWB {awb}")
@@ -1117,7 +1117,7 @@ class TrackingService:
                 fret = awb_entry.fret_document.fret_invoice
                 if fret:
                     tracked_shipment.fret_invoice_id = fret.id
-                    tracked_shipment.fret_matched_at = datetime.utcnow()
+                    tracked_shipment.fret_matched_at = datetime.now(timezone.utc)
                     matches["fret_matched"] = True
                     matches["fret_invoice_number"] = fret.invoice_number
                     fret_just_matched = True
@@ -1351,7 +1351,7 @@ class TrackingService:
                     tracked.tracking_status = new_status
                     tracked.tracking_status_detail = new_status_detail
                     tracked.tracking_location = new_location
-                    tracked.last_tracking_check = datetime.utcnow()
+                    tracked.last_tracking_check = datetime.now(timezone.utc)
                     tracked.tracking_error = None
 
                     # Update delivery info

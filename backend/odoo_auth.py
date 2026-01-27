@@ -6,12 +6,13 @@ import os
 import secrets
 import logging
 import xmlrpc.client
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple, Dict, Any
 
 from sqlalchemy.orm import Session
 
 from .models import User, UserSession
+from .crypto import encrypt_credential
 
 logger = logging.getLogger("odoo-auth")
 
@@ -115,15 +116,18 @@ class OdooAuthService:
         """
         user = db.query(User).filter(User.email == email).first()
 
+        # Encrypt password before storing
+        encrypted_password = encrypt_credential(odoo_password)
+
         if user:
             # Update existing user
             user.odoo_url = odoo_url
             user.odoo_db = odoo_db
             user.odoo_username = odoo_username
-            user.odoo_password = odoo_password
+            user.odoo_password_encrypted = encrypted_password
             if display_name:
                 user.display_name = display_name
-            user.last_login = datetime.utcnow()
+            user.last_login_at = datetime.now(timezone.utc)
         else:
             # Create new user
             user = User(
@@ -131,10 +135,10 @@ class OdooAuthService:
                 odoo_url=odoo_url,
                 odoo_db=odoo_db,
                 odoo_username=odoo_username,
-                odoo_password=odoo_password,
+                odoo_password_encrypted=encrypted_password,
                 display_name=display_name or email.split('@')[0],
-                created_at=datetime.utcnow(),
-                last_login=datetime.utcnow()
+                created_at=datetime.now(timezone.utc),
+                last_login_at=datetime.now(timezone.utc)
             )
             db.add(user)
 
@@ -162,7 +166,7 @@ class OdooAuthService:
             Session token
         """
         token = secrets.token_urlsafe(32)
-        expires_at = datetime.utcnow() + timedelta(hours=SESSION_DURATION_HOURS)
+        expires_at = datetime.now(timezone.utc) + timedelta(hours=SESSION_DURATION_HOURS)
 
         session = UserSession(
             user_id=user.id,
@@ -170,7 +174,7 @@ class OdooAuthService:
             expires_at=expires_at,
             user_agent=user_agent,
             ip_address=ip_address,
-            created_at=datetime.utcnow()
+            created_at=datetime.now(timezone.utc)
         )
         db.add(session)
         db.commit()
@@ -194,16 +198,23 @@ class OdooAuthService:
 
         session = db.query(UserSession).filter(
             UserSession.token == token,
-            UserSession.expires_at > datetime.utcnow()
+            UserSession.expires_at > datetime.now(timezone.utc)
         ).first()
 
         if not session:
             return None
 
+        # Handle timezone-naive datetimes from database (migrated from MariaDB)
+        expires_at = session.expires_at
+        now = datetime.now(timezone.utc)
+        if expires_at.tzinfo is None:
+            # Make naive datetime timezone-aware (assume UTC)
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+
         # Refresh session if less than 15 days remaining
-        days_remaining = (session.expires_at - datetime.utcnow()).days
+        days_remaining = (expires_at - now).days
         if days_remaining < 15:
-            session.expires_at = datetime.utcnow() + timedelta(hours=SESSION_DURATION_HOURS)
+            session.expires_at = datetime.now(timezone.utc) + timedelta(hours=SESSION_DURATION_HOURS)
             db.commit()
 
         return session.user
@@ -229,6 +240,6 @@ class OdooAuthService:
     def cleanup_expired_sessions(db: Session):
         """Remove all expired sessions from the database."""
         db.query(UserSession).filter(
-            UserSession.expires_at < datetime.utcnow()
+            UserSession.expires_at < datetime.now(timezone.utc)
         ).delete()
         db.commit()

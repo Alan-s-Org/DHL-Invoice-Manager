@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import mimetypes
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 from contextlib import asynccontextmanager
@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 import uuid
 import shutil
 
-from .database import get_db, init_db, engine, SessionLocal, is_mysql
+from .database import get_db, init_db, engine, SessionLocal, is_mysql, is_postgresql
 from .models import (
     FretInvoice, FretDocument, AwbEntry,
     FddqInvoice, FddqDocument, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base,
@@ -44,6 +44,16 @@ from .models import User, UserSession
 from pydantic import BaseModel
 
 load_dotenv()
+
+
+def ensure_timezone_aware(dt: datetime) -> datetime:
+    """Ensure a datetime is timezone-aware (UTC). Handles naive datetimes from DB."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
 
 # Configure logging
 logging.basicConfig(
@@ -208,6 +218,32 @@ def run_migrations():
 
                 if current_type != 'TEXT':
                     conn.execute(text('ALTER TABLE tracking_events MODIFY COLUMN status_code TEXT'))
+                    conn.commit()
+                    print(f"Migration: Converted tracking_events.status_code from {current_type} to TEXT")
+            elif is_postgresql:
+                # Check and convert status column using PostgreSQL information_schema
+                result = conn.execute(text(
+                    "SELECT data_type FROM information_schema.columns "
+                    "WHERE table_name = 'tracking_events' AND column_name = 'status'"
+                ))
+                row = result.fetchone()
+                current_type = row[0].upper() if row else ''
+
+                if current_type not in ('TEXT', 'CHARACTER VARYING'):
+                    conn.execute(text('ALTER TABLE tracking_events ALTER COLUMN status TYPE TEXT'))
+                    conn.commit()
+                    print(f"Migration: Converted tracking_events.status from {current_type} to TEXT")
+
+                # Check and convert status_code column
+                result = conn.execute(text(
+                    "SELECT data_type FROM information_schema.columns "
+                    "WHERE table_name = 'tracking_events' AND column_name = 'status_code'"
+                ))
+                row = result.fetchone()
+                current_type = row[0].upper() if row else ''
+
+                if current_type not in ('TEXT', 'CHARACTER VARYING'):
+                    conn.execute(text('ALTER TABLE tracking_events ALTER COLUMN status_code TYPE TEXT'))
                     conn.commit()
                     print(f"Migration: Converted tracking_events.status_code from {current_type} to TEXT")
 
@@ -708,7 +744,7 @@ async def reset_sync_state(db: Session = Depends(get_db)):
         task.status = "cancelled"
         task.phase = "cancelled"
         task.message = "Synchronisation annulée (reset forcé)"
-        task.completed_at = datetime.utcnow()
+        task.completed_at = datetime.now(timezone.utc)
         cancelled_count += 1
     db.commit()
 
@@ -764,7 +800,7 @@ async def fast_sync(
 
     # Create sync log
     sync_log = SyncLog(
-        started_at=datetime.utcnow(),
+        started_at=datetime.now(timezone.utc),
         status="running"
     )
     db.add(sync_log)
@@ -847,7 +883,7 @@ async def api_sync(
 
     # Create sync log
     sync_log = SyncLog(
-        started_at=datetime.utcnow(),
+        started_at=datetime.now(timezone.utc),
         status="running"
     )
     db.add(sync_log)
@@ -894,10 +930,10 @@ async def run_api_sync_task(
     # Initialize progress tracker
     progress = SyncProgress(
         sync_id=sync_log_id,
-        started_at=datetime.utcnow().isoformat() + "Z"
+        started_at=datetime.now(timezone.utc).isoformat() + "Z"
     )
     sync_manager._current_sync = progress
-    sync_manager._last_sync_time = datetime.utcnow()
+    sync_manager._last_sync_time = datetime.now(timezone.utc)
 
     async def progress_callback(message: str, percent: int, stats: dict):
         progress.message = message
@@ -919,21 +955,21 @@ async def run_api_sync_task(
 
         # Update sync log
         sync_log.status = "success"
-        sync_log.completed_at = datetime.utcnow()
+        sync_log.completed_at = datetime.now(timezone.utc)
         sync_log.new_fret = stats.get("fret_new", 0)
         sync_log.new_fddq = stats.get("fddq_new", 0)
         sync_log.new_matches = stats.get("matches_created", 0)
         db.commit()
 
         progress.phase = SyncPhase.COMPLETED
-        progress.completed_at = datetime.utcnow().isoformat() + "Z"
+        progress.completed_at = datetime.now(timezone.utc).isoformat() + "Z"
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
     except Exception as e:
         logger.error(f"[API-SYNC] Error: {e}")
         sync_log.status = "error"
         sync_log.error_message = str(e)
-        sync_log.completed_at = datetime.utcnow()
+        sync_log.completed_at = datetime.now(timezone.utc)
         db.commit()
 
         progress.phase = SyncPhase.ERROR
@@ -1289,7 +1325,7 @@ async def run_match_parse_task(sync_log_id: int, user_id: int = None):
         phase="parsing_documents",
         message="Initialisation...",
         progress_percent=0,
-        started_at=datetime.utcnow(),
+        started_at=datetime.now(timezone.utc),
         user_id=user_id
     )
     db.add(sync_task)
@@ -1300,13 +1336,13 @@ async def run_match_parse_task(sync_log_id: int, user_id: int = None):
 
     progress = SyncProgress(
         sync_id=sync_log_id,
-        started_at=datetime.utcnow().isoformat() + "Z"
+        started_at=datetime.now(timezone.utc).isoformat() + "Z"
     )
     sync_manager._current_sync = progress
-    sync_manager._last_sync_time = datetime.utcnow()
+    sync_manager._last_sync_time = datetime.now(timezone.utc)
 
     # Track sync start time for time estimates
-    sync_started_at = datetime.utcnow()
+    sync_started_at = datetime.now(timezone.utc)
 
     async def update_progress(phase: SyncPhase, message: str, percent: int):
         progress.phase = phase
@@ -1369,16 +1405,16 @@ async def run_match_parse_task(sync_log_id: int, user_id: int = None):
         shipments_created = await create_shipments_from_data(db)
 
         sync_log.status = "success"
-        sync_log.completed_at = datetime.utcnow()
+        sync_log.completed_at = datetime.now(timezone.utc)
         sync_log.new_matches = match_stats["new_matches_created"]
 
         # Mark SyncTask as completed
         sync_task.status = "completed"
-        sync_task.completed_at = datetime.utcnow()
+        sync_task.completed_at = datetime.now(timezone.utc)
         sync_task.shipments_created = shipments_created
         db.commit()
 
-        progress.completed_at = datetime.utcnow().isoformat() + "Z"
+        progress.completed_at = datetime.now(timezone.utc).isoformat() + "Z"
         await update_progress(
             SyncPhase.COMPLETED,
             f"Match/Parse termine: {len(unparsed_docs)} docs, {match_stats['new_matches_created']} matches, {shipments_created} expeditions",
@@ -1393,15 +1429,15 @@ async def run_match_parse_task(sync_log_id: int, user_id: int = None):
 
         sync_log.status = "error"
         sync_log.error_message = str(e)
-        sync_log.completed_at = datetime.utcnow()
+        sync_log.completed_at = datetime.now(timezone.utc)
 
         sync_task.status = "error"
         sync_task.error_message = str(e)
-        sync_task.completed_at = datetime.utcnow()
+        sync_task.completed_at = datetime.now(timezone.utc)
         db.commit()
 
         progress.error = str(e)
-        progress.completed_at = datetime.utcnow().isoformat() + "Z"
+        progress.completed_at = datetime.now(timezone.utc).isoformat() + "Z"
         await update_progress(SyncPhase.ERROR, f"Erreur: {str(e)}", progress.progress_percent)
         raise
 
@@ -2444,7 +2480,7 @@ def get_all_matches(db: Session = Depends(get_db)):
 @app.get("/api/health")
 def health_check():
     """Health check endpoint."""
-    return {"status": "healthy", "timestamp": datetime.utcnow().isoformat()}
+    return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
 
 
 # ============== Authentication ==============
@@ -2654,7 +2690,7 @@ async def get_exchange_rate():
     return {
         "usd_to_eur": rate,
         "eur_to_usd": round(1 / rate, 4) if rate else None,
-        "timestamp": datetime.utcnow().isoformat()
+        "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
 
@@ -2777,7 +2813,7 @@ async def get_shipments_grouped(
     return {
         "exchange_rate": {
             "usd_to_eur": rate,
-            "timestamp": datetime.utcnow().isoformat()
+            "timestamp": datetime.now(timezone.utc).isoformat()
         },
         "shipments": shipments,
         "total_count": len(shipments)
@@ -2866,7 +2902,7 @@ async def get_fret_shipments(fret_id: int, db: Session = Depends(get_db)):
         },
         "exchange_rate": {
             "usd_to_eur": rate,
-            "timestamp": datetime.utcnow().isoformat()
+            "timestamp": datetime.now(timezone.utc).isoformat()
         },
         "shipments": shipments,
         "totals": {
@@ -2934,23 +2970,21 @@ async def list_shipments(
 
     total = query.count()
 
-    # Sort by FDDQ invoice date (most recent first)
-    # Create subquery to get the latest FDDQ invoice date for each shipment
-    fddq_date_subq = db.query(
+    # Sort by the most recent invoice date (FRET or DDQ) for each shipment
+    # Create subquery to get the latest invoice date (from any cost type) for each shipment
+    latest_invoice_subq = db.query(
         ShipmentCost.shipment_id,
-        func.max(ShipmentCost.invoice_date).label('latest_fddq_date')
-    ).filter(
-        ShipmentCost.cost_type == 'fddq'
+        func.max(ShipmentCost.invoice_date).label('latest_invoice_date')
     ).group_by(
         ShipmentCost.shipment_id
     ).subquery()
 
-    # Join with the subquery and sort by FDDQ date (fallback to shipment_date if no FDDQ)
+    # Join with the subquery and sort by latest invoice date (fallback to shipment_date)
     shipments = query.outerjoin(
-        fddq_date_subq,
-        Shipment.id == fddq_date_subq.c.shipment_id
+        latest_invoice_subq,
+        Shipment.id == latest_invoice_subq.c.shipment_id
     ).order_by(
-        desc(func.coalesce(fddq_date_subq.c.latest_fddq_date, Shipment.shipment_date))
+        desc(func.coalesce(latest_invoice_subq.c.latest_invoice_date, Shipment.shipment_date, Shipment.created_at))
     ).offset(skip).limit(limit).all()
 
     result = []
@@ -3727,7 +3761,7 @@ def get_current_sync(request: Request, db: Session = Depends(get_db)):
 
         if recent and recent.completed_at:
             # If completed within last 5 seconds, return it
-            delta = datetime.utcnow() - recent.completed_at
+            delta = datetime.now(timezone.utc) - ensure_timezone_aware(recent.completed_at)
             if delta.total_seconds() < 5:
                 return _sync_task_to_dict(recent)
 
@@ -6051,7 +6085,7 @@ async def import_tracking_from_receipt(
     receipts_dir.mkdir(parents=True, exist_ok=True)
 
     # Create a temporary filename
-    temp_filename = f"temp_receipt_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{file.filename}"
+    temp_filename = f"temp_receipt_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{file.filename}"
     temp_path = receipts_dir / temp_filename
 
     try:
@@ -6650,7 +6684,7 @@ def cleanup_old_matched_shipments(db: Session, hours: int = 24, user_id: int = N
     """
     from datetime import timedelta
 
-    cutoff_time = datetime.utcnow() - timedelta(hours=hours)
+    cutoff_time = datetime.now(timezone.utc) - timedelta(hours=hours)
 
     # Find shipments matched more than 24h ago - only show shipments assigned to current user
     query = db.query(TrackedShipment).filter(
@@ -6724,7 +6758,7 @@ async def cleanup_delivered_shipments(
     """
     from datetime import timedelta
 
-    cutoff = datetime.utcnow() - timedelta(hours=hours)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
 
     query = db.query(TrackedShipment).filter(
         TrackedShipment.tracking_status == "delivered",
@@ -7019,7 +7053,7 @@ async def test_ship24_webhook(
         "trackings": [
             {
                 "metadata": {
-                    "generatedAt": datetime.utcnow().isoformat() + "Z",
+                    "generatedAt": datetime.now(timezone.utc).isoformat() + "Z",
                     "messageId": "test-" + str(uuid.uuid4())
                 },
                 "tracker": {
@@ -7035,7 +7069,7 @@ async def test_ship24_webhook(
                     {
                         "eventId": "test-event-" + str(uuid.uuid4()),
                         "status": "Test webhook received successfully",
-                        "occurrenceDatetime": datetime.utcnow().isoformat(),
+                        "occurrenceDatetime": datetime.now(timezone.utc).isoformat(),
                         "statusCode": "test",
                         "statusCategory": "test",
                         "statusMilestone": "in_transit",

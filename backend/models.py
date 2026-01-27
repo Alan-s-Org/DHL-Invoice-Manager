@@ -1,5 +1,5 @@
 """SQLAlchemy models for DHL Invoice Matcher."""
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from sqlalchemy import (
     Column, Integer, String, Date, DateTime, Boolean,
@@ -7,6 +7,11 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import relationship
 from .database import Base
+
+
+def utc_now():
+    """Return current UTC time as timezone-aware datetime."""
+    return datetime.now(timezone.utc)
 
 
 # ============== USER MODEL ==============
@@ -41,9 +46,9 @@ class User(Base):
     default_origin = Column(String(10), default="SBH")  # Default origin for shipments
 
     # Timestamps
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
     last_login_at = Column(DateTime)
-    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+    updated_at = Column(DateTime, onupdate=utc_now)
 
     # Relationships
     fret_invoices = relationship("FretInvoice", back_populates="user", cascade="all, delete-orphan")
@@ -67,7 +72,7 @@ class UserSession(Base):
     expires_at = Column(DateTime, nullable=False)
     user_agent = Column(String(500))
     ip_address = Column(String(50))
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
 
     user = relationship("User")
 
@@ -100,8 +105,8 @@ class FretInvoice(Base):
     partner_name = Column(String(200))  # Client name
     shipment_count = Column(Integer)  # Number of shipments in this invoice
     total_weight_kg = Column(Numeric(10, 2))  # Total weight in kg
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, onupdate=utc_now)
 
     # Relationships
     user = relationship("User", back_populates="fret_invoices")
@@ -130,7 +135,7 @@ class FretDocument(Base):
     total_usd = Column(Numeric(10, 2))  # Total from OB in USD
     pdf_path = Column(String(500))
     parsed = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
 
     # Relationships
     fret_invoice = relationship("FretInvoice", back_populates="documents")
@@ -176,7 +181,7 @@ class AwbEntry(Base):
     consignee_country = Column(String(50))
     description = Column(Text)  # Description marchandises
     reference = Column(String(100))  # Reference client
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
 
     # Relationships
     fret_document = relationship("FretDocument", back_populates="awb_entries")
@@ -218,8 +223,8 @@ class FddqInvoice(Base):
     external_fret_currency = Column(String(3), default="EUR")  # Devise du FRET externe
     origin_override = Column(String(10))  # Override origin (e.g., "MIL")
     destination_override = Column(String(10))  # Override destination (e.g., "SBH")
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, onupdate=utc_now)
 
     # Relationships
     user = relationship("User", back_populates="fddq_invoices")
@@ -244,7 +249,7 @@ class FddqDocument(Base):
     document_name = Column(String(200))  # declaration_123456.pdf, 123456_invoice.pdf
     document_type = Column(String(20))  # 'declaration' ou 'invoice'
     pdf_path = Column(String(500))
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
 
     # Relationships
     fddq_invoice = relationship("FddqInvoice", back_populates="documents")
@@ -261,7 +266,7 @@ class InvoiceMatch(Base):
     fret_invoice_id = Column(Integer, ForeignKey("fret_invoices.id"), nullable=False)
     fddq_invoice_id = Column(Integer, ForeignKey("fddq_invoices.id"), nullable=False)
     awb_number = Column(String(20), nullable=False)
-    matched_at = Column(DateTime, default=datetime.utcnow)
+    matched_at = Column(DateTime, default=utc_now)
 
     # Unique constraint
     __table_args__ = (
@@ -282,7 +287,7 @@ class SyncLog(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)  # nullable for migration
-    started_at = Column(DateTime, default=datetime.utcnow)
+    started_at = Column(DateTime, default=utc_now)
     completed_at = Column(DateTime)
     status = Column(String(20))  # success, error, in_progress
     fret_synced = Column(Integer, default=0)
@@ -306,7 +311,7 @@ class PaymentProof(Base):
     filename = Column(String(255), nullable=False)
     file_type = Column(String(10), nullable=False)  # 'pdf', 'image'
     file_path = Column(String(500), nullable=False)
-    uploaded_at = Column(DateTime, default=datetime.utcnow)
+    uploaded_at = Column(DateTime, default=utc_now)
 
     __table_args__ = (
         Index('ix_payment_proofs_invoice', 'invoice_type', 'invoice_id'),
@@ -324,8 +329,8 @@ class InvoiceNote(Base):
     invoice_type = Column(String(10), nullable=False)  # 'fret' ou 'fddq'
     invoice_id = Column(Integer, nullable=False)
     content = Column(Text, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, onupdate=utc_now)
 
     __table_args__ = (
         Index('ix_invoice_notes_invoice', 'invoice_type', 'invoice_id'),
@@ -391,8 +396,8 @@ class Shipment(Base):
     declared_value_usd = Column(Numeric(10, 2))
 
     # Metadata
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, onupdate=utc_now)
 
     # Relationships
     user = relationship("User", back_populates="shipments")
@@ -447,8 +452,8 @@ class ShipmentCost(Base):
     is_refunded = Column(Boolean, default=False)  # True if this invoice was refunded by an avoir
     refunded_by_invoice = Column(String(50))  # Invoice number of the avoir that refunds this
 
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, onupdate=utc_now)
 
     # Relationships
     shipment = relationship("Shipment", back_populates="costs")
@@ -464,8 +469,8 @@ class ShipmentNote(Base):
     id = Column(Integer, primary_key=True, index=True)
     shipment_id = Column(Integer, ForeignKey("shipments.id"), nullable=False)
     content = Column(Text, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, onupdate=utc_now)
 
     shipment = relationship("Shipment", back_populates="notes")
 
@@ -505,7 +510,7 @@ class SyncTask(Base):
     error_message = Column(Text)
 
     # Timing
-    started_at = Column(DateTime, default=datetime.utcnow)
+    started_at = Column(DateTime, default=utc_now)
     completed_at = Column(DateTime)
 
     def __repr__(self):
@@ -519,7 +524,7 @@ class AppSetting(Base):
     id = Column(Integer, primary_key=True, index=True)
     key = Column(String(100), unique=True, nullable=False)
     value = Column(Text)
-    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+    updated_at = Column(DateTime, onupdate=utc_now)
 
     def __repr__(self):
         return f"<AppSetting {self.key}>"
@@ -542,7 +547,7 @@ class ParsingError(Base):
     actual_value = Column(String(200))  # What was found
     expected_value = Column(String(200))  # What was expected
     resolved = Column(Boolean, default=False)  # Mark as resolved after fixing
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
 
     __table_args__ = (
         Index('ix_parsing_errors_type_date', 'document_type', 'created_at'),
@@ -633,8 +638,8 @@ class TrackedShipment(Base):
 
     # Metadata
     is_active = Column(Boolean, default=True)  # Set to False when fully processed
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, onupdate=utc_now)
 
     # Relationships
     user = relationship("User", back_populates="tracked_shipments")
@@ -672,7 +677,7 @@ class TrackingEvent(Base):
     # Raw data from API (for debugging)
     raw_data = Column(Text)  # JSON string
 
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
 
     # Relationships
     tracked_shipment = relationship("TrackedShipment", back_populates="events")
@@ -694,7 +699,7 @@ class PushSubscription(Base):
     auth_key = Column(String(100), nullable=False)
     user_agent = Column(String(300))
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now)
     last_used_at = Column(DateTime)
 
     user = relationship("User", back_populates="push_subscriptions")
