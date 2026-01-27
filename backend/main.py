@@ -45,6 +45,16 @@ from pydantic import BaseModel
 
 load_dotenv()
 
+
+def ensure_timezone_aware(dt: datetime) -> datetime:
+    """Ensure a datetime is timezone-aware (UTC). Handles naive datetimes from DB."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
@@ -3753,7 +3763,7 @@ def get_current_sync(request: Request, db: Session = Depends(get_db)):
 
         if recent and recent.completed_at:
             # If completed within last 5 seconds, return it
-            delta = datetime.now(timezone.utc) - recent.completed_at
+            delta = datetime.now(timezone.utc) - ensure_timezone_aware(recent.completed_at)
             if delta.total_seconds() < 5:
                 return _sync_task_to_dict(recent)
 
