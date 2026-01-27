@@ -2970,23 +2970,9 @@ async def list_shipments(
 
     total = query.count()
 
-    # Sort by FDDQ invoice date (most recent first)
-    # Create subquery to get the latest FDDQ invoice date for each shipment
-    fddq_date_subq = db.query(
-        ShipmentCost.shipment_id,
-        func.max(ShipmentCost.invoice_date).label('latest_fddq_date')
-    ).filter(
-        ShipmentCost.cost_type == 'fddq'
-    ).group_by(
-        ShipmentCost.shipment_id
-    ).subquery()
-
-    # Join with the subquery and sort by FDDQ date (fallback to shipment_date if no FDDQ)
-    shipments = query.outerjoin(
-        fddq_date_subq,
-        Shipment.id == fddq_date_subq.c.shipment_id
-    ).order_by(
-        desc(func.coalesce(fddq_date_subq.c.latest_fddq_date, Shipment.shipment_date))
+    # Sort by shipment date (most recent first), fallback to created_at
+    shipments = query.order_by(
+        desc(func.coalesce(Shipment.shipment_date, Shipment.created_at))
     ).offset(skip).limit(limit).all()
 
     result = []
