@@ -2,7 +2,7 @@
 import os
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List
 
 from pywebpush import webpush, WebPushException
@@ -61,7 +61,7 @@ class PushNotificationService:
             "badge": badge,
             "tag": tag or "dhl-notification",
             "notification_type": notification_type,
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "data": data or {}
         }
 
@@ -130,7 +130,7 @@ class PushNotificationService:
 
             if success:
                 results["sent"] += 1
-                sub.last_used_at = datetime.utcnow()
+                sub.last_used_at = datetime.now(timezone.utc)
             else:
                 results["failed"] += 1
                 # Mark as inactive if failed

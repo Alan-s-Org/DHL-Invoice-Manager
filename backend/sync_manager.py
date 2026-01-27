@@ -1,7 +1,7 @@
 """Sync manager with real-time progress updates via SSE."""
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any, List, Set
 from dataclasses import dataclass, field, asdict
 from enum import Enum
@@ -136,7 +136,7 @@ class SyncProgress:
 
     def update_time_estimate(self, start_time: datetime):
         """Update elapsed time and estimate remaining time based on progress."""
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         self.elapsed_seconds = (now - start_time).total_seconds()
 
         # Calculate items per second and estimate remaining time
@@ -238,7 +238,7 @@ class SyncManager:
         notification = {
             "type": "new_unpaid_invoices",
             "invoices": invoices,
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
         event_data = json.dumps(notification)
@@ -308,7 +308,7 @@ class SyncManager:
 
     def update_last_tracking_refresh(self):
         """Update the last tracking refresh time."""
-        self._last_tracking_refresh_time = datetime.utcnow()
+        self._last_tracking_refresh_time = datetime.now(timezone.utc)
 
     async def start_scheduler(self, sync_callback):
         """Start the auto-sync scheduler."""
@@ -328,7 +328,7 @@ class SyncManager:
                         # First sync
                         await sync_callback()
                     else:
-                        time_since_last = datetime.utcnow() - self._last_sync_time
+                        time_since_last = datetime.now(timezone.utc) - self._last_sync_time
                         if time_since_last >= timedelta(minutes=self._auto_sync_interval_minutes):
                             await sync_callback()
 
@@ -360,13 +360,13 @@ class SyncManager:
                     # Check if it's time for tracking refresh
                     if self._last_tracking_refresh_time is None:
                         # First refresh after startup - wait for interval
-                        self._last_tracking_refresh_time = datetime.utcnow()
+                        self._last_tracking_refresh_time = datetime.now(timezone.utc)
                     else:
-                        time_since_last = datetime.utcnow() - self._last_tracking_refresh_time
+                        time_since_last = datetime.now(timezone.utc) - self._last_tracking_refresh_time
                         if time_since_last >= timedelta(minutes=self._auto_tracking_interval_minutes):
                             try:
                                 await tracking_refresh_callback()
-                                self._last_tracking_refresh_time = datetime.utcnow()
+                                self._last_tracking_refresh_time = datetime.now(timezone.utc)
                             except Exception as e:
                                 print(f"Auto-tracking refresh error: {e}")
 

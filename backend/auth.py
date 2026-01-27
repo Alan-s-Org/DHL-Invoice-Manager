@@ -7,7 +7,7 @@ Supports two modes:
 import os
 import secrets
 import hmac
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from functools import wraps
 
@@ -54,7 +54,7 @@ def verify_legacy_password(password: str) -> bool:
 def create_legacy_session() -> str:
     """Create a new session token (legacy mode)."""
     token = secrets.token_urlsafe(32)
-    _legacy_sessions[token] = datetime.utcnow() + timedelta(hours=SESSION_DURATION_HOURS)
+    _legacy_sessions[token] = datetime.now(timezone.utc) + timedelta(hours=SESSION_DURATION_HOURS)
     _cleanup_legacy_sessions()
     return token
 
@@ -66,13 +66,13 @@ def validate_legacy_session(token: str) -> bool:
     expiry = _legacy_sessions.get(token)
     if not expiry:
         return False
-    if datetime.utcnow() > expiry:
+    if datetime.now(timezone.utc) > expiry:
         del _legacy_sessions[token]
         return False
     # Refresh session if less than 15 days remaining
-    days_remaining = (expiry - datetime.utcnow()).days
+    days_remaining = (expiry - datetime.now(timezone.utc)).days
     if days_remaining < 15:
-        _legacy_sessions[token] = datetime.utcnow() + timedelta(hours=SESSION_DURATION_HOURS)
+        _legacy_sessions[token] = datetime.now(timezone.utc) + timedelta(hours=SESSION_DURATION_HOURS)
     return True
 
 
@@ -83,7 +83,7 @@ def invalidate_legacy_session(token: str):
 
 def _cleanup_legacy_sessions():
     """Remove expired sessions (legacy mode)."""
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     expired = [t for t, exp in _legacy_sessions.items() if now > exp]
     for t in expired:
         del _legacy_sessions[t]
