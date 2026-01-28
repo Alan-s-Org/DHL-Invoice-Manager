@@ -40,6 +40,7 @@ async def api_sync_invoices(
         Sync statistics
     """
     from .models import FretInvoice, FddqInvoice, FddqDocument, FretDocument
+    from .pdf_parser import PdfParser
     from .parallel_parser import parse_fddq_batch
 
     stats = {
@@ -167,6 +168,16 @@ async def api_sync_invoices(
                         stats["fret_updated"] += 1
                     else:
                         stats["fret_skipped"] += 1
+
+                    # Parse Antelope PDF to extract exchange rate if missing
+                    if existing.pdf_path and not existing.exchange_rate:
+                        try:
+                            parsed = PdfParser.parse_antelope_invoice(existing.pdf_path)
+                            if parsed.get("exchange_rate"):
+                                existing.exchange_rate = parsed["exchange_rate"]
+                                logger.info(f"[API-SYNC] Extracted exchange_rate for {existing.invoice_number}: {parsed['exchange_rate']}")
+                        except Exception as e:
+                            logger.warning(f"[API-SYNC] Failed to parse Antelope PDF for {existing.invoice_number}: {e}")
                 else:
                     # Create new invoice
                     fret = FretInvoice(
@@ -205,6 +216,16 @@ async def api_sync_invoices(
                             )
                             db.add(doc)
                             stats["pdfs_downloaded"] += 1
+
+                    # Parse Antelope PDF to extract exchange rate
+                    if fret.pdf_path:
+                        try:
+                            parsed = PdfParser.parse_antelope_invoice(fret.pdf_path)
+                            if parsed.get("exchange_rate"):
+                                fret.exchange_rate = parsed["exchange_rate"]
+                                logger.info(f"[API-SYNC] Extracted exchange_rate for {fret.invoice_number}: {parsed['exchange_rate']}")
+                        except Exception as e:
+                            logger.warning(f"[API-SYNC] Failed to parse Antelope PDF for {fret.invoice_number}: {e}")
 
                     stats["fret_new"] += 1
 

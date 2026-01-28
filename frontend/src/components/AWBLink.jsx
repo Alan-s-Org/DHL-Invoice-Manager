@@ -21,7 +21,7 @@ function AWBLink({ awbNumber, className = '', size = 'md' }) {
 
   return (
     <Link
-      to={`/expeditions?search=${awbNumber}`}
+      to={`/shipments?search=${awbNumber}`}
       className={`${baseClasses} ${className}`}
       onClick={(e) => e.stopPropagation()}
     >
