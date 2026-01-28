@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom'
 
 /**
  * Reusable component for clickable AWB numbers.
- * Links to the tracking page with the AWB number as search parameter.
+ * Links to the expeditions page with the AWB number as search parameter.
  *
  * @param {string} awbNumber - The AWB number to display
  * @param {string} className - Optional: additional CSS classes
@@ -21,7 +21,7 @@ function AWBLink({ awbNumber, className = '', size = 'md' }) {
 
   return (
     <Link
-      to={`/tracking?search=${awbNumber}`}
+      to={`/expeditions?search=${awbNumber}`}
       className={`${baseClasses} ${className}`}
       onClick={(e) => e.stopPropagation()}
     >
