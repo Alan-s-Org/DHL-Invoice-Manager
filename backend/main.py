@@ -4612,7 +4612,35 @@ async def reparse_stream(parse_type: str, db: Session = Depends(get_db)):
                                 updated += 1
 
                     db.commit()
-                    results["fret"] = {"total": len(frets), "updated": updated}
+
+                    # Update ShipmentCost records with new exchange rates
+                    progress_queue.put({"phase": "fret", "message": "Updating shipment costs..."})
+                    shipment_costs_updated = 0
+                    for path, result in parse_results.items():
+                        fret = path_to_fret.get(path)
+                        if not fret or result.get("error"):
+                            continue
+
+                        data = result.get("data", {})
+                        new_rate = data.get("exchange_rate")
+                        if not new_rate:
+                            continue
+
+                        # Find ShipmentCost records for this FRET invoice
+                        costs = db.query(ShipmentCost).filter(
+                            ShipmentCost.cost_type == "fret",
+                            ShipmentCost.invoice_number == fret.invoice_number
+                        ).all()
+
+                        for cost in costs:
+                            # Recalculate amount_eur with new rate if it changed
+                            if cost.exchange_rate != new_rate and cost.amount:
+                                cost.exchange_rate = new_rate
+                                cost.amount_eur = round(float(cost.amount) * new_rate, 2)
+                                shipment_costs_updated += 1
+
+                    db.commit()
+                    results["fret"] = {"total": len(frets), "updated": updated, "shipment_costs_updated": shipment_costs_updated}
 
             elapsed = time.time() - start_time
             progress_queue.put({

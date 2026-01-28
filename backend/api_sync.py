@@ -39,7 +39,8 @@ async def api_sync_invoices(
     Returns:
         Sync statistics
     """
-    from .models import FretInvoice, FddqInvoice, FddqDocument
+    from .models import FretInvoice, FddqInvoice, FddqDocument, FretDocument
+    from .pdf_parser import PdfParser
     from .parallel_parser import parse_fddq_batch
 
     stats = {
@@ -128,19 +129,55 @@ async def api_sync_invoices(
                     if inv_data.get("amount"):
                         existing.amount = inv_data["amount"]
 
-                    if not existing.pdf_path:
-                        # Download PDF if missing
-                        pdf_path = await client.download_invoice_pdf(
+                    # Check if documents (OB) are missing
+                    has_documents = db.query(FretDocument).filter(
+                        FretDocument.fret_invoice_id == existing.id
+                    ).first() is not None
+
+                    if not existing.pdf_path or not has_documents:
+                        # Download all attachments (invoice + OB/IB)
+                        attachments = await client.download_all_attachments(
                             inv_data["odoo_id"],
                             inv_data["invoice_number"],
                             subfolder="fret"
                         )
-                        if pdf_path:
-                            existing.pdf_path = pdf_path
-                            stats["pdfs_downloaded"] += 1
+
+                        for name, path in attachments.items():
+                            # Main invoice PDF (Antelope)
+                            if 'antelope' in name.lower() or inv_data["invoice_number"].lower() in name.lower():
+                                if not existing.pdf_path:
+                                    existing.pdf_path = path
+                                    stats["pdfs_downloaded"] += 1
+                            else:
+                                # OB/IB document
+                                doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
+                                existing_doc = db.query(FretDocument).filter(
+                                    FretDocument.fret_invoice_id == existing.id,
+                                    FretDocument.document_name == name
+                                ).first()
+                                if not existing_doc:
+                                    doc = FretDocument(
+                                        fret_invoice_id=existing.id,
+                                        document_name=name,
+                                        document_type=doc_type,
+                                        pdf_path=path,
+                                    )
+                                    db.add(doc)
+                                    stats["pdfs_downloaded"] += 1
+
                         stats["fret_updated"] += 1
                     else:
                         stats["fret_skipped"] += 1
+
+                    # Parse Antelope PDF to extract exchange rate if missing
+                    if existing.pdf_path and not existing.exchange_rate:
+                        try:
+                            parsed = PdfParser.parse_antelope_invoice(existing.pdf_path)
+                            if parsed.get("exchange_rate"):
+                                existing.exchange_rate = parsed["exchange_rate"]
+                                logger.info(f"[API-SYNC] Extracted exchange_rate for {existing.invoice_number}: {parsed['exchange_rate']}")
+                        except Exception as e:
+                            logger.warning(f"[API-SYNC] Failed to parse Antelope PDF for {existing.invoice_number}: {e}")
                 else:
                     # Create new invoice
                     fret = FretInvoice(
@@ -153,18 +190,43 @@ async def api_sync_invoices(
                         status=inv_data.get("status") or "unpaid",
                         user_id=user_id,
                     )
+                    db.add(fret)
+                    db.flush()  # Get ID for documents
 
-                    # Download PDF
-                    pdf_path = await client.download_invoice_pdf(
+                    # Download all attachments (invoice + OB/IB)
+                    attachments = await client.download_all_attachments(
                         inv_data["odoo_id"],
                         inv_data["invoice_number"],
                         subfolder="fret"
                     )
-                    if pdf_path:
-                        fret.pdf_path = pdf_path
-                        stats["pdfs_downloaded"] += 1
 
-                    db.add(fret)
+                    for name, path in attachments.items():
+                        # Main invoice PDF (Antelope)
+                        if 'antelope' in name.lower() or inv_data["invoice_number"].lower() in name.lower():
+                            fret.pdf_path = path
+                            stats["pdfs_downloaded"] += 1
+                        else:
+                            # OB/IB document
+                            doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
+                            doc = FretDocument(
+                                fret_invoice_id=fret.id,
+                                document_name=name,
+                                document_type=doc_type,
+                                pdf_path=path,
+                            )
+                            db.add(doc)
+                            stats["pdfs_downloaded"] += 1
+
+                    # Parse Antelope PDF to extract exchange rate
+                    if fret.pdf_path:
+                        try:
+                            parsed = PdfParser.parse_antelope_invoice(fret.pdf_path)
+                            if parsed.get("exchange_rate"):
+                                fret.exchange_rate = parsed["exchange_rate"]
+                                logger.info(f"[API-SYNC] Extracted exchange_rate for {fret.invoice_number}: {parsed['exchange_rate']}")
+                        except Exception as e:
+                            logger.warning(f"[API-SYNC] Failed to parse Antelope PDF for {fret.invoice_number}: {e}")
+
                     stats["fret_new"] += 1
 
                 processed += 1
