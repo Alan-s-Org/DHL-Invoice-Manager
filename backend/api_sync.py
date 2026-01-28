@@ -69,37 +69,38 @@ async def api_sync_invoices(
             username=username,
             password=password
         ) as client:
-            # Determine incremental date
+            # Determine incremental dates SEPARATELY for FRET and FDDQ
+            fret_since_date = since_date
+            fddq_since_date = since_date
+
             if since_date is None:
-                # Get the most recent invoice date from DB as starting point
+                # Get the most recent FRET invoice date
                 latest_fret = db.query(FretInvoice.invoice_date).filter(
                     FretInvoice.user_id == user_id if user_id else True
                 ).order_by(FretInvoice.invoice_date.desc()).first()
 
+                # Get the most recent FDDQ invoice date
                 latest_fddq = db.query(FddqInvoice.invoice_date).filter(
                     FddqInvoice.user_id == user_id if user_id else True
                 ).order_by(FddqInvoice.invoice_date.desc()).first()
 
-                latest_date = None
+                # Use separate since_dates for each type
                 if latest_fret and latest_fret[0]:
-                    latest_date = latest_fret[0]
-                if latest_fddq and latest_fddq[0]:
-                    if latest_date is None or latest_fddq[0] > latest_date:
-                        latest_date = latest_fddq[0]
+                    fret_since_date = latest_fret[0] - timedelta(days=1)
+                    logger.info(f"[API-SYNC] FRET incremental sync from {fret_since_date}")
 
-                if latest_date:
-                    # Sync from 1 day before latest to catch any we might have missed
-                    since_date = latest_date - timedelta(days=1)
-                    logger.info(f"[API-SYNC] Incremental sync from {since_date}")
+                if latest_fddq and latest_fddq[0]:
+                    fddq_since_date = latest_fddq[0] - timedelta(days=1)
+                    logger.info(f"[API-SYNC] FDDQ incremental sync from {fddq_since_date}")
 
             # Fetch FRET invoices
             await notify("Récupération factures FRET...", 10)
-            fret_invoices = await client.get_invoices("fret", since_date=since_date)
+            fret_invoices = await client.get_invoices("fret", since_date=fret_since_date)
             logger.info(f"[API-SYNC] Found {len(fret_invoices)} FRET invoices")
 
             # Fetch FDDQ invoices
             await notify("Récupération factures FDDQ...", 20)
-            fddq_invoices = await client.get_invoices("fddq", since_date=since_date)
+            fddq_invoices = await client.get_invoices("fddq", since_date=fddq_since_date)
             logger.info(f"[API-SYNC] Found {len(fddq_invoices)} FDDQ invoices")
 
             total_invoices = len(fret_invoices) + len(fddq_invoices)
