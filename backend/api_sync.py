@@ -365,12 +365,38 @@ async def api_sync_invoices(
 
                     db.commit()
 
-            # Run matching
-            await notify("Matching FRET/FDDQ via AWB...", 90)
+            # Phase: Parse unparsed OB/IB documents
+            await notify("Analyse des documents OB/IB...", 88)
             from .matcher import InvoiceMatcher
-            matcher = InvoiceMatcher(db)
+            from .models import FretDocument
+
+            unparsed_docs = db.query(FretDocument).filter(
+                FretDocument.parsed == False,
+                FretDocument.pdf_path.isnot(None)
+            ).all()
+
+            if unparsed_docs:
+                logger.info(f"[API-SYNC] Parsing {len(unparsed_docs)} unparsed OB/IB documents")
+                matcher = InvoiceMatcher(db)
+                for doc in unparsed_docs:
+                    try:
+                        matcher.parse_and_store_document(doc)
+                    except Exception as e:
+                        logger.warning(f"[API-SYNC] Failed to parse document {doc.document_name}: {e}")
+                stats["documents_parsed"] = len(unparsed_docs)
+            else:
+                matcher = InvoiceMatcher(db)
+
+            # Phase: Run matching
+            await notify("Matching FRET/FDDQ via AWB...", 92)
             match_stats = matcher.run_matching()
             stats["matches_created"] = match_stats.get("new_matches_created", 0)
+
+            # Phase: Create/Update Shipments
+            await notify("Création des expéditions...", 95)
+            from .main import create_shipments_from_data
+            shipments_created = await create_shipments_from_data(db)
+            stats["shipments_created"] = shipments_created
 
             await notify("Sync terminé!", 100)
 

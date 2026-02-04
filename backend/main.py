@@ -256,7 +256,7 @@ def load_settings_from_db():
     """Load persisted settings from database on startup."""
     db = SessionLocal()
     try:
-        from .models import AppSetting
+        from .models import AppSetting, SyncLog
 
         # Load auto-sync settings
         auto_sync_enabled = db.query(AppSetting).filter(AppSetting.key == "auto_sync_enabled").first()
@@ -266,6 +266,14 @@ def load_settings_from_db():
             sync_manager._auto_sync_enabled = auto_sync_enabled.value == "true"
         if auto_sync_interval:
             sync_manager._auto_sync_interval_minutes = int(auto_sync_interval.value)
+
+        # Load last sync time from SyncLog
+        last_sync = db.query(SyncLog).filter(
+            SyncLog.status == "success"
+        ).order_by(SyncLog.completed_at.desc()).first()
+        if last_sync and last_sync.completed_at:
+            sync_manager._last_sync_time = last_sync.completed_at
+            print(f"[STARTUP] Last sync: {last_sync.completed_at}")
 
         # Load auto-tracking settings
         auto_tracking_enabled = db.query(AppSetting).filter(AppSetting.key == "auto_tracking_enabled").first()
@@ -960,6 +968,46 @@ async def run_api_sync_task(
         sync_log.new_fddq = stats.get("fddq_new", 0)
         sync_log.new_matches = stats.get("matches_created", 0)
         db.commit()
+
+        # Notify about new unpaid invoices if any
+        new_unpaid = []
+        if stats.get("fret_new", 0) > 0 or stats.get("fddq_new", 0) > 0:
+            # Get recently created unpaid invoices (within last 10 minutes)
+            recent_cutoff = datetime.now(timezone.utc) - timedelta(minutes=10)
+
+            # FRET unpaid
+            recent_fret = db.query(FretInvoice).filter(
+                FretInvoice.status.in_(["unpaid", "overdue"]),
+                FretInvoice.created_at >= recent_cutoff
+            ).all()
+            for inv in recent_fret:
+                new_unpaid.append({
+                    "type": "fret",
+                    "id": inv.id,
+                    "invoice_number": inv.invoice_number,
+                    "amount": float(inv.amount) if inv.amount else 0,
+                    "status": inv.status
+                })
+
+            # FDDQ unpaid
+            recent_fddq = db.query(FddqInvoice).filter(
+                FddqInvoice.status.in_(["unpaid", "overdue"]),
+                FddqInvoice.created_at >= recent_cutoff
+            ).all()
+            for inv in recent_fddq:
+                new_unpaid.append({
+                    "type": "fddq",
+                    "id": inv.id,
+                    "invoice_number": inv.invoice_number,
+                    "amount": float(inv.amount) if inv.amount else 0,
+                    "status": inv.status
+                })
+
+        # Add to progress and send notification
+        progress.new_unpaid_invoices = new_unpaid
+        if new_unpaid:
+            await sync_manager.notify_new_unpaid(new_unpaid)
+            logger.info(f"[API-SYNC] Notified about {len(new_unpaid)} new unpaid invoices")
 
         progress.phase = SyncPhase.COMPLETED
         progress.completed_at = datetime.now(timezone.utc).isoformat() + "Z"
