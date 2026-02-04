@@ -694,20 +694,32 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
                 </select>
               </div>
 
-              {(autoSyncConfig?.last_sync || autoSyncConfig?.next_sync) && (
-                <div className="pt-2 border-t border-gray-100 space-y-1">
-                  {autoSyncConfig?.last_sync && (
-                    <p className="text-xs text-gray-500">
-                      Derniere: {new Date(autoSyncConfig.last_sync).toLocaleString('fr-FR')}
-                    </p>
-                  )}
-                  {autoSyncConfig?.next_sync && autoSyncConfig?.enabled && (
-                    <p className="text-xs text-emerald-600 font-medium">
-                      Prochaine: {new Date(autoSyncConfig.next_sync).toLocaleString('fr-FR')}
-                    </p>
-                  )}
-                </div>
-              )}
+              {(() => {
+                const formatDate = (dateStr) => {
+                  if (!dateStr) return null
+                  const date = new Date(dateStr)
+                  return isNaN(date.getTime()) ? null : date.toLocaleString('fr-FR')
+                }
+                const lastSync = formatDate(autoSyncConfig?.last_sync)
+                const nextSync = formatDate(autoSyncConfig?.next_sync)
+
+                if (!lastSync && !nextSync) return null
+
+                return (
+                  <div className="pt-2 border-t border-gray-100 space-y-1">
+                    {lastSync && (
+                      <p className="text-xs text-gray-500">
+                        Derniere: {lastSync}
+                      </p>
+                    )}
+                    {nextSync && autoSyncConfig?.enabled && (
+                      <p className="text-xs text-emerald-600 font-medium">
+                        Prochaine: {nextSync}
+                      </p>
+                    )}
+                  </div>
+                )
+              })()}
             </div>
           </div>
         </>
