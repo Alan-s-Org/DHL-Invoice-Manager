@@ -961,6 +961,38 @@ async def run_api_sync_task(
             odoo_url=odoo_url
         )
 
+        # Phase: Parse unparsed OB/IB documents
+        progress.message = "Analyse des documents OB/IB..."
+        progress.progress_percent = 85
+        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+        from .matcher import InvoiceMatcher
+        from .models import FretDocument
+
+        unparsed_docs = db.query(FretDocument).filter(
+            FretDocument.parsed == False,
+            FretDocument.pdf_path.isnot(None)
+        ).all()
+
+        if unparsed_docs:
+            logger.info(f"[API-SYNC] Parsing {len(unparsed_docs)} unparsed OB/IB documents")
+            matcher = InvoiceMatcher(db)
+            for doc in unparsed_docs:
+                try:
+                    matcher.parse_and_store_document(doc)
+                except Exception as e:
+                    logger.warning(f"[API-SYNC] Failed to parse document {doc.document_name}: {e}")
+            stats["documents_parsed"] = len(unparsed_docs)
+
+        # Phase: Create/Update Shipments
+        progress.message = "Création des expéditions..."
+        progress.progress_percent = 92
+        await sync_manager.broadcast(sync_log_id, progress.to_dict())
+
+        shipments_created = await create_shipments_from_data(db)
+        stats["shipments_created"] = shipments_created
+        logger.info(f"[API-SYNC] Created/updated {shipments_created} shipments")
+
         # Update sync log
         sync_log.status = "success"
         sync_log.completed_at = datetime.now(timezone.utc)
