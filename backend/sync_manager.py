@@ -278,14 +278,25 @@ class SyncManager:
         self._auto_sync_interval_minutes = interval_minutes
 
     def get_auto_sync_config(self) -> Dict:
+        # Format datetime properly - replace tzinfo to get clean ISO format
+        def format_dt(dt):
+            if dt is None:
+                return None
+            # If timezone-aware, convert to UTC and use Z suffix
+            if dt.tzinfo is not None:
+                dt_utc = dt.astimezone(timezone.utc)
+                return dt_utc.strftime('%Y-%m-%dT%H:%M:%S') + 'Z'
+            return dt.isoformat() + 'Z'
+
+        next_sync = None
+        if self._last_sync_time and self._auto_sync_enabled:
+            next_sync = self._last_sync_time + timedelta(minutes=self._auto_sync_interval_minutes)
+
         return {
             "enabled": self._auto_sync_enabled,
             "interval_minutes": self._auto_sync_interval_minutes,
-            "last_sync": (self._last_sync_time.isoformat() + "Z") if self._last_sync_time else None,
-            "next_sync": (
-                (self._last_sync_time + timedelta(minutes=self._auto_sync_interval_minutes)).isoformat() + "Z"
-                if self._last_sync_time and self._auto_sync_enabled else None
-            ),
+            "last_sync": format_dt(self._last_sync_time),
+            "next_sync": format_dt(next_sync),
         }
 
     # ============== AUTO-TRACKING REFRESH CONFIG ==============
@@ -296,14 +307,25 @@ class SyncManager:
         self._auto_tracking_interval_minutes = interval_minutes
 
     def get_auto_tracking_config(self) -> Dict:
+        # Format datetime properly - replace tzinfo to get clean ISO format
+        def format_dt(dt):
+            if dt is None:
+                return None
+            # If timezone-aware, convert to UTC and use Z suffix
+            if dt.tzinfo is not None:
+                dt_utc = dt.astimezone(timezone.utc)
+                return dt_utc.strftime('%Y-%m-%dT%H:%M:%S') + 'Z'
+            return dt.isoformat() + 'Z'
+
+        next_refresh = None
+        if self._last_tracking_refresh_time and self._auto_tracking_enabled:
+            next_refresh = self._last_tracking_refresh_time + timedelta(minutes=self._auto_tracking_interval_minutes)
+
         return {
             "enabled": self._auto_tracking_enabled,
             "interval_minutes": self._auto_tracking_interval_minutes,
-            "last_refresh": (self._last_tracking_refresh_time.isoformat() + "Z") if self._last_tracking_refresh_time else None,
-            "next_refresh": (
-                (self._last_tracking_refresh_time + timedelta(minutes=self._auto_tracking_interval_minutes)).isoformat() + "Z"
-                if self._last_tracking_refresh_time and self._auto_tracking_enabled else None
-            ),
+            "last_refresh": format_dt(self._last_tracking_refresh_time),
+            "next_refresh": format_dt(next_refresh),
         }
 
     def update_last_tracking_refresh(self):
