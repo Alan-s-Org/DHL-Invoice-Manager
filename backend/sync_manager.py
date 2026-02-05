@@ -313,6 +313,14 @@ class SyncManager:
     async def start_scheduler(self, sync_callback):
         """Start the auto-sync scheduler."""
         async def scheduler_loop():
+            # Trigger immediate sync on startup if enabled
+            if self._auto_sync_enabled:
+                print(f"[AUTO-SYNC] Startup sync triggered")
+                try:
+                    await sync_callback()
+                except Exception as e:
+                    print(f"[AUTO-SYNC] Startup sync error: {e}")
+
             while True:
                 try:
                     await asyncio.sleep(60)  # Check every minute
