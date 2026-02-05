@@ -278,14 +278,25 @@ class SyncManager:
         self._auto_sync_interval_minutes = interval_minutes
 
     def get_auto_sync_config(self) -> Dict:
+        # Format datetime properly - replace tzinfo to get clean ISO format
+        def format_dt(dt):
+            if dt is None:
+                return None
+            # If timezone-aware, convert to UTC and use Z suffix
+            if dt.tzinfo is not None:
+                dt_utc = dt.astimezone(timezone.utc)
+                return dt_utc.strftime('%Y-%m-%dT%H:%M:%S') + 'Z'
+            return dt.isoformat() + 'Z'
+
+        next_sync = None
+        if self._last_sync_time and self._auto_sync_enabled:
+            next_sync = self._last_sync_time + timedelta(minutes=self._auto_sync_interval_minutes)
+
         return {
             "enabled": self._auto_sync_enabled,
             "interval_minutes": self._auto_sync_interval_minutes,
-            "last_sync": (self._last_sync_time.isoformat() + "Z") if self._last_sync_time else None,
-            "next_sync": (
-                (self._last_sync_time + timedelta(minutes=self._auto_sync_interval_minutes)).isoformat() + "Z"
-                if self._last_sync_time and self._auto_sync_enabled else None
-            ),
+            "last_sync": format_dt(self._last_sync_time),
+            "next_sync": format_dt(next_sync),
         }
 
     # ============== AUTO-TRACKING REFRESH CONFIG ==============
@@ -296,14 +307,25 @@ class SyncManager:
         self._auto_tracking_interval_minutes = interval_minutes
 
     def get_auto_tracking_config(self) -> Dict:
+        # Format datetime properly - replace tzinfo to get clean ISO format
+        def format_dt(dt):
+            if dt is None:
+                return None
+            # If timezone-aware, convert to UTC and use Z suffix
+            if dt.tzinfo is not None:
+                dt_utc = dt.astimezone(timezone.utc)
+                return dt_utc.strftime('%Y-%m-%dT%H:%M:%S') + 'Z'
+            return dt.isoformat() + 'Z'
+
+        next_refresh = None
+        if self._last_tracking_refresh_time and self._auto_tracking_enabled:
+            next_refresh = self._last_tracking_refresh_time + timedelta(minutes=self._auto_tracking_interval_minutes)
+
         return {
             "enabled": self._auto_tracking_enabled,
             "interval_minutes": self._auto_tracking_interval_minutes,
-            "last_refresh": (self._last_tracking_refresh_time.isoformat() + "Z") if self._last_tracking_refresh_time else None,
-            "next_refresh": (
-                (self._last_tracking_refresh_time + timedelta(minutes=self._auto_tracking_interval_minutes)).isoformat() + "Z"
-                if self._last_tracking_refresh_time and self._auto_tracking_enabled else None
-            ),
+            "last_refresh": format_dt(self._last_tracking_refresh_time),
+            "next_refresh": format_dt(next_refresh),
         }
 
     def update_last_tracking_refresh(self):
@@ -313,6 +335,14 @@ class SyncManager:
     async def start_scheduler(self, sync_callback):
         """Start the auto-sync scheduler."""
         async def scheduler_loop():
+            # Trigger immediate sync on startup if enabled
+            if self._auto_sync_enabled:
+                print(f"[AUTO-SYNC] Startup sync triggered")
+                try:
+                    await sync_callback()
+                except Exception as e:
+                    print(f"[AUTO-SYNC] Startup sync error: {e}")
+
             while True:
                 try:
                     await asyncio.sleep(60)  # Check every minute
@@ -326,10 +356,14 @@ class SyncManager:
                     # Check if it's time for auto sync
                     if self._last_sync_time is None:
                         # First sync
+                        print(f"[AUTO-SYNC] No previous sync, triggering first sync")
                         await sync_callback()
                     else:
-                        time_since_last = datetime.now(timezone.utc) - self._last_sync_time
+                        now = datetime.now(timezone.utc)
+                        time_since_last = now - self._last_sync_time
+                        minutes_since = time_since_last.total_seconds() / 60
                         if time_since_last >= timedelta(minutes=self._auto_sync_interval_minutes):
+                            print(f"[AUTO-SYNC] {minutes_since:.1f} min since last sync, triggering auto-sync")
                             await sync_callback()
 
                 except asyncio.CancelledError:
