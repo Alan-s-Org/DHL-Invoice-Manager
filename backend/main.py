@@ -351,12 +351,22 @@ async def lifespan(app: FastAPI):
                         db.refresh(sync_log)
 
                         print(f"[AUTO-SYNC] Starting sync for user {user.odoo_username}")
-                        asyncio.create_task(run_api_sync_task(
+                        # Create task and add error handler
+                        task = asyncio.create_task(run_api_sync_task(
                             sync_log.id,
                             user.odoo_username,
                             odoo_password,
                             user.id
                         ))
+                        # Add a callback to log any unhandled exceptions
+                        def log_task_exception(t):
+                            if t.cancelled():
+                                print(f"[AUTO-SYNC] Task cancelled for {user.odoo_username}")
+                            elif t.exception():
+                                print(f"[AUTO-SYNC] Task exception for {user.odoo_username}: {t.exception()}")
+                            else:
+                                print(f"[AUTO-SYNC] Task completed successfully for {user.odoo_username}")
+                        task.add_done_callback(log_task_exception)
                     except Exception as e:
                         print(f"[AUTO-SYNC] Error syncing for user {user.odoo_username}: {e}")
             else:
@@ -932,6 +942,7 @@ async def run_api_sync_task(
     odoo_url: str = None
 ):
     """Background task for API-based sync."""
+    logger.info(f"[SYNC-TASK] Starting sync task {sync_log_id} for user_id={user_id}")
     from .api_sync import api_sync_invoices
 
     db = SessionLocal()
@@ -968,6 +979,7 @@ async def run_api_sync_task(
             progress_callback=progress_callback,
             odoo_url=odoo_url
         )
+        logger.info(f"[API-SYNC] api_sync_invoices completed: {stats.get('fret_new', 0)} new FRET, {stats.get('fddq_new', 0)} new FDDQ")
 
         # Phase: Parse unparsed OB/IB documents
         progress.message = "Analyse des documents OB/IB..."
@@ -981,6 +993,7 @@ async def run_api_sync_task(
             FretDocument.parsed == False,
             FretDocument.pdf_path.isnot(None)
         ).all()
+        logger.info(f"[API-SYNC] Found {len(unparsed_docs)} unparsed OB/IB documents")
 
         if unparsed_docs:
             logger.info(f"[API-SYNC] Parsing {len(unparsed_docs)} unparsed OB/IB documents")
@@ -996,6 +1009,7 @@ async def run_api_sync_task(
         progress.message = "Création des expéditions..."
         progress.progress_percent = 92
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
+        logger.info(f"[API-SYNC] Starting create_shipments_from_data...")
 
         shipments_created = await create_shipments_from_data(db)
         stats["shipments_created"] = shipments_created
@@ -1052,9 +1066,12 @@ async def run_api_sync_task(
         progress.phase = SyncPhase.COMPLETED
         progress.completed_at = datetime.now(timezone.utc).isoformat() + "Z"
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
+        logger.info(f"[SYNC-TASK] Sync task {sync_log_id} completed successfully")
 
     except Exception as e:
-        logger.error(f"[API-SYNC] Error: {e}")
+        import traceback
+        logger.error(f"[SYNC-TASK] Error in sync task {sync_log_id}: {e}")
+        logger.error(f"[SYNC-TASK] Traceback: {traceback.format_exc()}")
         sync_log.status = "error"
         sync_log.error_message = str(e)
         sync_log.completed_at = datetime.now(timezone.utc)
@@ -1065,6 +1082,7 @@ async def run_api_sync_task(
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
     finally:
+        logger.info(f"[SYNC-TASK] Sync task {sync_log_id} finished (cleaning up)")
         sync_manager._current_sync = None
         db.close()
 

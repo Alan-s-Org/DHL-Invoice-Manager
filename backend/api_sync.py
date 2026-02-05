@@ -106,18 +106,22 @@ async def api_sync_invoices(
 
             total_invoices = len(fret_invoices) + len(fddq_invoices)
             processed = 0
+            logger.info(f"[API-SYNC] Total invoices to process: {total_invoices}")
 
             # Process FRET invoices
+            logger.info(f"[API-SYNC] Starting FRET processing ({len(fret_invoices)} invoices)...")
             await notify(f"Traitement {len(fret_invoices)} factures FRET...", 25)
 
-            for inv_data in fret_invoices:
-                # Check for existing
-                query = db.query(FretInvoice).filter(
-                    FretInvoice.invoice_number == inv_data["invoice_number"]
-                )
-                if user_id is not None:
-                    query = query.filter(FretInvoice.user_id == user_id)
-                existing = query.first()
+            for idx, inv_data in enumerate(fret_invoices):
+                try:
+                    logger.debug(f"[API-SYNC] Processing FRET {idx+1}/{len(fret_invoices)}: {inv_data.get('invoice_number')}")
+                    # Check for existing
+                    query = db.query(FretInvoice).filter(
+                        FretInvoice.invoice_number == inv_data["invoice_number"]
+                    )
+                    if user_id is not None:
+                        query = query.filter(FretInvoice.user_id == user_id)
+                    existing = query.first()
 
                 if existing:
                     # Update status
@@ -229,24 +233,32 @@ async def api_sync_invoices(
 
                     stats["fret_new"] += 1
 
+                except Exception as e:
+                    logger.error(f"[API-SYNC] Error processing FRET {inv_data.get('invoice_number')}: {e}")
+                    stats["errors"].append(f"FRET {inv_data.get('invoice_number')}: {str(e)}")
+
                 processed += 1
                 percent = 25 + int((processed / max(total_invoices, 1)) * 35)
                 await notify(f"FRET: {inv_data['invoice_number']}", percent)
 
+            logger.info(f"[API-SYNC] FRET processing complete. New: {stats['fret_new']}, Updated: {stats['fret_updated']}, Skipped: {stats['fret_skipped']}")
             db.commit()
 
             # Process FDDQ invoices
+            logger.info(f"[API-SYNC] Starting FDDQ processing ({len(fddq_invoices)} invoices)...")
             await notify(f"Traitement {len(fddq_invoices)} factures FDDQ...", 60)
 
             fddq_to_parse = []
 
-            for inv_data in fddq_invoices:
-                query = db.query(FddqInvoice).filter(
-                    FddqInvoice.invoice_number == inv_data["invoice_number"]
-                )
-                if user_id is not None:
-                    query = query.filter(FddqInvoice.user_id == user_id)
-                existing = query.first()
+            for idx, inv_data in enumerate(fddq_invoices):
+                try:
+                    logger.debug(f"[API-SYNC] Processing FDDQ {idx+1}/{len(fddq_invoices)}: {inv_data.get('invoice_number')}")
+                    query = db.query(FddqInvoice).filter(
+                        FddqInvoice.invoice_number == inv_data["invoice_number"]
+                    )
+                    if user_id is not None:
+                        query = query.filter(FddqInvoice.user_id == user_id)
+                    existing = query.first()
 
                 if existing:
                     # Update status
@@ -334,10 +346,15 @@ async def api_sync_invoices(
 
                     stats["fddq_new"] += 1
 
+                except Exception as e:
+                    logger.error(f"[API-SYNC] Error processing FDDQ {inv_data.get('invoice_number')}: {e}")
+                    stats["errors"].append(f"FDDQ {inv_data.get('invoice_number')}: {str(e)}")
+
                 processed += 1
                 percent = 60 + int(((processed - len(fret_invoices)) / max(len(fddq_invoices), 1)) * 20)
                 await notify(f"FDDQ: {inv_data['invoice_number']}", percent)
 
+            logger.info(f"[API-SYNC] FDDQ processing complete. New: {stats['fddq_new']}, Updated: {stats['fddq_updated']}, Skipped: {stats['fddq_skipped']}")
             db.commit()
 
             # Parse FDDQ PDFs to extract AWB numbers
@@ -366,16 +383,19 @@ async def api_sync_invoices(
                     db.commit()
 
             # Run matching (Match & Parse will be done in main.py after sync)
+            logger.info("[API-SYNC] Starting AWB matching...")
             await notify("Matching FRET/FDDQ via AWB...", 95)
             from .matcher import InvoiceMatcher
             matcher = InvoiceMatcher(db)
             match_stats = matcher.run_matching()
             stats["matches_created"] = match_stats.get("new_matches_created", 0)
+            logger.info(f"[API-SYNC] Matching complete. New matches: {stats['matches_created']}")
 
             await notify("Sync terminé!", 100)
+            logger.info(f"[API-SYNC] api_sync_invoices complete. Stats: FRET new={stats['fret_new']}, FDDQ new={stats['fddq_new']}, matches={stats['matches_created']}")
 
     except Exception as e:
-        logger.error(f"[API-SYNC] Error: {e}")
+        logger.error(f"[API-SYNC] Error: {e}", exc_info=True)
         stats["errors"].append(str(e))
         raise
 
