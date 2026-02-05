@@ -123,22 +123,80 @@ async def api_sync_invoices(
                         query = query.filter(FretInvoice.user_id == user_id)
                     existing = query.first()
 
-                if existing:
-                    # Update status
-                    existing.odoo_status = inv_data.get("odoo_status")
-                    if inv_data.get("invoice_date"):
-                        existing.invoice_date = inv_data["invoice_date"]
-                    if inv_data.get("due_date"):
-                        existing.due_date = inv_data["due_date"]
-                    if inv_data.get("amount"):
-                        existing.amount = inv_data["amount"]
+                    if existing:
+                        # Update status
+                        existing.odoo_status = inv_data.get("odoo_status")
+                        if inv_data.get("invoice_date"):
+                            existing.invoice_date = inv_data["invoice_date"]
+                        if inv_data.get("due_date"):
+                            existing.due_date = inv_data["due_date"]
+                        if inv_data.get("amount"):
+                            existing.amount = inv_data["amount"]
 
-                    # Check if documents (OB) are missing
-                    has_documents = db.query(FretDocument).filter(
-                        FretDocument.fret_invoice_id == existing.id
-                    ).first() is not None
+                        # Check if documents (OB) are missing
+                        has_documents = db.query(FretDocument).filter(
+                            FretDocument.fret_invoice_id == existing.id
+                        ).first() is not None
 
-                    if not existing.pdf_path or not has_documents:
+                        if not existing.pdf_path or not has_documents:
+                            # Download all attachments (invoice + OB/IB)
+                            attachments = await client.download_all_attachments(
+                                inv_data["odoo_id"],
+                                inv_data["invoice_number"],
+                                subfolder="fret"
+                            )
+
+                            for name, path in attachments.items():
+                                # Main invoice PDF (Antelope)
+                                if 'antelope' in name.lower() or inv_data["invoice_number"].lower() in name.lower():
+                                    if not existing.pdf_path:
+                                        existing.pdf_path = path
+                                        stats["pdfs_downloaded"] += 1
+                                else:
+                                    # OB/IB document
+                                    doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
+                                    existing_doc = db.query(FretDocument).filter(
+                                        FretDocument.fret_invoice_id == existing.id,
+                                        FretDocument.document_name == name
+                                    ).first()
+                                    if not existing_doc:
+                                        doc = FretDocument(
+                                            fret_invoice_id=existing.id,
+                                            document_name=name,
+                                            document_type=doc_type,
+                                            pdf_path=path,
+                                        )
+                                        db.add(doc)
+                                        stats["pdfs_downloaded"] += 1
+
+                            stats["fret_updated"] += 1
+                        else:
+                            stats["fret_skipped"] += 1
+
+                        # Parse Antelope PDF to extract exchange rate if missing
+                        if existing.pdf_path and not existing.exchange_rate:
+                            try:
+                                parsed = PdfParser.parse_antelope_invoice(existing.pdf_path)
+                                if parsed.get("exchange_rate"):
+                                    existing.exchange_rate = parsed["exchange_rate"]
+                                    logger.info(f"[API-SYNC] Extracted exchange_rate for {existing.invoice_number}: {parsed['exchange_rate']}")
+                            except Exception as e:
+                                logger.warning(f"[API-SYNC] Failed to parse Antelope PDF for {existing.invoice_number}: {e}")
+                    else:
+                        # Create new invoice
+                        fret = FretInvoice(
+                            invoice_number=inv_data["invoice_number"],
+                            odoo_id=inv_data["odoo_id"],
+                            invoice_date=inv_data.get("invoice_date"),
+                            due_date=inv_data.get("due_date"),
+                            amount=inv_data.get("amount"),
+                            odoo_status=inv_data.get("odoo_status"),
+                            status=inv_data.get("status") or "unpaid",
+                            user_id=user_id,
+                        )
+                        db.add(fret)
+                        db.flush()  # Get ID for documents
+
                         # Download all attachments (invoice + OB/IB)
                         attachments = await client.download_all_attachments(
                             inv_data["odoo_id"],
@@ -149,89 +207,31 @@ async def api_sync_invoices(
                         for name, path in attachments.items():
                             # Main invoice PDF (Antelope)
                             if 'antelope' in name.lower() or inv_data["invoice_number"].lower() in name.lower():
-                                if not existing.pdf_path:
-                                    existing.pdf_path = path
-                                    stats["pdfs_downloaded"] += 1
+                                fret.pdf_path = path
+                                stats["pdfs_downloaded"] += 1
                             else:
                                 # OB/IB document
                                 doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
-                                existing_doc = db.query(FretDocument).filter(
-                                    FretDocument.fret_invoice_id == existing.id,
-                                    FretDocument.document_name == name
-                                ).first()
-                                if not existing_doc:
-                                    doc = FretDocument(
-                                        fret_invoice_id=existing.id,
-                                        document_name=name,
-                                        document_type=doc_type,
-                                        pdf_path=path,
-                                    )
-                                    db.add(doc)
-                                    stats["pdfs_downloaded"] += 1
+                                doc = FretDocument(
+                                    fret_invoice_id=fret.id,
+                                    document_name=name,
+                                    document_type=doc_type,
+                                    pdf_path=path,
+                                )
+                                db.add(doc)
+                                stats["pdfs_downloaded"] += 1
 
-                        stats["fret_updated"] += 1
-                    else:
-                        stats["fret_skipped"] += 1
+                        # Parse Antelope PDF to extract exchange rate
+                        if fret.pdf_path:
+                            try:
+                                parsed = PdfParser.parse_antelope_invoice(fret.pdf_path)
+                                if parsed.get("exchange_rate"):
+                                    fret.exchange_rate = parsed["exchange_rate"]
+                                    logger.info(f"[API-SYNC] Extracted exchange_rate for {fret.invoice_number}: {parsed['exchange_rate']}")
+                            except Exception as e:
+                                logger.warning(f"[API-SYNC] Failed to parse Antelope PDF for {fret.invoice_number}: {e}")
 
-                    # Parse Antelope PDF to extract exchange rate if missing
-                    if existing.pdf_path and not existing.exchange_rate:
-                        try:
-                            parsed = PdfParser.parse_antelope_invoice(existing.pdf_path)
-                            if parsed.get("exchange_rate"):
-                                existing.exchange_rate = parsed["exchange_rate"]
-                                logger.info(f"[API-SYNC] Extracted exchange_rate for {existing.invoice_number}: {parsed['exchange_rate']}")
-                        except Exception as e:
-                            logger.warning(f"[API-SYNC] Failed to parse Antelope PDF for {existing.invoice_number}: {e}")
-                else:
-                    # Create new invoice
-                    fret = FretInvoice(
-                        invoice_number=inv_data["invoice_number"],
-                        odoo_id=inv_data["odoo_id"],
-                        invoice_date=inv_data.get("invoice_date"),
-                        due_date=inv_data.get("due_date"),
-                        amount=inv_data.get("amount"),
-                        odoo_status=inv_data.get("odoo_status"),
-                        status=inv_data.get("status") or "unpaid",
-                        user_id=user_id,
-                    )
-                    db.add(fret)
-                    db.flush()  # Get ID for documents
-
-                    # Download all attachments (invoice + OB/IB)
-                    attachments = await client.download_all_attachments(
-                        inv_data["odoo_id"],
-                        inv_data["invoice_number"],
-                        subfolder="fret"
-                    )
-
-                    for name, path in attachments.items():
-                        # Main invoice PDF (Antelope)
-                        if 'antelope' in name.lower() or inv_data["invoice_number"].lower() in name.lower():
-                            fret.pdf_path = path
-                            stats["pdfs_downloaded"] += 1
-                        else:
-                            # OB/IB document
-                            doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
-                            doc = FretDocument(
-                                fret_invoice_id=fret.id,
-                                document_name=name,
-                                document_type=doc_type,
-                                pdf_path=path,
-                            )
-                            db.add(doc)
-                            stats["pdfs_downloaded"] += 1
-
-                    # Parse Antelope PDF to extract exchange rate
-                    if fret.pdf_path:
-                        try:
-                            parsed = PdfParser.parse_antelope_invoice(fret.pdf_path)
-                            if parsed.get("exchange_rate"):
-                                fret.exchange_rate = parsed["exchange_rate"]
-                                logger.info(f"[API-SYNC] Extracted exchange_rate for {fret.invoice_number}: {parsed['exchange_rate']}")
-                        except Exception as e:
-                            logger.warning(f"[API-SYNC] Failed to parse Antelope PDF for {fret.invoice_number}: {e}")
-
-                    stats["fret_new"] += 1
+                        stats["fret_new"] += 1
 
                 except Exception as e:
                     logger.error(f"[API-SYNC] Error processing FRET {inv_data.get('invoice_number')}: {e}")
@@ -260,17 +260,68 @@ async def api_sync_invoices(
                         query = query.filter(FddqInvoice.user_id == user_id)
                     existing = query.first()
 
-                if existing:
-                    # Update status
-                    existing.odoo_status = inv_data.get("odoo_status")
-                    if inv_data.get("invoice_date"):
-                        existing.invoice_date = inv_data["invoice_date"]
-                    if inv_data.get("due_date"):
-                        existing.due_date = inv_data["due_date"]
-                    if inv_data.get("amount"):
-                        existing.amount = inv_data["amount"]
+                    if existing:
+                        # Update status
+                        existing.odoo_status = inv_data.get("odoo_status")
+                        if inv_data.get("invoice_date"):
+                            existing.invoice_date = inv_data["invoice_date"]
+                        if inv_data.get("due_date"):
+                            existing.due_date = inv_data["due_date"]
+                        if inv_data.get("amount"):
+                            existing.amount = inv_data["amount"]
 
-                    if not existing.pdf_path or not existing.awb_number:
+                        if not existing.pdf_path or not existing.awb_number:
+                            # Download all attachments
+                            attachments = await client.download_all_attachments(
+                                inv_data["odoo_id"],
+                                inv_data["invoice_number"],
+                                subfolder="fddq"
+                            )
+
+                            # Find main invoice PDF
+                            for name, path in attachments.items():
+                                if inv_data["invoice_number"].lower() in name.lower():
+                                    existing.pdf_path = path
+                                    fddq_to_parse.append(existing)
+                                    stats["pdfs_downloaded"] += 1
+                                    break
+
+                            # Store other documents
+                            for name, path in attachments.items():
+                                if inv_data["invoice_number"].lower() not in name.lower():
+                                    # Create document record
+                                    doc_type = _detect_document_type(name)
+                                    existing_doc = db.query(FddqDocument).filter(
+                                        FddqDocument.fddq_invoice_id == existing.id,
+                                        FddqDocument.document_name == name
+                                    ).first()
+                                    if not existing_doc:
+                                        doc = FddqDocument(
+                                            fddq_invoice_id=existing.id,
+                                            document_name=name,
+                                            document_type=doc_type,
+                                            pdf_path=path,
+                                        )
+                                        db.add(doc)
+
+                            stats["fddq_updated"] += 1
+                        else:
+                            stats["fddq_skipped"] += 1
+                    else:
+                        # Create new invoice
+                        fddq = FddqInvoice(
+                            invoice_number=inv_data["invoice_number"],
+                            odoo_id=inv_data["odoo_id"],
+                            invoice_date=inv_data.get("invoice_date"),
+                            due_date=inv_data.get("due_date"),
+                            amount=inv_data.get("amount"),
+                            odoo_status=inv_data.get("odoo_status"),
+                            status=inv_data.get("status") or "unpaid",
+                            user_id=user_id,
+                        )
+                        db.add(fddq)
+                        db.flush()  # Get ID
+
                         # Download all attachments
                         attachments = await client.download_all_attachments(
                             inv_data["odoo_id"],
@@ -278,73 +329,22 @@ async def api_sync_invoices(
                             subfolder="fddq"
                         )
 
-                        # Find main invoice PDF
                         for name, path in attachments.items():
                             if inv_data["invoice_number"].lower() in name.lower():
-                                existing.pdf_path = path
-                                fddq_to_parse.append(existing)
+                                fddq.pdf_path = path
+                                fddq_to_parse.append(fddq)
                                 stats["pdfs_downloaded"] += 1
-                                break
-
-                        # Store other documents
-                        for name, path in attachments.items():
-                            if inv_data["invoice_number"].lower() not in name.lower():
-                                # Create document record
+                            else:
                                 doc_type = _detect_document_type(name)
-                                existing_doc = db.query(FddqDocument).filter(
-                                    FddqDocument.fddq_invoice_id == existing.id,
-                                    FddqDocument.document_name == name
-                                ).first()
-                                if not existing_doc:
-                                    doc = FddqDocument(
-                                        fddq_invoice_id=existing.id,
-                                        document_name=name,
-                                        document_type=doc_type,
-                                        pdf_path=path,
-                                    )
-                                    db.add(doc)
+                                doc = FddqDocument(
+                                    fddq_invoice_id=fddq.id,
+                                    document_name=name,
+                                    document_type=doc_type,
+                                    pdf_path=path,
+                                )
+                                db.add(doc)
 
-                        stats["fddq_updated"] += 1
-                    else:
-                        stats["fddq_skipped"] += 1
-                else:
-                    # Create new invoice
-                    fddq = FddqInvoice(
-                        invoice_number=inv_data["invoice_number"],
-                        odoo_id=inv_data["odoo_id"],
-                        invoice_date=inv_data.get("invoice_date"),
-                        due_date=inv_data.get("due_date"),
-                        amount=inv_data.get("amount"),
-                        odoo_status=inv_data.get("odoo_status"),
-                        status=inv_data.get("status") or "unpaid",
-                        user_id=user_id,
-                    )
-                    db.add(fddq)
-                    db.flush()  # Get ID
-
-                    # Download all attachments
-                    attachments = await client.download_all_attachments(
-                        inv_data["odoo_id"],
-                        inv_data["invoice_number"],
-                        subfolder="fddq"
-                    )
-
-                    for name, path in attachments.items():
-                        if inv_data["invoice_number"].lower() in name.lower():
-                            fddq.pdf_path = path
-                            fddq_to_parse.append(fddq)
-                            stats["pdfs_downloaded"] += 1
-                        else:
-                            doc_type = _detect_document_type(name)
-                            doc = FddqDocument(
-                                fddq_invoice_id=fddq.id,
-                                document_name=name,
-                                document_type=doc_type,
-                                pdf_path=path,
-                            )
-                            db.add(doc)
-
-                    stats["fddq_new"] += 1
+                        stats["fddq_new"] += 1
 
                 except Exception as e:
                     logger.error(f"[API-SYNC] Error processing FDDQ {inv_data.get('invoice_number')}: {e}")
