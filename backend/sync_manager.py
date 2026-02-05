@@ -326,10 +326,14 @@ class SyncManager:
                     # Check if it's time for auto sync
                     if self._last_sync_time is None:
                         # First sync
+                        print(f"[AUTO-SYNC] No previous sync, triggering first sync")
                         await sync_callback()
                     else:
-                        time_since_last = datetime.now(timezone.utc) - self._last_sync_time
+                        now = datetime.now(timezone.utc)
+                        time_since_last = now - self._last_sync_time
+                        minutes_since = time_since_last.total_seconds() / 60
                         if time_since_last >= timedelta(minutes=self._auto_sync_interval_minutes):
+                            print(f"[AUTO-SYNC] {minutes_since:.1f} min since last sync, triggering auto-sync")
                             await sync_callback()
 
                 except asyncio.CancelledError:

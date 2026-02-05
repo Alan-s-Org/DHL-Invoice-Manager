@@ -272,8 +272,16 @@ def load_settings_from_db():
             SyncLog.status == "success"
         ).order_by(SyncLog.completed_at.desc()).first()
         if last_sync and last_sync.completed_at:
-            sync_manager._last_sync_time = last_sync.completed_at
-            print(f"[STARTUP] Last sync: {last_sync.completed_at}")
+            # Ensure the time is timezone-aware and in UTC
+            last_time = last_sync.completed_at
+            if last_time.tzinfo is None:
+                # Naive datetime - assume it's UTC
+                last_time = last_time.replace(tzinfo=timezone.utc)
+            else:
+                # Convert to UTC
+                last_time = last_time.astimezone(timezone.utc)
+            sync_manager._last_sync_time = last_time
+            print(f"[STARTUP] Last sync: {last_time.isoformat()}")
 
         # Load auto-tracking settings
         auto_tracking_enabled = db.query(AppSetting).filter(AppSetting.key == "auto_tracking_enabled").first()
