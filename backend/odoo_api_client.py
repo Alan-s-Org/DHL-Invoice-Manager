@@ -440,63 +440,69 @@ class OdooAPIClient:
 
             page_html = page_response.text
 
-            # Extract provider_id and payment_method_id from the payment form HTML
-            # Odoo renders these as data attributes on payment option elements
+            # Extract payment info from the portal page HTML
+            # Odoo 16: data-payment-option-id="18" data-provider="payzen"
+            # Odoo 17+: data-provider-id="X" data-payment-method-id="Y"
             provider_id = None
+            transaction_route = None
+
+            # Odoo 16: <input name="o_payment_radio" data-payment-option-id="18" data-provider="payzen"/>
+            option_match = re.search(r'data-payment-option-id=["\'](\d+)["\']', page_html)
+            if option_match:
+                provider_id = int(option_match.group(1))
+
+            # Odoo 17+ fallback
+            if not provider_id:
+                provider_match = re.search(r'data-provider-id=["\'](\d+)["\']', page_html)
+                if provider_match:
+                    provider_id = int(provider_match.group(1))
+
+            # Extract the transaction route from the form
+            # Odoo 16: data-transaction-route="/invoice/transaction/179016/"
+            route_match = re.search(r'data-transaction-route=["\']([^"\']+)["\']', page_html)
+            if route_match:
+                transaction_route = route_match.group(1)
+
+            # Extract landing route from the form
+            landing_route_match = re.search(r'data-landing-route=["\']([^"\']+)["\']', page_html)
+            landing_route = landing_route_match.group(1) if landing_route_match else f"/my/invoices/{invoice_id}?access_token={access_token}"
+
+            # Odoo 17: payment_method_id (not present in Odoo 16)
             method_id = None
-
-            # Try: data-provider-id="X"
-            provider_match = re.search(r'data-provider-id=["\'](\d+)["\']', page_html)
-            if provider_match:
-                provider_id = int(provider_match.group(1))
-
-            # Try: data-payment-method-id="X"
             method_match = re.search(r'data-payment-method-id=["\'](\d+)["\']', page_html)
             if method_match:
                 method_id = int(method_match.group(1))
 
-            # Alternative patterns used in some Odoo versions
             if not provider_id:
-                # name="o_payment_provider_id" value="X" or provider_id: X in JS
-                alt_match = re.search(r'provider_id["\s:]+(\d+)', page_html)
-                if alt_match:
-                    provider_id = int(alt_match.group(1))
-
-            if not method_id:
-                alt_match = re.search(r'payment_method_id["\s:]+(\d+)', page_html)
-                if alt_match:
-                    method_id = int(alt_match.group(1))
-
-            if not provider_id or not method_id:
-                logger.error(f"[ODOO-API] Could not extract payment IDs from portal page. "
-                             f"provider_id={provider_id}, method_id={method_id}")
-                # Dump all lines containing "pay" or "provider" or "method" for debugging
-                for i, line in enumerate(page_html.split('\n')):
-                    stripped = line.strip()
-                    if stripped and ('pay' in stripped.lower() or 'provider' in stripped.lower()
-                                    or 'method' in stripped.lower() or 'data-' in stripped.lower()):
-                        logger.info(f"[ODOO-API] Portal line {i}: {stripped[:300]}")
+                logger.error(f"[ODOO-API] Could not extract provider_id from portal page")
                 return None
 
-            logger.info(f"[ODOO-API] Extracted from portal: provider_id={provider_id}, method_id={method_id}")
+            if not transaction_route:
+                # Fallback: build it from known patterns
+                transaction_route = f"/invoice/transaction/{invoice_id}/"
+
+            logger.info(f"[ODOO-API] Extracted from portal: provider_id={provider_id}, "
+                         f"transaction_route={transaction_route}, method_id={method_id}")
 
             # Step 4: Create payment transaction (same as clicking "Payer" in portal)
-            landing_route = f"/my/invoices/{invoice_id}?access_token={access_token}"
+            tx_params = {
+                'provider_id': provider_id,
+                'token_id': False,
+                'flow': 'redirect',
+                'tokenization_requested': False,
+                'landing_route': landing_route,
+                'access_token': access_token,
+            }
+            # Odoo 17+ includes payment_method_id
+            if method_id is not None:
+                tx_params['payment_method_id'] = method_id
 
             tx_response = session.post(
-                f'{self.url}/my/invoices/{invoice_id}/transaction',
+                f'{self.url}{transaction_route}',
                 json={
                     'jsonrpc': '2.0',
                     'method': 'call',
-                    'params': {
-                        'provider_id': provider_id,
-                        'payment_method_id': method_id,
-                        'token_id': False,
-                        'flow': 'redirect',
-                        'tokenization_requested': False,
-                        'landing_route': landing_route,
-                        'access_token': access_token,
-                    }
+                    'params': tx_params,
                 },
                 headers={'Content-Type': 'application/json'},
                 timeout=30,
