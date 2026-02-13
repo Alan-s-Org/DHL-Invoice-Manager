@@ -39,7 +39,7 @@ async def api_sync_invoices(
     Returns:
         Sync statistics
     """
-    from .models import FretInvoice, FddqInvoice, FddqDocument, FretDocument
+    from .models import FretInvoice, FddqInvoice, FddqDocument, FretDocument, PaymentProof
     from .pdf_parser import PdfParser
     from .parallel_parser import parse_fddq_batch
 
@@ -124,8 +124,15 @@ async def api_sync_invoices(
                     existing = query.first()
 
                     if existing:
-                        # Update status
+                        # Update status from Odoo
                         existing.odoo_status = inv_data.get("odoo_status")
+                        # Recompute effective status (payment proof overrides Odoo)
+                        has_proof = db.query(PaymentProof).filter(
+                            PaymentProof.invoice_type == 'fret',
+                            PaymentProof.invoice_id == existing.id
+                        ).first() is not None
+                        existing.status = 'paid' if has_proof else (inv_data.get("status") or "unpaid")
+
                         if inv_data.get("invoice_date"):
                             existing.invoice_date = inv_data["invoice_date"]
                         if inv_data.get("due_date"):
@@ -261,8 +268,15 @@ async def api_sync_invoices(
                     existing = query.first()
 
                     if existing:
-                        # Update status
+                        # Update status from Odoo
                         existing.odoo_status = inv_data.get("odoo_status")
+                        # Recompute effective status (payment proof overrides Odoo)
+                        has_proof = db.query(PaymentProof).filter(
+                            PaymentProof.invoice_type == 'fddq',
+                            PaymentProof.invoice_id == existing.id
+                        ).first() is not None
+                        existing.status = 'paid' if has_proof else (inv_data.get("status") or "unpaid")
+
                         if inv_data.get("invoice_date"):
                             existing.invoice_date = inv_data["invoice_date"]
                         if inv_data.get("due_date"):
