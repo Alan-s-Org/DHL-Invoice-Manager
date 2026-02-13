@@ -441,24 +441,28 @@ class OdooAPIClient:
             page_html = page_response.text
 
             # Extract payment info from the portal page HTML
-            # Odoo 16: data-payment-option-id="18" data-provider="payzen"
-            # Odoo 17+: data-provider-id="X" data-payment-method-id="Y"
-            provider_id = None
-            transaction_route = None
+            # The o_payment_form has: data-amount, data-currency-id, data-transaction-route, data-landing-route
+            # The o_payment_radio input has: data-payment-option-id, data-payment-option-type
 
-            # Odoo 16: <input name="o_payment_radio" data-payment-option-id="18" data-provider="payzen"/>
+            # Extract payment_option_id (provider) from radio input
+            payment_option_id = None
             option_match = re.search(r'data-payment-option-id=["\'](\d+)["\']', page_html)
             if option_match:
-                provider_id = int(option_match.group(1))
+                payment_option_id = int(option_match.group(1))
 
-            # Odoo 17+ fallback
-            if not provider_id:
-                provider_match = re.search(r'data-provider-id=["\'](\d+)["\']', page_html)
-                if provider_match:
-                    provider_id = int(provider_match.group(1))
+            # Extract amount and currency_id from the payment form
+            amount = None
+            amount_match = re.search(r'data-amount=["\']([0-9.]+)["\']', page_html)
+            if amount_match:
+                amount = float(amount_match.group(1))
+
+            currency_id = None
+            currency_match = re.search(r'data-currency-id=["\'](\d+)["\']', page_html)
+            if currency_match:
+                currency_id = int(currency_match.group(1))
 
             # Extract the transaction route from the form
-            # Odoo 16: data-transaction-route="/invoice/transaction/179016/"
+            transaction_route = None
             route_match = re.search(r'data-transaction-route=["\']([^"\']+)["\']', page_html)
             if route_match:
                 transaction_route = route_match.group(1)
@@ -467,35 +471,28 @@ class OdooAPIClient:
             landing_route_match = re.search(r'data-landing-route=["\']([^"\']+)["\']', page_html)
             landing_route = landing_route_match.group(1) if landing_route_match else f"/my/invoices/{invoice_id}?access_token={access_token}"
 
-            # Odoo 17: payment_method_id (not present in Odoo 16)
-            method_id = None
-            method_match = re.search(r'data-payment-method-id=["\'](\d+)["\']', page_html)
-            if method_match:
-                method_id = int(method_match.group(1))
-
-            if not provider_id:
-                logger.error(f"[ODOO-API] Could not extract provider_id from portal page")
+            if not payment_option_id or amount is None or currency_id is None:
+                logger.error(f"[ODOO-API] Could not extract payment form data: "
+                             f"payment_option_id={payment_option_id}, amount={amount}, currency_id={currency_id}")
                 return None
 
             if not transaction_route:
-                # Fallback: build it from known patterns
                 transaction_route = f"/invoice/transaction/{invoice_id}/"
 
-            logger.info(f"[ODOO-API] Extracted from portal: provider_id={provider_id}, "
-                         f"transaction_route={transaction_route}, method_id={method_id}")
+            logger.info(f"[ODOO-API] Extracted from portal: payment_option_id={payment_option_id}, "
+                         f"amount={amount}, currency_id={currency_id}, route={transaction_route}")
 
             # Step 4: Create payment transaction (same as clicking "Payer" in portal)
             tx_params = {
-                'provider_id': provider_id,
+                'payment_option_id': payment_option_id,
+                'amount': amount,
+                'currency_id': currency_id,
                 'token_id': False,
                 'flow': 'redirect',
                 'tokenization_requested': False,
                 'landing_route': landing_route,
                 'access_token': access_token,
             }
-            # Odoo 17+ includes payment_method_id
-            if method_id is not None:
-                tx_params['payment_method_id'] = method_id
 
             tx_response = session.post(
                 f'{self.url}{transaction_route}',
