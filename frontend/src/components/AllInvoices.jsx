@@ -148,19 +148,43 @@ function AllInvoices() {
         title={pdfModal.title}
       />
 
+      {/* Print header - only visible when printing */}
+      <div className="print-header hidden">
+        <h1>DHL - Liste des Factures</h1>
+        <p>
+          Imprime le {new Date().toLocaleDateString('fr-FR')}
+          {type ? ` | Type: ${type.toUpperCase()}` : ''}
+          {status ? ` | Statut: ${status === 'paid' ? 'Paye' : 'Non paye'}` : ''}
+          {fromDate ? ` | Du ${new Date(fromDate).toLocaleDateString('fr-FR')}` : ''}
+          {toDate ? ` | Au ${new Date(toDate).toLocaleDateString('fr-FR')}` : ''}
+        </p>
+      </div>
+
       <div className="flex items-center justify-between">
-        <h2 className="text-lg md:text-xl font-semibold">Toutes les Factures</h2>
-        <button
-          onClick={() => setShowFilters(!showFilters)}
-          className="md:hidden btn-secondary text-sm flex items-center gap-1"
-        >
-          Filtres
-          {activeFiltersCount > 0 && (
-            <span className="bg-dhl-red text-white text-xs w-5 h-5 rounded-full flex items-center justify-center">
-              {activeFiltersCount}
-            </span>
-          )}
-        </button>
+        <h2 className="text-lg md:text-xl font-semibold no-print">Toutes les Factures</h2>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => window.print()}
+            className="no-print hidden md:inline-flex items-center gap-1.5 px-3 py-2 text-sm text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
+            title="Imprimer la liste"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+            </svg>
+            Imprimer
+          </button>
+          <button
+            onClick={() => setShowFilters(!showFilters)}
+            className="md:hidden btn-secondary text-sm flex items-center gap-1"
+          >
+            Filtres
+            {activeFiltersCount > 0 && (
+              <span className="bg-dhl-red text-white text-xs w-5 h-5 rounded-full flex items-center justify-center">
+                {activeFiltersCount}
+              </span>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Summary Cards */}
@@ -182,7 +206,7 @@ function AllInvoices() {
       )}
 
       {/* Filters */}
-      <div className={`card ${showFilters ? 'block' : 'hidden md:block'}`}>
+      <div className={`card no-print ${showFilters ? 'block' : 'hidden md:block'}`}>
         <div className="card-body">
           <div className="flex flex-col gap-3">
             {/* Search row */}
@@ -463,7 +487,7 @@ function AllInvoices() {
 
           {/* Pagination info */}
           {data && (
-            <div className="px-4 py-3 border-t text-sm text-gray-500 flex justify-between items-center">
+            <div className="px-4 py-3 border-t text-sm text-gray-500 flex justify-between items-center no-print">
               <span>{data.invoices?.length || 0} / {data.total} factures</span>
               <span className="text-xs">
                 FRET: {data.fret_count || 0} | DDQ: {data.fddq_count || 0}

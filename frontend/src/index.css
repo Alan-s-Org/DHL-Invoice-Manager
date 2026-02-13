@@ -595,3 +595,132 @@ a, button {
 :focus:not(:focus-visible) {
   outline: none;
 }
+
+/* ============================================================================
+   PRINT STYLES
+   ============================================================================ */
+
+@media print {
+  /* Hide non-printable elements */
+  header,
+  nav,
+  .no-print,
+  .btn-pay,
+  .btn-primary,
+  .btn-secondary,
+  .btn-yellow,
+  .btn-ghost,
+  .modal-backdrop,
+  .sheet-backdrop,
+  .spinner,
+  .safe-bottom-spacer,
+  input[type="file"],
+  form:has(input[type="text"]) {
+    display: none !important;
+  }
+
+  /* Reset page */
+  body {
+    background: white !important;
+    color: black !important;
+    font-size: 11pt;
+    line-height: 1.4;
+  }
+
+  /* Remove shadows/borders for cleaner print */
+  .card {
+    box-shadow: none !important;
+    border: 1px solid #ddd !important;
+    break-inside: avoid;
+  }
+
+  /* Show all content (unhide desktop tables on mobile print) */
+  .hidden.md\:block {
+    display: block !important;
+  }
+
+  /* Hide mobile cards in print (prefer table layout) */
+  .md\:hidden {
+    display: none !important;
+  }
+
+  /* Table styles for print */
+  .table th {
+    background: #f3f4f6 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .table td, .table th {
+    padding: 6px 10px !important;
+    font-size: 10pt;
+  }
+
+  /* Badges need color in print */
+  .badge-paid, .badge-success {
+    background: #d1fae5 !important;
+    color: #047857 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .badge-unpaid, .badge-warning {
+    background: #ffedd5 !important;
+    color: #c2410c !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Type badges */
+  .bg-blue-100 {
+    background: #dbeafe !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .bg-purple-100 {
+    background: #ede9fe !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Summary cards in print */
+  .grid.grid-cols-3 {
+    display: grid !important;
+    grid-template-columns: repeat(3, 1fr) !important;
+  }
+
+  /* Links: show as text, no underline */
+  a {
+    color: black !important;
+    text-decoration: none !important;
+  }
+
+  /* Print header */
+  .print-header {
+    display: block !important;
+    text-align: center;
+    margin-bottom: 16px;
+    padding-bottom: 12px;
+    border-bottom: 2px solid #D40511;
+  }
+
+  .print-header h1 {
+    font-size: 18pt;
+    font-weight: bold;
+    color: #D40511 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-header p {
+    font-size: 9pt;
+    color: #666 !important;
+  }
+
+  /* Page margins */
+  @page {
+    margin: 1.5cm;
+    size: A4;
+  }
+}
