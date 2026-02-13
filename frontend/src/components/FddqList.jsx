@@ -22,14 +22,20 @@ function FddqList() {
     setPaymentLoading(invoice.id)
     try {
       const result = await getPaymentUrl('fddq', invoice.id)
-      if (result.payment_url) {
+      if (result.redirect_form_html) {
+        const div = document.createElement('div')
+        div.innerHTML = result.redirect_form_html
+        document.body.appendChild(div)
+        const form = div.querySelector('form')
+        if (form) form.submit()
+      } else if (result.payment_url) {
         window.location.href = result.payment_url
       } else {
         alert('Impossible de récupérer le lien de paiement')
+        setPaymentLoading(null)
       }
     } catch (e) {
       alert('Erreur: ' + e.message)
-    } finally {
       setPaymentLoading(null)
     }
   }

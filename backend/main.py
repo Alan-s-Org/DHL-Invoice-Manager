@@ -2004,7 +2004,7 @@ def update_fddq_invoice(invoice_id: int, data: FddqUpdateRequest, db: Session = 
     }
 
 
-@app.get("/api/invoices/{invoice_type}/{invoice_id}/payment-url")
+@app.post("/api/invoices/{invoice_type}/{invoice_id}/payment-url")
 async def get_payment_url(
     invoice_type: str,
     invoice_id: int,
@@ -2012,10 +2012,13 @@ async def get_payment_url(
     db: Session = Depends(get_db)
 ):
     """
-    Get the direct payment URL (PayZen) for an invoice via Odoo's payment.link.wizard.
+    Create a payment transaction in Odoo and return the PayZen redirect form.
 
-    Connects to Odoo API to generate a direct payment link, bypassing the Odoo portal
-    (which requires login and doesn't work on mobile/PWA).
+    Replicates the Odoo portal "Payer" button flow:
+    1. Connects to Odoo via XML-RPC to get invoice & provider info
+    2. Authenticates to Odoo web session
+    3. POSTs to /payment/transaction (same as the browser)
+    4. Returns the redirect_form_html for the frontend to auto-submit to PayZen
     """
     from .odoo_api_client import OdooAPIClient
 
@@ -2068,7 +2071,7 @@ async def get_payment_url(
     if not odoo_username or not odoo_password:
         raise HTTPException(status_code=500, detail="Odoo credentials not configured")
 
-    # Connect to Odoo and get the direct payment link
+    # Connect to Odoo and create payment transaction
     try:
         client = OdooAPIClient(
             url=odoo_url,
@@ -2077,24 +2080,32 @@ async def get_payment_url(
         )
         client.authenticate()
 
-        payment_url = client.get_payment_link(invoice.odoo_id)
+        result = client.get_payment_link(invoice.odoo_id)
 
-        if not payment_url:
-            # Last resort fallback: portal URL
-            payment_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
-            access_token = getattr(invoice, 'access_token', None)
-            if access_token:
-                payment_url += f"?access_token={access_token}"
-            logger.warning(f"[PAYMENT] Could not get payment link from Odoo, falling back to portal URL")
+        if result and result.get('redirect_form_html'):
+            logger.info(f"[PAYMENT] Got PayZen redirect form for invoice {invoice.invoice_number}")
+            return {
+                "redirect_form_html": result['redirect_form_html'],
+            }
 
-        logger.info(f"[PAYMENT] Returning payment URL: {payment_url}")
-        return {"payment_url": payment_url}
+        if result and result.get('redirect_url'):
+            logger.info(f"[PAYMENT] Got redirect URL for invoice {invoice.invoice_number}")
+            return {
+                "payment_url": result['redirect_url'],
+            }
+
+        # Fallback: portal URL
+        fallback_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
+        access_token = getattr(invoice, 'access_token', None)
+        if access_token:
+            fallback_url += f"?access_token={access_token}"
+        logger.warning(f"[PAYMENT] Could not create payment transaction, falling back to portal URL")
+        return {"payment_url": fallback_url}
 
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"[PAYMENT] Error getting payment link from Odoo: {e}")
-        # Fallback to portal URL if Odoo API fails
+        logger.error(f"[PAYMENT] Error creating payment transaction: {e}")
         fallback_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
         access_token = getattr(invoice, 'access_token', None)
         if access_token:

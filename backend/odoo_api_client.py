@@ -347,64 +347,176 @@ class OdooAPIClient:
 
         return result
 
-    def get_payment_link(self, invoice_id: int) -> Optional[str]:
+    def get_payment_link(self, invoice_id: int) -> Optional[Dict[str, Any]]:
         """
-        Get the direct PayZen payment link for an invoice using Odoo's payment.link.wizard.
+        Create a payment transaction in Odoo and get the PayZen redirect form.
+
+        Replicates what the browser does when clicking "Payer" on the Odoo portal:
+        1. Get invoice access_token and payment provider info via XML-RPC
+        2. Authenticate to Odoo web session via HTTP
+        3. POST to /payment/transaction to create the transaction
+        4. Return the redirect_form_html for the frontend to auto-submit
 
         Args:
             invoice_id: Odoo invoice ID (account.move)
 
         Returns:
-            Direct payment URL (e.g. PayZen), or None if unavailable
+            Dict with 'redirect_form_html' or 'redirect_url', or None if failed
         """
+        import requests as http_requests
+        import re
+
         try:
-            # Use Odoo's payment.link.wizard to generate the payment link
-            wizard_id = self._execute(
-                'payment.link.wizard',
-                'create',
-                [{'res_model': 'account.move', 'res_id': invoice_id}]
-            )
-
-            wizard_data = self._execute(
-                'payment.link.wizard',
-                'read',
-                [wizard_id],
-                fields=['link'],
-            )
-
-            if wizard_data and wizard_data[0].get('link'):
-                link = wizard_data[0]['link']
-                logger.info(f"[ODOO-API] Got payment link for invoice {invoice_id}: {link}")
-                return link
-
-        except Exception as e:
-            logger.warning(f"[ODOO-API] payment.link.wizard failed for invoice {invoice_id}: {e}")
-
-        # Fallback: read access_token from invoice and build portal URL
-        try:
+            # Step 1: Get invoice details via XML-RPC
             invoices = self._execute(
                 'account.move',
                 'read',
                 [invoice_id],
-                fields=['access_token', 'access_url'],
+                fields=['access_token', 'amount_residual', 'currency_id',
+                        'partner_id', 'company_id', 'name'],
             )
-            if invoices:
-                inv = invoices[0]
-                access_url = inv.get('access_url')
-                if access_url:
-                    portal_url = f"{self.url}{access_url}"
-                    logger.info(f"[ODOO-API] Fallback to portal URL for invoice {invoice_id}: {portal_url}")
-                    return portal_url
+            if not invoices:
+                logger.error(f"[ODOO-API] Invoice {invoice_id} not found in Odoo")
+                return None
 
-                access_token = inv.get('access_token')
-                if access_token:
-                    portal_url = f"{self.url}/my/invoices/{invoice_id}?access_token={access_token}"
-                    logger.info(f"[ODOO-API] Fallback to portal URL with token for invoice {invoice_id}")
-                    return portal_url
+            inv = invoices[0]
+            access_token = inv.get('access_token')
+
+            if not access_token:
+                # Try to generate access token
+                try:
+                    self._execute('account.move', '_portal_ensure_token', [[invoice_id]])
+                    invoices = self._execute(
+                        'account.move', 'read', [invoice_id],
+                        fields=['access_token'],
+                    )
+                    access_token = invoices[0].get('access_token') if invoices else None
+                except Exception as e:
+                    logger.warning(f"[ODOO-API] Could not generate access_token: {e}")
+
+            if not access_token:
+                logger.error(f"[ODOO-API] No access_token for invoice {invoice_id}")
+                return None
+
+            # Step 2: Find the PayZen payment provider and method
+            providers = self._execute(
+                'payment.provider',
+                'search_read',
+                [['state', 'in', ['enabled', 'test']]],
+                fields=['id', 'name', 'code'],
+            )
+            logger.info(f"[ODOO-API] Available payment providers: {providers}")
+
+            provider_id = None
+            for p in providers:
+                if 'payzen' in (p.get('code') or '').lower() or 'payzen' in (p.get('name') or '').lower():
+                    provider_id = p['id']
+                    break
+
+            if not provider_id and providers:
+                # Use first available provider
+                provider_id = providers[0]['id']
+                logger.info(f"[ODOO-API] No PayZen found, using provider: {providers[0]['name']}")
+
+            if not provider_id:
+                logger.error("[ODOO-API] No payment provider found in Odoo")
+                return None
+
+            # Find payment methods for this provider
+            methods = self._execute(
+                'payment.method',
+                'search_read',
+                [['provider_ids', 'in', [provider_id]]],
+                fields=['id', 'name'],
+            )
+            method_id = methods[0]['id'] if methods else None
+
+            if not method_id:
+                logger.error(f"[ODOO-API] No payment method found for provider {provider_id}")
+                return None
+
+            logger.info(f"[ODOO-API] Using provider={provider_id}, method={method_id}, access_token={access_token[:8]}...")
+
+            # Step 3: Authenticate to Odoo web session
+            session = http_requests.Session()
+            auth_response = session.post(
+                f'{self.url}/web/session/authenticate',
+                json={
+                    'jsonrpc': '2.0',
+                    'method': 'call',
+                    'params': {
+                        'db': self.db,
+                        'login': self.username,
+                        'password': self.password,
+                    }
+                },
+                headers={'Content-Type': 'application/json'},
+                timeout=30,
+            )
+
+            if auth_response.status_code != 200:
+                logger.error(f"[ODOO-API] Web auth failed: HTTP {auth_response.status_code}")
+                return None
+
+            auth_data = auth_response.json()
+            if auth_data.get('error'):
+                logger.error(f"[ODOO-API] Web auth error: {auth_data['error']}")
+                return None
+
+            logger.info(f"[ODOO-API] Odoo web session authenticated")
+
+            # Step 4: Create payment transaction (same as clicking "Payer" in portal)
+            landing_route = f"/my/invoices/{invoice_id}?access_token={access_token}"
+
+            tx_response = session.post(
+                f'{self.url}/my/invoices/{invoice_id}/transaction',
+                json={
+                    'jsonrpc': '2.0',
+                    'method': 'call',
+                    'params': {
+                        'provider_id': provider_id,
+                        'payment_method_id': method_id,
+                        'token_id': False,
+                        'flow': 'redirect',
+                        'tokenization_requested': False,
+                        'landing_route': landing_route,
+                        'access_token': access_token,
+                    }
+                },
+                headers={'Content-Type': 'application/json'},
+                timeout=30,
+            )
+
+            if tx_response.status_code != 200:
+                logger.error(f"[ODOO-API] Transaction creation failed: HTTP {tx_response.status_code}")
+                return None
+
+            tx_data = tx_response.json()
+
+            if tx_data.get('error'):
+                logger.error(f"[ODOO-API] Transaction error: {tx_data['error']}")
+                return None
+
+            result = tx_data.get('result', {})
+            redirect_form_html = result.get('redirect_form_html')
+
+            if redirect_form_html:
+                logger.info(f"[ODOO-API] Got PayZen redirect form ({len(redirect_form_html)} chars)")
+                return {'redirect_form_html': redirect_form_html}
+
+            # Some providers return a redirect URL instead of form
+            redirect_url = result.get('redirect_url')
+            if redirect_url:
+                logger.info(f"[ODOO-API] Got redirect URL: {redirect_url}")
+                return {'redirect_url': redirect_url}
+
+            logger.warning(f"[ODOO-API] Transaction created but no redirect data. Result keys: {list(result.keys())}")
+            logger.debug(f"[ODOO-API] Full transaction result: {result}")
+            return None
+
         except Exception as e:
-            logger.warning(f"[ODOO-API] Fallback access_token read failed for invoice {invoice_id}: {e}")
-
-        return None
+            logger.error(f"[ODOO-API] Payment transaction creation failed for invoice {invoice_id}: {e}")
+            return None
 
     @staticmethod
     def _parse_date(date_val) -> Optional[date]:

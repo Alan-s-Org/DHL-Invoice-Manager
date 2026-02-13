@@ -75,16 +75,22 @@ function InvoiceDetail() {
       console.log('[Pay] Calling getPaymentUrl...')
       const result = await getPaymentUrl('fret', id)
       console.log('[Pay] Result:', result)
-      if (result.payment_url) {
-        console.log('[Pay] Redirecting to:', result.payment_url)
+      if (result.redirect_form_html) {
+        // PayZen requires a POST form submission - inject and auto-submit
+        const div = document.createElement('div')
+        div.innerHTML = result.redirect_form_html
+        document.body.appendChild(div)
+        const form = div.querySelector('form')
+        if (form) form.submit()
+      } else if (result.payment_url) {
         window.location.href = result.payment_url
       } else {
         alert('Impossible de récupérer le lien de paiement')
+        setPaymentLoading(false)
       }
     } catch (e) {
       console.error('[Pay] Error:', e)
       alert('Erreur: ' + e.message)
-    } finally {
       setPaymentLoading(false)
     }
   }
