@@ -1061,6 +1061,13 @@ async def run_api_sync_task(
         progress.new_unpaid_invoices = new_unpaid
         if new_unpaid:
             await sync_manager.notify_new_unpaid(new_unpaid)
+            # Send push notification for new invoices
+            if push_service.is_configured():
+                try:
+                    await push_service.notify_new_invoices(db=db, invoices=new_unpaid)
+                    logger.info(f"[API-SYNC] Sent push notification for {len(new_unpaid)} new unpaid invoices")
+                except Exception as e:
+                    logger.warning(f"[API-SYNC] Failed to send push notification for new invoices: {e}")
             logger.info(f"[API-SYNC] Notified about {len(new_unpaid)} new unpaid invoices")
 
         progress.phase = SyncPhase.COMPLETED

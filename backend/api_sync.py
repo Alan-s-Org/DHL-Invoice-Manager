@@ -396,6 +396,60 @@ async def api_sync_invoices(
 
                     db.commit()
 
+            # Refresh payment status for ALL unpaid invoices (not just recently-synced ones)
+            # The incremental sync only fetches recent invoices by date, so older invoices
+            # that get paid in Odoo would never have their status updated without this step.
+            await notify("Vérification statuts de paiement...", 90)
+            unpaid_fret = db.query(FretInvoice).filter(
+                FretInvoice.odoo_id.isnot(None),
+                FretInvoice.status != 'paid',
+            )
+            if user_id is not None:
+                unpaid_fret = unpaid_fret.filter(FretInvoice.user_id == user_id)
+            unpaid_fret = unpaid_fret.all()
+
+            unpaid_fddq = db.query(FddqInvoice).filter(
+                FddqInvoice.odoo_id.isnot(None),
+                FddqInvoice.status != 'paid',
+            )
+            if user_id is not None:
+                unpaid_fddq = unpaid_fddq.filter(FddqInvoice.user_id == user_id)
+            unpaid_fddq = unpaid_fddq.all()
+
+            all_unpaid_odoo_ids = [inv.odoo_id for inv in unpaid_fret + unpaid_fddq]
+            if all_unpaid_odoo_ids:
+                try:
+                    odoo_statuses = await client.check_payment_status(all_unpaid_odoo_ids)
+                    status_updated = 0
+                    for inv in unpaid_fret:
+                        new_status = odoo_statuses.get(inv.odoo_id)
+                        if new_status and new_status != inv.status:
+                            has_proof = db.query(PaymentProof).filter(
+                                PaymentProof.invoice_type == 'fret',
+                                PaymentProof.invoice_id == inv.id
+                            ).first() is not None
+                            inv.odoo_status = new_status
+                            inv.status = 'paid' if has_proof else new_status
+                            status_updated += 1
+                    for inv in unpaid_fddq:
+                        new_status = odoo_statuses.get(inv.odoo_id)
+                        if new_status and new_status != inv.status:
+                            has_proof = db.query(PaymentProof).filter(
+                                PaymentProof.invoice_type == 'fddq',
+                                PaymentProof.invoice_id == inv.id
+                            ).first() is not None
+                            inv.odoo_status = new_status
+                            inv.status = 'paid' if has_proof else new_status
+                            status_updated += 1
+                    if status_updated:
+                        db.commit()
+                        logger.info(f"[API-SYNC] Payment status refresh: {status_updated} invoice(s) updated out of {len(all_unpaid_odoo_ids)} checked")
+                    else:
+                        logger.info(f"[API-SYNC] Payment status refresh: no changes ({len(all_unpaid_odoo_ids)} checked)")
+                    stats["payment_status_updated"] = status_updated
+                except Exception as e:
+                    logger.warning(f"[API-SYNC] Payment status refresh failed: {e}")
+
             # Run matching (Match & Parse will be done in main.py after sync)
             logger.info("[API-SYNC] Starting AWB matching...")
             await notify("Matching FRET/FDDQ via AWB...", 95)
