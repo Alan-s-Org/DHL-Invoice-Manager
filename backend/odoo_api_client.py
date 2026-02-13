@@ -589,9 +589,9 @@ class OdooAPIClient:
         """Map Odoo payment state to our status."""
         mapping = {
             'paid': 'paid',
+            'in_payment': 'paid',      # Odoo portal treats in_payment as paid
             'not_paid': 'unpaid',
             'partial': 'partial',
-            'in_payment': 'pending',
             'reversed': 'reversed',
         }
         return mapping.get(state, 'unpaid')
