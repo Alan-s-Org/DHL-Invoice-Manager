@@ -470,10 +470,12 @@ class OdooAPIClient:
             if not provider_id or not method_id:
                 logger.error(f"[ODOO-API] Could not extract payment IDs from portal page. "
                              f"provider_id={provider_id}, method_id={method_id}")
-                # Log a snippet around "payment" for debugging
+                # Dump all lines containing "pay" or "provider" or "method" for debugging
                 for i, line in enumerate(page_html.split('\n')):
-                    if 'payment' in line.lower() and ('provider' in line.lower() or 'method' in line.lower()):
-                        logger.debug(f"[ODOO-API] Portal page line {i}: {line.strip()[:200]}")
+                    stripped = line.strip()
+                    if stripped and ('pay' in stripped.lower() or 'provider' in stripped.lower()
+                                    or 'method' in stripped.lower() or 'data-' in stripped.lower()):
+                        logger.info(f"[ODOO-API] Portal line {i}: {stripped[:300]}")
                 return None
 
             logger.info(f"[ODOO-API] Extracted from portal: provider_id={provider_id}, method_id={method_id}")
