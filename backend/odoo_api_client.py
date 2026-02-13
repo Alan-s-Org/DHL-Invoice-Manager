@@ -564,6 +564,8 @@ class OdooAPIClient:
         if not odoo_ids:
             return {}
 
+        logger.info(f"[ODOO-API] Checking payment status for {len(odoo_ids)} invoices: {odoo_ids[:10]}{'...' if len(odoo_ids) > 10 else ''}")
+
         invoices = self._execute(
             'account.move',
             'search_read',
@@ -571,10 +573,16 @@ class OdooAPIClient:
             fields=['id', 'payment_state'],
         )
 
-        return {
-            inv['id']: self._map_payment_state(inv.get('payment_state'))
-            for inv in invoices
-        }
+        logger.info(f"[ODOO-API] Odoo returned {len(invoices)} invoices")
+        result = {}
+        for inv in invoices:
+            raw_state = inv.get('payment_state')
+            mapped = self._map_payment_state(raw_state)
+            result[inv['id']] = mapped
+            if mapped != 'unpaid':
+                logger.info(f"[ODOO-API] Invoice {inv['id']}: payment_state={raw_state!r} -> {mapped}")
+
+        return result
 
     @staticmethod
     def _map_payment_state(state: str) -> str:

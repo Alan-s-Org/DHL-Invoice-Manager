@@ -2143,8 +2143,13 @@ async def refresh_payment_status(
         FddqInvoice.status != 'paid',
     ).all()
 
+    logger.info(f"[PAYMENT] Refresh: found {len(unpaid_fret)} unpaid FRET, {len(unpaid_fddq)} unpaid FDDQ")
+    for inv in unpaid_fret + unpaid_fddq:
+        logger.info(f"[PAYMENT] Refresh: {inv.invoice_number} odoo_id={inv.odoo_id} status={inv.status} odoo_status={inv.odoo_status}")
+
     all_odoo_ids = [inv.odoo_id for inv in unpaid_fret + unpaid_fddq]
     if not all_odoo_ids:
+        logger.info("[PAYMENT] Refresh: no unpaid invoices with odoo_ids to check")
         return {"updated": []}
 
     # Get Odoo credentials
