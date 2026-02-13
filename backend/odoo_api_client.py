@@ -352,10 +352,13 @@ class OdooAPIClient:
         Create a payment transaction in Odoo and get the PayZen redirect form.
 
         Replicates what the browser does when clicking "Payer" on the Odoo portal:
-        1. Get invoice access_token and payment provider info via XML-RPC
-        2. Authenticate to Odoo web session via HTTP
-        3. POST to /payment/transaction to create the transaction
-        4. Return the redirect_form_html for the frontend to auto-submit
+        1. Get invoice access_token via XML-RPC
+        2. Fetch the public portal page to extract provider_id / payment_method_id
+        3. Authenticate to Odoo web session via HTTP
+        4. POST to /my/invoices/{id}/transaction to create the transaction
+        5. Return the redirect_form_html for the frontend to auto-submit
+
+        All payment provider info comes from the public portal page (no admin rights needed).
 
         Args:
             invoice_id: Odoo invoice ID (account.move)
@@ -367,13 +370,12 @@ class OdooAPIClient:
         import re
 
         try:
-            # Step 1: Get invoice details via XML-RPC
+            # Step 1: Get invoice access_token via XML-RPC
             invoices = self._execute(
                 'account.move',
                 'read',
                 [invoice_id],
-                fields=['access_token', 'amount_residual', 'currency_id',
-                        'partner_id', 'company_id', 'name'],
+                fields=['access_token', 'name'],
             )
             if not invoices:
                 logger.error(f"[ODOO-API] Invoice {invoice_id} not found in Odoo")
@@ -398,46 +400,9 @@ class OdooAPIClient:
                 logger.error(f"[ODOO-API] No access_token for invoice {invoice_id}")
                 return None
 
-            # Step 2: Find the PayZen payment provider and method
-            providers = self._execute(
-                'payment.provider',
-                'search_read',
-                [['state', 'in', ['enabled', 'test']]],
-                fields=['id', 'name', 'code'],
-            )
-            logger.info(f"[ODOO-API] Available payment providers: {providers}")
+            logger.info(f"[ODOO-API] Got access_token={access_token[:8]}... for invoice {invoice_id}")
 
-            provider_id = None
-            for p in providers:
-                if 'payzen' in (p.get('code') or '').lower() or 'payzen' in (p.get('name') or '').lower():
-                    provider_id = p['id']
-                    break
-
-            if not provider_id and providers:
-                # Use first available provider
-                provider_id = providers[0]['id']
-                logger.info(f"[ODOO-API] No PayZen found, using provider: {providers[0]['name']}")
-
-            if not provider_id:
-                logger.error("[ODOO-API] No payment provider found in Odoo")
-                return None
-
-            # Find payment methods for this provider
-            methods = self._execute(
-                'payment.method',
-                'search_read',
-                [['provider_ids', 'in', [provider_id]]],
-                fields=['id', 'name'],
-            )
-            method_id = methods[0]['id'] if methods else None
-
-            if not method_id:
-                logger.error(f"[ODOO-API] No payment method found for provider {provider_id}")
-                return None
-
-            logger.info(f"[ODOO-API] Using provider={provider_id}, method={method_id}, access_token={access_token[:8]}...")
-
-            # Step 3: Authenticate to Odoo web session
+            # Step 2: Authenticate to Odoo web session
             session = http_requests.Session()
             auth_response = session.post(
                 f'{self.url}/web/session/authenticate',
@@ -464,6 +429,54 @@ class OdooAPIClient:
                 return None
 
             logger.info(f"[ODOO-API] Odoo web session authenticated")
+
+            # Step 3: Fetch the portal invoice page to extract provider/method IDs
+            portal_url = f"{self.url}/my/invoices/{invoice_id}?access_token={access_token}"
+            page_response = session.get(portal_url, timeout=30)
+
+            if page_response.status_code != 200:
+                logger.error(f"[ODOO-API] Portal page fetch failed: HTTP {page_response.status_code}")
+                return None
+
+            page_html = page_response.text
+
+            # Extract provider_id and payment_method_id from the payment form HTML
+            # Odoo renders these as data attributes on payment option elements
+            provider_id = None
+            method_id = None
+
+            # Try: data-provider-id="X"
+            provider_match = re.search(r'data-provider-id=["\'](\d+)["\']', page_html)
+            if provider_match:
+                provider_id = int(provider_match.group(1))
+
+            # Try: data-payment-method-id="X"
+            method_match = re.search(r'data-payment-method-id=["\'](\d+)["\']', page_html)
+            if method_match:
+                method_id = int(method_match.group(1))
+
+            # Alternative patterns used in some Odoo versions
+            if not provider_id:
+                # name="o_payment_provider_id" value="X" or provider_id: X in JS
+                alt_match = re.search(r'provider_id["\s:]+(\d+)', page_html)
+                if alt_match:
+                    provider_id = int(alt_match.group(1))
+
+            if not method_id:
+                alt_match = re.search(r'payment_method_id["\s:]+(\d+)', page_html)
+                if alt_match:
+                    method_id = int(alt_match.group(1))
+
+            if not provider_id or not method_id:
+                logger.error(f"[ODOO-API] Could not extract payment IDs from portal page. "
+                             f"provider_id={provider_id}, method_id={method_id}")
+                # Log a snippet around "payment" for debugging
+                for i, line in enumerate(page_html.split('\n')):
+                    if 'payment' in line.lower() and ('provider' in line.lower() or 'method' in line.lower()):
+                        logger.debug(f"[ODOO-API] Portal page line {i}: {line.strip()[:200]}")
+                return None
+
+            logger.info(f"[ODOO-API] Extracted from portal: provider_id={provider_id}, method_id={method_id}")
 
             # Step 4: Create payment transaction (same as clicking "Payer" in portal)
             landing_route = f"/my/invoices/{invoice_id}?access_token={access_token}"
@@ -494,7 +507,8 @@ class OdooAPIClient:
             tx_data = tx_response.json()
 
             if tx_data.get('error'):
-                logger.error(f"[ODOO-API] Transaction error: {tx_data['error']}")
+                error_msg = tx_data['error'].get('data', {}).get('message', str(tx_data['error']))
+                logger.error(f"[ODOO-API] Transaction error: {error_msg}")
                 return None
 
             result = tx_data.get('result', {})
