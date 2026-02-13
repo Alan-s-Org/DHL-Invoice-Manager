@@ -143,6 +143,10 @@ export const updateFddqInvoice = (invoiceId, data) =>
 export const getPaymentUrl = (invoiceType, invoiceId) =>
   fetchApi(`/invoices/${invoiceType}/${invoiceId}/payment-url`, { method: 'POST' })
 
+// Refresh payment status for unpaid invoices from Odoo
+export const refreshPaymentStatus = () =>
+  fetchApi('/invoices/refresh-payment-status', { method: 'POST' })
+
 // AWB Search
 export const searchAwb = (awbNumber) => fetchApi(`/awb/${awbNumber}`)
 

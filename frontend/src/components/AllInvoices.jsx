@@ -1,7 +1,7 @@
-import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Link, useSearchParams } from 'react-router-dom'
-import { getFretPdfUrl, getFddqPdfUrl, getPaymentUrl } from '../api'
+import { useState, useEffect } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useSearchParams, useNavigate } from 'react-router-dom'
+import { getFretPdfUrl, getFddqPdfUrl, getPaymentUrl, refreshPaymentStatus } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import AWBLink from './AWBLink'
 
@@ -30,6 +30,25 @@ function AllInvoices() {
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
   const [showFilters, setShowFilters] = useState(false)
   const [paymentLoading, setPaymentLoading] = useState(null) // Track which invoice is loading
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+
+  // Refresh payment status from Odoo on mount and when window regains focus
+  useEffect(() => {
+    const doRefresh = () => {
+      refreshPaymentStatus()
+        .then((res) => {
+          if (res.updated?.length > 0) {
+            queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+          }
+        })
+        .catch(() => {}) // silent fail
+    }
+    doRefresh()
+    const onFocus = () => doRefresh()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [queryClient])
 
   const handlePay = async (invoice) => {
     setPaymentLoading(invoice.id)
@@ -242,7 +261,11 @@ function AllInvoices() {
             </div>
           )}
           {data?.invoices?.map((invoice) => (
-            <div key={`${invoice.type}-${invoice.id}`} className={`card p-3 ${invoice.is_credit_note ? 'bg-green-50 border-green-200' : ''}`}>
+            <div
+              key={`${invoice.type}-${invoice.id}`}
+              className={`card p-3 cursor-pointer hover:shadow-md transition-shadow ${invoice.is_credit_note ? 'bg-green-50 border-green-200' : ''}`}
+              onClick={() => navigate(invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq/${invoice.id}`)}
+            >
               <div className="flex justify-between items-start mb-2">
                 <div>
                   <div className="flex items-center gap-2">
@@ -256,15 +279,12 @@ function AllInvoices() {
                         AVOIR
                       </span>
                     )}
-                    <Link
-                      to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq/${invoice.id}`}
-                      className="font-medium text-dhl-red hover:underline"
-                    >
+                    <span className="font-medium text-dhl-red">
                       {invoice.invoice_number}
-                    </Link>
+                    </span>
                   </div>
                   {invoice.awb_numbers && invoice.awb_numbers.length > 0 ? (
-                    <div className="flex flex-wrap gap-1">
+                    <div className="flex flex-wrap gap-1" onClick={(e) => e.stopPropagation()}>
                       {invoice.awb_numbers.slice(0, 3).map((awb, idx) => (
                         <AWBLink key={idx} awbNumber={awb} size="sm" className="text-gray-600" />
                       ))}
@@ -273,7 +293,9 @@ function AllInvoices() {
                       )}
                     </div>
                   ) : invoice.awb_number ? (
-                    <AWBLink awbNumber={invoice.awb_number} size="sm" className="text-gray-600" />
+                    <div onClick={(e) => e.stopPropagation()}>
+                      <AWBLink awbNumber={invoice.awb_number} size="sm" className="text-gray-600" />
+                    </div>
                   ) : null}
                 </div>
                 <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
@@ -282,7 +304,7 @@ function AllInvoices() {
               </div>
               <div className="flex justify-between items-end">
                 <span className="text-xs text-gray-500">{formatDate(invoice.invoice_date)}</span>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
                   <span className="font-bold">
                     {formatCurrency(invoice.amount_eur || invoice.amount, invoice.currency || 'EUR')}
                   </span>
@@ -337,7 +359,11 @@ function AllInvoices() {
                   </tr>
                 )}
                 {data?.invoices?.map((invoice) => (
-                  <tr key={`${invoice.type}-${invoice.id}`} className={invoice.is_credit_note ? 'bg-green-50' : ''}>
+                  <tr
+                    key={`${invoice.type}-${invoice.id}`}
+                    className={`cursor-pointer hover:bg-gray-50 ${invoice.is_credit_note ? 'bg-green-50 hover:bg-green-100' : ''}`}
+                    onClick={() => navigate(invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq/${invoice.id}`)}
+                  >
                     <td className="text-gray-600 whitespace-nowrap">
                       {formatDate(invoice.invoice_date)}
                     </td>
@@ -356,14 +382,11 @@ function AllInvoices() {
                       </div>
                     </td>
                     <td className="font-medium">
-                      <Link
-                        to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq/${invoice.id}`}
-                        className="text-dhl-red hover:underline"
-                      >
+                      <span className="text-dhl-red">
                         {invoice.invoice_number}
-                      </Link>
+                      </span>
                     </td>
-                    <td>
+                    <td onClick={(e) => e.stopPropagation()}>
                       {invoice.awb_numbers && invoice.awb_numbers.length > 0 ? (
                         <div className="flex flex-wrap gap-1 max-w-[200px]">
                           {invoice.awb_numbers.slice(0, 3).map((awb, idx) => (
@@ -410,7 +433,7 @@ function AllInvoices() {
                         </span>
                       ) : '-'}
                     </td>
-                    <td>
+                    <td onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center gap-2">
                         {invoice.odoo_id && invoice.status !== 'paid' && (
                           <button

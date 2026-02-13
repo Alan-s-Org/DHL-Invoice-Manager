@@ -551,6 +551,31 @@ class OdooAPIClient:
                 return None
         return None
 
+    def check_payment_status(self, odoo_ids: List[int]) -> Dict[int, str]:
+        """
+        Check payment_state for specific invoice IDs in Odoo.
+
+        Args:
+            odoo_ids: List of Odoo invoice IDs to check
+
+        Returns:
+            Dict mapping odoo_id -> mapped status string
+        """
+        if not odoo_ids:
+            return {}
+
+        invoices = self._execute(
+            'account.move',
+            'search_read',
+            [['id', 'in', odoo_ids]],
+            fields=['id', 'payment_state'],
+        )
+
+        return {
+            inv['id']: self._map_payment_state(inv.get('payment_state'))
+            for inv in invoices
+        }
+
     @staticmethod
     def _map_payment_state(state: str) -> str:
         """Map Odoo payment state to our status."""
@@ -610,4 +635,10 @@ class AsyncOdooAPIClient:
         return await self._loop.run_in_executor(
             None,
             lambda: self._client.download_attachment(attachment_id)
+        )
+
+    async def check_payment_status(self, odoo_ids: List[int]) -> Dict[int, str]:
+        return await self._loop.run_in_executor(
+            None,
+            lambda: self._client.check_payment_status(odoo_ids)
         )

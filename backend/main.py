@@ -2114,6 +2114,99 @@ async def get_payment_url(
         return {"payment_url": fallback_url}
 
 
+@app.post("/api/invoices/refresh-payment-status")
+async def refresh_payment_status(
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    Check Odoo for updated payment status on all unpaid invoices.
+    Returns list of invoices whose status changed.
+    """
+    from .odoo_api_client import OdooAPIClient
+
+    # Get all unpaid invoices that have odoo_ids
+    unpaid_fret = db.query(FretInvoice).filter(
+        FretInvoice.odoo_id.isnot(None),
+        FretInvoice.status != 'paid',
+    ).all()
+
+    unpaid_fddq = db.query(FddqInvoice).filter(
+        FddqInvoice.odoo_id.isnot(None),
+        FddqInvoice.status != 'paid',
+    ).all()
+
+    all_odoo_ids = [inv.odoo_id for inv in unpaid_fret + unpaid_fddq]
+    if not all_odoo_ids:
+        return {"updated": []}
+
+    # Get Odoo credentials
+    odoo_url = None
+    odoo_username = None
+    odoo_password = None
+
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_url = user.odoo_url
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+        else:
+            raise HTTPException(status_code=401, detail="Authentication required")
+    else:
+        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+        odoo_username = os.getenv("ODOO_USER")
+        odoo_password = os.getenv("ODOO_PASSWORD")
+
+    if not odoo_username or not odoo_password:
+        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+
+    try:
+        client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
+        client.authenticate()
+        statuses = client.check_payment_status(all_odoo_ids)
+    except Exception as e:
+        logger.error(f"[PAYMENT] Failed to check payment status from Odoo: {e}")
+        raise HTTPException(status_code=502, detail="Could not reach Odoo")
+
+    updated = []
+
+    for inv in unpaid_fret:
+        new_status = statuses.get(inv.odoo_id)
+        if new_status and new_status != inv.status:
+            effective = compute_invoice_status(db, 'fret', inv.id, new_status)
+            old = inv.status
+            inv.odoo_status = new_status
+            inv.status = effective
+            updated.append({
+                "type": "fret", "id": inv.id,
+                "invoice_number": inv.invoice_number,
+                "old_status": old, "new_status": effective,
+            })
+
+    for inv in unpaid_fddq:
+        new_status = statuses.get(inv.odoo_id)
+        if new_status and new_status != inv.status:
+            effective = compute_invoice_status(db, 'fddq', inv.id, new_status)
+            old = inv.status
+            inv.odoo_status = new_status
+            inv.status = effective
+            updated.append({
+                "type": "fddq", "id": inv.id,
+                "invoice_number": inv.invoice_number,
+                "old_status": old, "new_status": effective,
+            })
+
+    if updated:
+        db.commit()
+        logger.info(f"[PAYMENT] Refreshed payment status: {len(updated)} invoice(s) updated")
+    else:
+        logger.info(f"[PAYMENT] Refreshed payment status: no changes (checked {len(all_odoo_ids)} invoices)")
+
+    return {"updated": updated}
+
+
 @app.post("/api/invoices/fddq/{invoice_id}/resync-documents")
 async def resync_fddq_documents(
     invoice_id: int,
