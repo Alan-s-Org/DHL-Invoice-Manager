@@ -80,8 +80,8 @@ function FddqInvoiceDetail() {
       const result = await getPaymentUrl('fddq', id)
       console.log('[Pay] Result:', result)
       if (result.payment_url) {
-        console.log('[Pay] Opening URL:', result.payment_url)
-        window.open(result.payment_url, '_blank')
+        console.log('[Pay] Redirecting to:', result.payment_url)
+        window.location.href = result.payment_url
       } else {
         alert('Impossible de récupérer le lien de paiement')
       }

@@ -36,7 +36,7 @@ function AllInvoices() {
     try {
       const result = await getPaymentUrl(invoice.type, invoice.id)
       if (result.payment_url) {
-        window.open(result.payment_url, '_blank')
+        window.location.href = result.payment_url
       } else {
         alert('Impossible de récupérer le lien de paiement')
       }
