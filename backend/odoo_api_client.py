@@ -347,6 +347,65 @@ class OdooAPIClient:
 
         return result
 
+    def get_payment_link(self, invoice_id: int) -> Optional[str]:
+        """
+        Get the direct PayZen payment link for an invoice using Odoo's payment.link.wizard.
+
+        Args:
+            invoice_id: Odoo invoice ID (account.move)
+
+        Returns:
+            Direct payment URL (e.g. PayZen), or None if unavailable
+        """
+        try:
+            # Use Odoo's payment.link.wizard to generate the payment link
+            wizard_id = self._execute(
+                'payment.link.wizard',
+                'create',
+                [{'res_model': 'account.move', 'res_id': invoice_id}]
+            )
+
+            wizard_data = self._execute(
+                'payment.link.wizard',
+                'read',
+                [wizard_id],
+                fields=['link'],
+            )
+
+            if wizard_data and wizard_data[0].get('link'):
+                link = wizard_data[0]['link']
+                logger.info(f"[ODOO-API] Got payment link for invoice {invoice_id}: {link}")
+                return link
+
+        except Exception as e:
+            logger.warning(f"[ODOO-API] payment.link.wizard failed for invoice {invoice_id}: {e}")
+
+        # Fallback: read access_token from invoice and build portal URL
+        try:
+            invoices = self._execute(
+                'account.move',
+                'read',
+                [invoice_id],
+                fields=['access_token', 'access_url'],
+            )
+            if invoices:
+                inv = invoices[0]
+                access_url = inv.get('access_url')
+                if access_url:
+                    portal_url = f"{self.url}{access_url}"
+                    logger.info(f"[ODOO-API] Fallback to portal URL for invoice {invoice_id}: {portal_url}")
+                    return portal_url
+
+                access_token = inv.get('access_token')
+                if access_token:
+                    portal_url = f"{self.url}/my/invoices/{invoice_id}?access_token={access_token}"
+                    logger.info(f"[ODOO-API] Fallback to portal URL with token for invoice {invoice_id}")
+                    return portal_url
+        except Exception as e:
+            logger.warning(f"[ODOO-API] Fallback access_token read failed for invoice {invoice_id}: {e}")
+
+        return None
+
     @staticmethod
     def _parse_date(date_val) -> Optional[date]:
         """Parse date from Odoo format."""

@@ -2012,19 +2012,12 @@ async def get_payment_url(
     db: Session = Depends(get_db)
 ):
     """
-    Get the Odoo invoice payment page URL.
+    Get the direct payment URL (PayZen) for an invoice via Odoo's payment.link.wizard.
 
-    Returns the direct Odoo invoice URL where the user can click "Payer" manually.
+    Connects to Odoo API to generate a direct payment link, bypassing the Odoo portal
+    (which requires login and doesn't work on mobile/PWA).
     """
-    # Get Odoo URL - user's URL in multi-tenant mode, else from env
-    if is_multi_tenant_mode():
-        user = get_current_user(request)
-        if user and user.odoo_url:
-            odoo_url = user.odoo_url.rstrip('/')
-        else:
-            raise HTTPException(status_code=401, detail="Authentication required")
-    else:
-        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+    from .odoo_api_client import OdooAPIClient
 
     logger.info(f"[PAYMENT] Getting payment URL for {invoice_type} invoice {invoice_id}")
 
@@ -2053,14 +2046,61 @@ async def get_payment_url(
         logger.warning(f"[PAYMENT] Invoice is already paid")
         raise HTTPException(status_code=400, detail="Invoice is already paid")
 
-    # Build Odoo invoice URL directly (no scraping needed)
-    payment_url = f"{odoo_url}/my/invoices/{invoice.odoo_id}"
-    access_token = getattr(invoice, 'access_token', None)
-    if access_token:
-        payment_url += f"?access_token={access_token}"
+    # Get Odoo credentials
+    odoo_url = None
+    odoo_username = None
+    odoo_password = None
 
-    logger.info(f"[PAYMENT] Returning Odoo invoice URL: {payment_url}")
-    return {"payment_url": payment_url}
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_url = user.odoo_url
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+        else:
+            raise HTTPException(status_code=401, detail="Authentication required")
+    else:
+        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+        odoo_username = os.getenv("ODOO_USER")
+        odoo_password = os.getenv("ODOO_PASSWORD")
+
+    if not odoo_username or not odoo_password:
+        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+
+    # Connect to Odoo and get the direct payment link
+    try:
+        client = OdooAPIClient(
+            url=odoo_url,
+            username=odoo_username,
+            password=odoo_password
+        )
+        client.authenticate()
+
+        payment_url = client.get_payment_link(invoice.odoo_id)
+
+        if not payment_url:
+            # Last resort fallback: portal URL
+            payment_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
+            access_token = getattr(invoice, 'access_token', None)
+            if access_token:
+                payment_url += f"?access_token={access_token}"
+            logger.warning(f"[PAYMENT] Could not get payment link from Odoo, falling back to portal URL")
+
+        logger.info(f"[PAYMENT] Returning payment URL: {payment_url}")
+        return {"payment_url": payment_url}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[PAYMENT] Error getting payment link from Odoo: {e}")
+        # Fallback to portal URL if Odoo API fails
+        fallback_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
+        access_token = getattr(invoice, 'access_token', None)
+        if access_token:
+            fallback_url += f"?access_token={access_token}"
+        logger.warning(f"[PAYMENT] Falling back to portal URL: {fallback_url}")
+        return {"payment_url": fallback_url}
 
 
 @app.post("/api/invoices/fddq/{invoice_id}/resync-documents")
