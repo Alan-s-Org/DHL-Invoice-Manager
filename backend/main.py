@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 import uuid
 import shutil
 
-from .database import get_db, init_db, engine, SessionLocal, is_mysql, is_postgresql
+from .database import get_db, init_db, engine, SessionLocal, is_mysql, is_postgresql, icontains
 from .models import (
     FretInvoice, FretDocument, AwbEntry,
     FddqInvoice, FddqDocument, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base,
@@ -1651,7 +1651,7 @@ def list_fret_invoices(
             pass
 
     if search:
-        query = query.filter(FretInvoice.invoice_number.contains(search))
+        query = query.filter(icontains(FretInvoice.invoice_number, search))
 
     total = query.count()
     invoices = query.order_by(FretInvoice.invoice_date.desc()).offset(skip).limit(limit).all()
@@ -1745,8 +1745,8 @@ def list_fddq_invoices(
     if search:
         query = query.filter(
             or_(
-                FddqInvoice.invoice_number.contains(search),
-                FddqInvoice.awb_number.contains(search)
+                icontains(FddqInvoice.invoice_number, search),
+                icontains(FddqInvoice.awb_number, search)
             )
         )
 
@@ -3479,12 +3479,12 @@ async def list_shipments(
     if search:
         query = query.filter(
             or_(
-                Shipment.awb_number.contains(search),
-                Shipment.custom_name.contains(search),
-                Shipment.shipper_name.contains(search),
-                Shipment.consignee_name.contains(search),
-                Shipment.origin.contains(search),
-                Shipment.destination.contains(search)
+                icontains(Shipment.awb_number, search),
+                icontains(Shipment.custom_name, search),
+                icontains(Shipment.shipper_name, search),
+                icontains(Shipment.consignee_name, search),
+                icontains(Shipment.origin, search),
+                icontains(Shipment.destination, search)
             )
         )
 
@@ -3664,9 +3664,9 @@ async def list_outgoing_shipments(
         if search:
             tracked_query = tracked_query.filter(
                 or_(
-                    TrackedShipment.awb_number.contains(search),
-                    TrackedShipment.label.contains(search),
-                    TrackedShipment.counterpart_name.contains(search)
+                    icontains(TrackedShipment.awb_number, search),
+                    icontains(TrackedShipment.label, search),
+                    icontains(TrackedShipment.counterpart_name, search)
                 )
             )
 
@@ -3741,10 +3741,10 @@ async def list_outgoing_shipments(
     if search:
         ship_query = ship_query.filter(
             or_(
-                Shipment.awb_number.contains(search),
-                Shipment.custom_name.contains(search),
-                Shipment.consignee_name.contains(search),
-                Shipment.destination.contains(search)
+                icontains(Shipment.awb_number, search),
+                icontains(Shipment.custom_name, search),
+                icontains(Shipment.consignee_name, search),
+                icontains(Shipment.destination, search)
             )
         )
 
@@ -4055,12 +4055,12 @@ async def list_all_invoices(
             # Search in invoice number, partner name, or AWB numbers (via documents)
             awb_subquery = db.query(FretDocument.fret_invoice_id).join(
                 AwbEntry, AwbEntry.fret_document_id == FretDocument.id
-            ).filter(AwbEntry.awb_number.contains(search)).distinct()
+            ).filter(icontains(AwbEntry.awb_number, search)).distinct()
 
             fret_query = fret_query.filter(
                 or_(
-                    FretInvoice.invoice_number.contains(search),
-                    FretInvoice.partner_name.contains(search),
+                    icontains(FretInvoice.invoice_number, search),
+                    icontains(FretInvoice.partner_name, search),
                     FretInvoice.id.in_(awb_subquery)
                 )
             )
@@ -4131,9 +4131,9 @@ async def list_all_invoices(
         if search:
             fddq_query = fddq_query.filter(
                 or_(
-                    FddqInvoice.invoice_number.contains(search),
-                    FddqInvoice.awb_number.contains(search),
-                    FddqInvoice.partner_name.contains(search)
+                    icontains(FddqInvoice.invoice_number, search),
+                    icontains(FddqInvoice.awb_number, search),
+                    icontains(FddqInvoice.partner_name, search)
                 )
             )
         if status:
@@ -6051,9 +6051,9 @@ async def list_tracked_shipments(
     if search:
         query = query.filter(
             or_(
-                TrackedShipment.awb_number.contains(search),
-                TrackedShipment.label.contains(search),
-                TrackedShipment.counterpart_name.contains(search)
+                icontains(TrackedShipment.awb_number, search),
+                icontains(TrackedShipment.label, search),
+                icontains(TrackedShipment.counterpart_name, search)
             )
         )
 
