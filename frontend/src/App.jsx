@@ -198,7 +198,7 @@ function App() {
               <h1 className="text-lg md:text-2xl font-bold text-gray-900">
                 Gestion Factures DHL
               </h1>
-              <span className="text-xs md:text-sm text-gray-700 hidden sm:inline">Antelope SBH</span>
+              <span className="text-xs md:text-sm text-gray-700 hidden sm:inline">SBH</span>
             </div>
 
             <div className="flex items-center gap-2">
@@ -330,7 +330,7 @@ function App() {
       {/* Footer - hidden on mobile */}
       <footer className="hidden md:block bg-gray-100 border-t">
         <div className="max-w-7xl mx-auto px-4 py-4 text-center text-sm text-gray-600">
-          Gestion Factures DHL - Antelope Saint-Barthelemy
+          Gestion Factures DHL - Saint-Barthélemy
         </div>
       </footer>
 

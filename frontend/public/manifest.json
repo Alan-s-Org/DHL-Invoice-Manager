@@ -1,7 +1,7 @@
 {
   "name": "Gestion Factures DHL",
   "short_name": "DHL Factures",
-  "description": "Gestion des factures DHL - Antelope SBH",
+  "description": "Gestion des factures DHL - SBH",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#FFCC00",

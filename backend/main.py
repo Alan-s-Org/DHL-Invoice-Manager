@@ -447,7 +447,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Gestion Factures DHL",
-    description="API pour la gestion des factures DHL FRET et FDDQ - Antelope SBH",
+    description="API pour la gestion des factures DHL FRET et FDDQ - SBH",
     version="2.0.0",
     lifespan=lifespan
 )
@@ -2433,7 +2433,7 @@ def _generate_payzen_receipt(invoice, invoice_type: str, transaction: dict) -> O
     pdf.set_y(10)
     pdf.cell(0, 12, 'Recu de paiement', align='C', new_x="LMARGIN", new_y="NEXT")
     pdf.set_font('Helvetica', '', 11)
-    pdf.cell(0, 8, 'DHL - Antelope SBH', align='C', new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 8, 'DHL - SBH', align='C', new_x="LMARGIN", new_y="NEXT")
 
     pdf.set_y(50)
     pdf.set_text_color(0, 0, 0)
