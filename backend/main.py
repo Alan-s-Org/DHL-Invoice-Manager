@@ -2317,26 +2317,47 @@ async def handle_payment_return(
 
                 if not existing_proof:
                     tx = transactions[-1]  # Latest transaction
+                    tx_ref = tx.get('provider_reference', 'N-A')
+                    receipt_path = None
+
+                    # Try 1: Fetch real receipt from Odoo attachments
                     try:
-                        receipt_path = _generate_payzen_receipt(
-                            invoice=invoice,
-                            invoice_type=invoice_type,
-                            transaction=tx,
-                        )
-                        if receipt_path:
-                            proof = PaymentProof(
-                                invoice_type=invoice_type,
-                                invoice_id=invoice_id,
-                                filename=f"recu_payzen_{tx.get('provider_reference', 'N-A')}.pdf",
-                                file_type="pdf",
-                                file_path=str(receipt_path),
-                            )
-                            db.add(proof)
-                            db.commit()
-                            receipt_saved = True
-                            logger.info(f"[PAYMENT-RETURN] Saved PayZen receipt for {invoice.invoice_number}")
+                        attachment = client.get_transaction_attachment(tx['id'])
+                        if attachment and attachment.get('datas'):
+                            import base64
+                            pdf_data = base64.b64decode(attachment['datas'])
+                            att_name = attachment.get('name', f'recu_payzen_{tx_ref}.pdf')
+                            unique_name = f"recu_payzen_{uuid.uuid4().hex[:8]}.pdf"
+                            receipt_path = PROOFS_STORAGE_PATH / unique_name
+                            with open(receipt_path, 'wb') as f:
+                                f.write(pdf_data)
+                            logger.info(f"[PAYMENT-RETURN] Saved Odoo attachment '{att_name}' as receipt")
                     except Exception as e:
-                        logger.warning(f"[PAYMENT-RETURN] Failed to generate receipt: {e}")
+                        logger.warning(f"[PAYMENT-RETURN] Could not fetch Odoo attachment: {e}")
+
+                    # Try 2: Generate our own receipt PDF as fallback
+                    if not receipt_path:
+                        try:
+                            receipt_path = _generate_payzen_receipt(
+                                invoice=invoice,
+                                invoice_type=invoice_type,
+                                transaction=tx,
+                            )
+                        except Exception as e:
+                            logger.warning(f"[PAYMENT-RETURN] Failed to generate receipt: {e}")
+
+                    if receipt_path:
+                        proof = PaymentProof(
+                            invoice_type=invoice_type,
+                            invoice_id=invoice_id,
+                            filename=f"recu_payzen_{tx_ref}.pdf",
+                            file_type="pdf",
+                            file_path=str(receipt_path),
+                        )
+                        db.add(proof)
+                        db.commit()
+                        receipt_saved = True
+                        logger.info(f"[PAYMENT-RETURN] Saved PayZen receipt for {invoice.invoice_number}")
                 else:
                     receipt_saved = True  # Already exists
                     logger.info(f"[PAYMENT-RETURN] Receipt already exists for {invoice.invoice_number}")

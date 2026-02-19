@@ -631,6 +631,87 @@ class OdooAPIClient:
             logger.warning(f"[ODOO-API] Could not fetch payment transactions for invoice {invoice_id}: {e}")
             return []
 
+    def get_transaction_attachment(self, transaction_id: int) -> Optional[Dict]:
+        """
+        Try to find a PDF attachment linked to a payment transaction in Odoo.
+
+        Searches ir.attachment for files linked to the payment.transaction record,
+        or to the related account.payment / account.move.
+
+        Returns dict with 'name', 'datas' (base64), 'mimetype' or None.
+        """
+        import base64
+
+        try:
+            # Search for attachments on the payment.transaction itself
+            attachments = self._execute(
+                'ir.attachment',
+                'search_read',
+                [[
+                    ['res_model', '=', 'payment.transaction'],
+                    ['res_id', '=', transaction_id],
+                    ['mimetype', 'like', 'pdf'],
+                ]],
+                fields=['name', 'datas', 'mimetype'],
+            )
+
+            if attachments:
+                logger.info(f"[ODOO-API] Found {len(attachments)} PDF attachment(s) on payment.transaction {transaction_id}")
+                return attachments[0]
+
+            # Try on account.payment linked to this transaction
+            payments = self._execute(
+                'account.payment',
+                'search_read',
+                [[['payment_transaction_id', '=', transaction_id]]],
+                fields=['id'],
+            )
+            for payment in payments:
+                pay_attachments = self._execute(
+                    'ir.attachment',
+                    'search_read',
+                    [[
+                        ['res_model', '=', 'account.payment'],
+                        ['res_id', '=', payment['id']],
+                        ['mimetype', 'like', 'pdf'],
+                    ]],
+                    fields=['name', 'datas', 'mimetype'],
+                )
+                if pay_attachments:
+                    logger.info(f"[ODOO-API] Found PDF attachment on account.payment {payment['id']}")
+                    return pay_attachments[0]
+
+            # Try mail.message attachments on the transaction
+            messages = self._execute(
+                'mail.message',
+                'search_read',
+                [[
+                    ['model', '=', 'payment.transaction'],
+                    ['res_id', '=', transaction_id],
+                    ['attachment_ids', '!=', False],
+                ]],
+                fields=['attachment_ids'],
+            )
+            for msg in messages:
+                if msg.get('attachment_ids'):
+                    msg_attachments = self._execute(
+                        'ir.attachment',
+                        'read',
+                        msg['attachment_ids'],
+                        fields=['name', 'datas', 'mimetype'],
+                    )
+                    for att in msg_attachments:
+                        if att.get('mimetype') and 'pdf' in att['mimetype']:
+                            logger.info(f"[ODOO-API] Found PDF in mail.message for transaction {transaction_id}")
+                            return att
+
+            logger.info(f"[ODOO-API] No PDF attachment found for transaction {transaction_id}")
+            return None
+
+        except Exception as e:
+            logger.warning(f"[ODOO-API] Error searching attachments for transaction {transaction_id}: {e}")
+            return None
+
 
 class AsyncOdooAPIClient:
     """
