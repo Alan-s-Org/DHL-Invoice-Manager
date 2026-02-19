@@ -1807,7 +1807,7 @@ def list_fddq_invoices(
         documents = [{
             "id": d.id,
             "document_name": d.document_name,
-            "document_type": d.document_type,
+            "document_type": (d.document_type or '').lower(),
             "has_pdf": d.pdf_path is not None
         } for d in docs]
 
@@ -1888,7 +1888,7 @@ def get_fddq_invoice(invoice_id: int, db: Session = Depends(get_db)):
     documents = [{
         "id": d.id,
         "document_name": d.document_name,
-        "document_type": d.document_type,
+        "document_type": (d.document_type or '').lower(),
         "has_pdf": d.pdf_path is not None
     } for d in docs]
 
@@ -3620,7 +3620,7 @@ async def list_shipments(
                     "documents": [{
                         "id": d.id,
                         "document_name": d.document_name,
-                        "document_type": d.document_type,
+                        "document_type": (d.document_type or '').lower(),
                         "has_pdf": d.pdf_path is not None
                     } for d in db.query(FddqDocument).filter(
                         FddqDocument.fddq_invoice_id == fddq_inv.id

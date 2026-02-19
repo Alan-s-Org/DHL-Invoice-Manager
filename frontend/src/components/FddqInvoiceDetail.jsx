@@ -322,9 +322,9 @@ function FddqInvoiceDetail() {
                       </p>
                       <p className="text-xs text-gray-500 mt-1">
                         {doc.document_type === 'declaration' && 'Declaration DDQ'}
-                        {doc.document_type === 'fddq_invoice' && 'Facture'}
+                        {doc.document_type === 'invoice' && 'Facture'}
                         {doc.document_type === 'awb' && 'AWB'}
-                        {!['declaration', 'fddq_invoice', 'awb'].includes(doc.document_type) && doc.document_type}
+                        {!['declaration', 'invoice', 'awb'].includes(doc.document_type) && (doc.document_type || 'Document')}
                       </p>
                     </div>
                   </div>
