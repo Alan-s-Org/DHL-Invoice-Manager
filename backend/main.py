@@ -962,11 +962,36 @@ async def run_api_sync_task(
     sync_manager._current_sync = progress
     sync_manager._last_sync_time = datetime.now(timezone.utc)
 
-    async def progress_callback(message: str, percent: int, stats: dict):
+    async def progress_callback(message: str, percent: int, stats: dict, meta: dict = None):
         progress.message = message
         progress.progress_percent = percent
+        # Stats
         progress.fret_new = stats.get("fret_new", 0)
+        progress.fret_updated = stats.get("fret_updated", 0)
+        progress.fret_skipped = stats.get("fret_skipped", 0)
         progress.fddq_new = stats.get("fddq_new", 0)
+        progress.fddq_updated = stats.get("fddq_updated", 0)
+        progress.fddq_skipped = stats.get("fddq_skipped", 0)
+        # Phase and totals from api_sync
+        if meta:
+            phase_str = meta.get("phase")
+            if phase_str:
+                try:
+                    progress.phase = SyncPhase(phase_str)
+                except ValueError:
+                    pass
+            progress.fret_total = meta.get("fret_total", progress.fret_total)
+            progress.fret_processed = meta.get("fret_processed", progress.fret_processed)
+            progress.fddq_total = meta.get("fddq_total", progress.fddq_total)
+            progress.fddq_processed = meta.get("fddq_processed", progress.fddq_processed)
+        # Update time estimate
+        from datetime import datetime as dt_cls
+        if progress.started_at:
+            try:
+                start_dt = datetime.fromisoformat(progress.started_at.replace("Z", "+00:00"))
+                progress.update_time_estimate(start_dt)
+            except Exception:
+                pass
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
     try:
@@ -982,6 +1007,7 @@ async def run_api_sync_task(
         logger.info(f"[API-SYNC] api_sync_invoices completed: {stats.get('fret_new', 0)} new FRET, {stats.get('fddq_new', 0)} new FDDQ")
 
         # Phase: Parse unparsed OB/IB documents
+        progress.phase = SyncPhase.PARSING_DOCUMENTS
         progress.message = "Analyse des documents OB/IB..."
         progress.progress_percent = 85
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
@@ -1006,6 +1032,7 @@ async def run_api_sync_task(
             stats["documents_parsed"] = len(unparsed_docs)
 
         # Phase: Create/Update Shipments
+        progress.phase = SyncPhase.CREATING_SHIPMENTS
         progress.message = "Création des expéditions..."
         progress.progress_percent = 92
         await sync_manager.broadcast(sync_log_id, progress.to_dict())

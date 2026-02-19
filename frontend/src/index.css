@@ -536,6 +536,11 @@ a, button {
   to { transform: translateY(100%); }
 }
 
+@keyframes shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+
 .animate-in {
   animation-duration: 200ms;
   animation-timing-function: var(--spring-bounce);

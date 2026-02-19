@@ -489,12 +489,27 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
                   <span className="text-xs text-gray-500 truncate flex-1 mr-2">{progress.message}</span>
                   <span className="text-sm font-bold text-dhl-red tabular-nums">{progressPercent}%</span>
                 </div>
-                <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
+                <div className="h-2.5 bg-gray-100 rounded-full overflow-hidden">
                   <div
-                    className="h-full bg-gradient-to-r from-dhl-red to-red-500 rounded-full transition-all duration-500 ease-out"
+                    className="h-full bg-gradient-to-r from-dhl-red to-red-500 rounded-full transition-all duration-500 ease-out relative overflow-hidden"
                     style={{ width: `${progressPercent}%` }}
-                  />
+                  >
+                    <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/25 to-transparent animate-[shimmer_1.5s_infinite]" style={{ animation: 'shimmer 1.5s infinite', backgroundSize: '200% 100%' }} />
+                  </div>
                 </div>
+                {/* Time info */}
+                {progress.time && (
+                  <div className="flex items-center justify-between mt-1.5">
+                    <span className="text-[10px] text-gray-400 tabular-nums">
+                      {progress.time.elapsed_formatted || ''}
+                    </span>
+                    {progress.time.remaining_formatted && (
+                      <span className="text-[10px] text-gray-400 tabular-nums">
+                        ~{progress.time.remaining_formatted} restant
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Stats Grid */}
