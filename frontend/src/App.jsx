@@ -12,6 +12,7 @@ import OutgoingShipments from './components/OutgoingShipments'
 import AllInvoices from './components/AllInvoices'
 import Tracking from './components/Tracking'
 import LoginPage from './components/LoginPage'
+import PaymentReturn from './components/PaymentReturn'
 import { getAuthStatus, logout } from './api'
 
 function App() {
@@ -299,6 +300,7 @@ function App() {
           <Route path="/fddq" element={<FddqList />} />
           <Route path="/fddq/:id" element={<FddqInvoiceDetail />} />
           <Route path="/accounting" element={<Accounting />} />
+          <Route path="/payment-return" element={<PaymentReturn />} />
         </Routes>
       </main>
 

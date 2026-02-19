@@ -2078,6 +2078,17 @@ async def get_payment_url(
     if not odoo_username or not odoo_password:
         raise HTTPException(status_code=500, detail="Odoo credentials not configured")
 
+    # Build return URL so PayZen redirects back to our app
+    origin = request.headers.get('origin') or request.headers.get('referer', '')
+    if origin:
+        # Strip path from referer to get base URL
+        from urllib.parse import urlparse
+        parsed = urlparse(origin)
+        app_base = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme else origin.split('/')[0]
+    else:
+        app_base = ''
+    app_return_url = f"{app_base}/payment-return?type={invoice_type}&id={invoice_id}" if app_base else None
+
     # Connect to Odoo and create payment transaction
     try:
         client = OdooAPIClient(
@@ -2087,7 +2098,7 @@ async def get_payment_url(
         )
         client.authenticate()
 
-        result = client.get_payment_link(invoice.odoo_id)
+        result = client.get_payment_link(invoice.odoo_id, app_return_url=app_return_url)
 
         if result and result.get('redirect_form_html'):
             logger.info(f"[PAYMENT] Got PayZen redirect form for invoice {invoice.invoice_number}")
@@ -2217,6 +2228,226 @@ async def refresh_payment_status(
         logger.info(f"[PAYMENT] Refreshed payment status: no changes (checked {len(all_odoo_ids)} invoices)")
 
     return {"updated": updated}
+
+
+@app.post("/api/payment-return")
+async def handle_payment_return(
+    request: Request,
+    invoice_type: str = Query(...),
+    invoice_id: int = Query(...),
+    db: Session = Depends(get_db)
+):
+    """
+    Handle return from PayZen payment.
+
+    1. Immediately checks Odoo for updated payment status
+    2. Fetches the PayZen transaction details
+    3. Generates a receipt PDF and saves as payment proof
+    4. Returns the updated status
+    """
+    from .odoo_api_client import OdooAPIClient
+
+    logger.info(f"[PAYMENT-RETURN] Processing return for {invoice_type}/{invoice_id}")
+
+    if invoice_type not in ("fret", "fddq"):
+        raise HTTPException(status_code=400, detail="Invalid invoice type")
+
+    # Get invoice from database
+    if invoice_type == "fret":
+        invoice = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
+    else:
+        invoice = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    if not invoice.odoo_id:
+        return {"status": invoice.status or "unpaid", "receipt_saved": False}
+
+    # Get Odoo credentials
+    odoo_url = None
+    odoo_username = None
+    odoo_password = None
+
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_url = user.odoo_url
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+        else:
+            raise HTTPException(status_code=401, detail="Authentication required")
+    else:
+        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+        odoo_username = os.getenv("ODOO_USER")
+        odoo_password = os.getenv("ODOO_PASSWORD")
+
+    if not odoo_username or not odoo_password:
+        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+
+    receipt_saved = False
+    new_status = invoice.status or "unpaid"
+
+    try:
+        client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
+        client.authenticate()
+
+        # 1. Check payment status
+        statuses = client.check_payment_status([invoice.odoo_id])
+        odoo_status = statuses.get(invoice.odoo_id)
+        if odoo_status and odoo_status != invoice.status:
+            old_status = invoice.status
+            invoice.odoo_status = odoo_status
+            invoice.status = odoo_status
+            new_status = odoo_status
+            db.commit()
+            logger.info(f"[PAYMENT-RETURN] Updated {invoice.invoice_number}: {old_status} -> {new_status}")
+
+        # 2. Fetch transaction details and generate receipt
+        if new_status in ('paid', 'in_payment'):
+            transactions = client.get_payment_transactions(invoice.odoo_id)
+            if transactions:
+                # Check if we already saved a receipt for this invoice
+                existing_proof = db.query(PaymentProof).filter(
+                    PaymentProof.invoice_type == invoice_type,
+                    PaymentProof.invoice_id == invoice_id,
+                    PaymentProof.filename.like('recu_payzen_%'),
+                ).first()
+
+                if not existing_proof:
+                    tx = transactions[-1]  # Latest transaction
+                    try:
+                        receipt_path = _generate_payzen_receipt(
+                            invoice=invoice,
+                            invoice_type=invoice_type,
+                            transaction=tx,
+                        )
+                        if receipt_path:
+                            proof = PaymentProof(
+                                invoice_type=invoice_type,
+                                invoice_id=invoice_id,
+                                filename=f"recu_payzen_{tx.get('provider_reference', 'N-A')}.pdf",
+                                file_type="pdf",
+                                file_path=str(receipt_path),
+                            )
+                            db.add(proof)
+                            db.commit()
+                            receipt_saved = True
+                            logger.info(f"[PAYMENT-RETURN] Saved PayZen receipt for {invoice.invoice_number}")
+                    except Exception as e:
+                        logger.warning(f"[PAYMENT-RETURN] Failed to generate receipt: {e}")
+                else:
+                    receipt_saved = True  # Already exists
+                    logger.info(f"[PAYMENT-RETURN] Receipt already exists for {invoice.invoice_number}")
+
+    except Exception as e:
+        logger.error(f"[PAYMENT-RETURN] Error processing return: {e}")
+
+    return {
+        "status": new_status,
+        "invoice_number": invoice.invoice_number,
+        "receipt_saved": receipt_saved,
+    }
+
+
+def _generate_payzen_receipt(invoice, invoice_type: str, transaction: dict) -> Optional[Path]:
+    """Generate a PDF receipt from PayZen transaction data."""
+    from fpdf import FPDF
+    import uuid
+
+    tx_ref = transaction.get('provider_reference', 'N/A')
+    odoo_ref = transaction.get('reference', 'N/A')
+    amount = transaction.get('amount', 0)
+    currency = 'EUR'
+    if transaction.get('currency_id'):
+        currency_data = transaction['currency_id']
+        if isinstance(currency_data, (list, tuple)) and len(currency_data) > 1:
+            currency = currency_data[1]  # (id, name) tuple
+    tx_date = transaction.get('date', '')
+    partner_name = ''
+    if transaction.get('partner_name'):
+        partner_name = transaction['partner_name']
+    elif transaction.get('partner_id'):
+        pid = transaction['partner_id']
+        if isinstance(pid, (list, tuple)) and len(pid) > 1:
+            partner_name = pid[1]
+
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_auto_page_break(auto=True, margin=15)
+
+    # Header
+    pdf.set_fill_color(212, 5, 17)  # DHL Red
+    pdf.rect(0, 0, 210, 40, 'F')
+    pdf.set_font('Helvetica', 'B', 22)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_y(10)
+    pdf.cell(0, 12, 'Recu de paiement', align='C', new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font('Helvetica', '', 11)
+    pdf.cell(0, 8, 'DHL - Antelope SBH', align='C', new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_y(50)
+    pdf.set_text_color(0, 0, 0)
+
+    # Transaction details
+    pdf.set_font('Helvetica', 'B', 14)
+    pdf.cell(0, 10, 'Details de la transaction', new_x="LMARGIN", new_y="NEXT")
+    pdf.line(10, pdf.get_y(), 200, pdf.get_y())
+    pdf.ln(5)
+
+    def add_row(label, value):
+        pdf.set_font('Helvetica', '', 11)
+        pdf.set_text_color(100, 100, 100)
+        pdf.cell(60, 8, label)
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_font('Helvetica', 'B', 11)
+        pdf.cell(0, 8, str(value), new_x="LMARGIN", new_y="NEXT")
+
+    add_row('Reference PayZen:', tx_ref)
+    add_row('Reference Odoo:', odoo_ref)
+    add_row('Date:', str(tx_date) if tx_date else 'N/A')
+    add_row('Statut:', 'Paye')
+    pdf.ln(3)
+
+    # Invoice details
+    pdf.set_font('Helvetica', 'B', 14)
+    pdf.set_text_color(0, 0, 0)
+    pdf.cell(0, 10, 'Details de la facture', new_x="LMARGIN", new_y="NEXT")
+    pdf.line(10, pdf.get_y(), 200, pdf.get_y())
+    pdf.ln(5)
+
+    add_row('Facture:', invoice.invoice_number)
+    add_row('Type:', 'FRET' if invoice_type == 'fret' else 'DDQ')
+    if partner_name:
+        add_row('Client:', partner_name)
+
+    # Amount box
+    pdf.ln(10)
+    pdf.set_fill_color(240, 253, 244)  # Light green
+    pdf.set_draw_color(34, 197, 94)  # Green border
+    pdf.rect(10, pdf.get_y(), 190, 25, 'DF')
+    pdf.set_y(pdf.get_y() + 3)
+    pdf.set_font('Helvetica', '', 12)
+    pdf.set_text_color(100, 100, 100)
+    pdf.cell(60, 8, '  Montant paye:')
+    pdf.set_font('Helvetica', 'B', 18)
+    pdf.set_text_color(22, 163, 74)  # Green
+    formatted_amount = f"{amount:,.2f} {currency}".replace(',', ' ')
+    pdf.cell(0, 10, formatted_amount, new_x="LMARGIN", new_y="NEXT")
+
+    # Footer
+    pdf.set_y(-30)
+    pdf.set_font('Helvetica', 'I', 8)
+    pdf.set_text_color(150, 150, 150)
+    pdf.cell(0, 5, f'Document genere automatiquement - {tx_date or ""}', align='C', new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 5, 'Ce document atteste du paiement effectue via PayZen', align='C')
+
+    # Save
+    filename = f"recu_payzen_{uuid.uuid4().hex[:8]}.pdf"
+    filepath = PROOFS_STORAGE_PATH / filename
+    pdf.output(str(filepath))
+    return filepath
 
 
 @app.post("/api/invoices/fddq/{invoice_id}/resync-documents")

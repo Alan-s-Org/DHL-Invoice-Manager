@@ -347,7 +347,7 @@ class OdooAPIClient:
 
         return result
 
-    def get_payment_link(self, invoice_id: int) -> Optional[Dict[str, Any]]:
+    def get_payment_link(self, invoice_id: int, app_return_url: str = None) -> Optional[Dict[str, Any]]:
         """
         Create a payment transaction in Odoo and get the PayZen redirect form.
 
@@ -362,6 +362,7 @@ class OdooAPIClient:
 
         Args:
             invoice_id: Odoo invoice ID (account.move)
+            app_return_url: If set, override landing_route to redirect back to our app
 
         Returns:
             Dict with 'redirect_form_html' or 'redirect_url', or None if failed
@@ -470,6 +471,11 @@ class OdooAPIClient:
             # Extract landing route from the form
             landing_route_match = re.search(r'data-landing-route=["\']([^"\']+)["\']', page_html)
             landing_route = landing_route_match.group(1) if landing_route_match else f"/my/invoices/{invoice_id}?access_token={access_token}"
+
+            # Override landing_route to redirect back to our app after payment
+            if app_return_url:
+                landing_route = app_return_url
+                logger.info(f"[ODOO-API] Overriding landing_route to: {app_return_url}")
 
             if not payment_option_id or amount is None or currency_id is None:
                 logger.error(f"[ODOO-API] Could not extract payment form data: "
@@ -595,6 +601,35 @@ class OdooAPIClient:
             'reversed': 'reversed',
         }
         return mapping.get(state, 'unpaid')
+
+    def get_payment_transactions(self, invoice_id: int) -> List[Dict]:
+        """
+        Fetch payment transactions linked to an invoice from Odoo.
+
+        Returns list of transaction dicts with provider_reference, amount, state, date.
+        """
+        try:
+            # Find payment transactions linked to this invoice
+            # In Odoo, payment.transaction has invoice_ids (many2many to account.move)
+            transactions = self._execute(
+                'payment.transaction',
+                'search_read',
+                [[
+                    ['invoice_ids', 'in', [invoice_id]],
+                    ['state', 'in', ['done', 'authorized']],
+                ]],
+                fields=[
+                    'reference', 'provider_reference', 'amount',
+                    'currency_id', 'state', 'date', 'provider_id',
+                    'partner_name', 'partner_id',
+                ],
+            )
+
+            logger.info(f"[ODOO-API] Found {len(transactions)} payment transactions for invoice {invoice_id}")
+            return transactions
+        except Exception as e:
+            logger.warning(f"[ODOO-API] Could not fetch payment transactions for invoice {invoice_id}: {e}")
+            return []
 
 
 class AsyncOdooAPIClient:
