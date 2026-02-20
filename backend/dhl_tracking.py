@@ -26,9 +26,9 @@ SHIP24_API_KEY = os.getenv("SHIP24_API_KEY", "")
 # Force tracking provider: "dhl", "ship24", or "" (auto-detect)
 TRACKING_PROVIDER = os.getenv("TRACKING_PROVIDER", "").lower()
 
-# Rate limiting: max 1 call per 5 seconds, 250 calls per day
+# Rate limiting: max 1 call per 5 seconds, 250 calls per day (default estimate)
 MIN_REQUEST_INTERVAL = 5  # seconds
-MAX_DAILY_REQUESTS = 250
+MAX_DAILY_REQUESTS = 250  # Fallback if API doesn't report real limits
 
 # Status mapping from DHL to our internal statuses
 # DHL Unified Tracking API official statusCode values: pre-transit, transit, delivered, failure, unknown
@@ -115,12 +115,141 @@ def increment_api_call_count(db) -> int:
     return new_count
 
 
+def _extract_rate_limit_headers(response) -> Optional[Dict[str, Any]]:
+    """Extract rate limit info from API response headers.
+
+    Looks for standard and DHL-specific rate limit headers:
+    - X-RateLimit-Remaining / RateLimit-Remaining
+    - X-RateLimit-Limit / RateLimit-Limit
+    - X-RateLimit-Reset / RateLimit-Reset
+    """
+    headers = response.headers
+    info = {}
+
+    # Map of our keys to possible header names (in priority order)
+    header_map = {
+        "remaining": [
+            "x-ratelimit-remaining", "ratelimit-remaining",
+            "x-rate-limit-remaining",
+            "x-ratelimit-remaining-day", "x-ratelimit-remaining-second",
+        ],
+        "limit": [
+            "x-ratelimit-limit", "ratelimit-limit",
+            "x-rate-limit-limit",
+            "x-ratelimit-limit-day", "x-ratelimit-limit-second",
+        ],
+        "reset": [
+            "x-ratelimit-reset", "ratelimit-reset",
+            "x-rate-limit-reset",
+        ],
+    }
+
+    for key, header_names in header_map.items():
+        for header_name in header_names:
+            value = headers.get(header_name)
+            if value is not None:
+                try:
+                    info[key] = int(value)
+                except ValueError:
+                    info[key] = value
+                break
+
+    if info:
+        logger.info(f"[RATE-LIMIT] API headers: {info}")
+        return info
+    return None
+
+
+def save_rate_limit_from_api(db, rate_limit_info: Dict[str, Any]):
+    """Save real rate limit values reported by the API to database."""
+    from .models import AppSetting
+
+    if not rate_limit_info:
+        return
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    if "remaining" in rate_limit_info:
+        key = "api_ratelimit_remaining"
+        setting = db.query(AppSetting).filter(AppSetting.key == key).first()
+        value = json.dumps({
+            "value": rate_limit_info["remaining"],
+            "updated_at": now_iso,
+        })
+        if setting:
+            setting.value = value
+        else:
+            db.add(AppSetting(key=key, value=value))
+
+    if "limit" in rate_limit_info:
+        key = "api_ratelimit_limit"
+        setting = db.query(AppSetting).filter(AppSetting.key == key).first()
+        value = json.dumps({
+            "value": rate_limit_info["limit"],
+            "updated_at": now_iso,
+        })
+        if setting:
+            setting.value = value
+        else:
+            db.add(AppSetting(key=key, value=value))
+
+    if "reset" in rate_limit_info:
+        key = "api_ratelimit_reset"
+        setting = db.query(AppSetting).filter(AppSetting.key == key).first()
+        value = json.dumps({
+            "value": rate_limit_info["reset"],
+            "updated_at": now_iso,
+        })
+        if setting:
+            setting.value = value
+        else:
+            db.add(AppSetting(key=key, value=value))
+
+    db.commit()
+
+
+def get_rate_limit_from_api(db) -> Optional[Dict[str, Any]]:
+    """Get the last API-reported rate limit values from database."""
+    from .models import AppSetting
+
+    result = {}
+
+    for field in ["remaining", "limit", "reset"]:
+        key = f"api_ratelimit_{field}"
+        setting = db.query(AppSetting).filter(AppSetting.key == key).first()
+        if setting and setting.value:
+            try:
+                data = json.loads(setting.value)
+                result[field] = data["value"]
+                result[f"{field}_updated_at"] = data.get("updated_at")
+            except (json.JSONDecodeError, KeyError):
+                pass
+
+    return result if result else None
+
+
 def get_api_usage_stats(db) -> Dict[str, Any]:
-    """Get API usage statistics including remaining calls and recommended interval."""
+    """Get API usage statistics including remaining calls and recommended interval.
+
+    Uses real values from API rate limit headers when available,
+    falls back to internal counter estimate otherwise.
+    """
     from .models import TrackedShipment
 
     today_calls = get_api_call_count(db)
-    remaining = max(0, MAX_DAILY_REQUESTS - today_calls)
+
+    # Try to get real rate limit data from API headers
+    api_rate_limit = get_rate_limit_from_api(db)
+
+    # Use real API-reported values if available
+    if api_rate_limit and "remaining" in api_rate_limit:
+        remaining = max(0, api_rate_limit["remaining"])
+        max_daily = api_rate_limit.get("limit", MAX_DAILY_REQUESTS)
+        source = "api"
+    else:
+        remaining = max(0, MAX_DAILY_REQUESTS - today_calls)
+        max_daily = MAX_DAILY_REQUESTS
+        source = "estimate"
 
     # Count active shipments
     active_count = db.query(TrackedShipment).filter(
@@ -142,14 +271,21 @@ def get_api_usage_stats(db) -> Dict[str, Any]:
     else:
         optimal_interval = 60  # Default when no active shipments
 
-    return {
+    result = {
         "today_calls": today_calls,
-        "max_daily": MAX_DAILY_REQUESTS,
+        "max_daily": max_daily,
         "remaining": remaining,
         "active_shipments": active_count,
         "optimal_interval_minutes": optimal_interval,
         "hours_remaining": round(hours_remaining, 1),
+        "source": source,
     }
+
+    # Include last update time if from API
+    if api_rate_limit and "remaining_updated_at" in api_rate_limit:
+        result["rate_limit_updated_at"] = api_rate_limit["remaining_updated_at"]
+
+    return result
 
 
 class DHLTrackingError(Exception):
@@ -251,8 +387,13 @@ class DHLTrackingClient:
                     params=params
                 )
 
+                # Extract rate limit headers from every response
+                rate_limit = _extract_rate_limit_headers(response)
+
                 if response.status_code == 429:
-                    raise DHLRateLimitError("DHL API rate limit exceeded. Please wait.")
+                    error = DHLRateLimitError("DHL API rate limit exceeded. Please wait.")
+                    error.rate_limit = rate_limit
+                    raise error
 
                 if response.status_code == 401:
                     raise DHLTrackingError(
@@ -261,11 +402,14 @@ class DHLTrackingClient:
                     )
 
                 if response.status_code == 404:
-                    return {
+                    result = {
                         "found": False,
                         "awb_number": clean_awb,
                         "error": "Shipment not found in DHL system"
                     }
+                    if rate_limit:
+                        result["rate_limit"] = rate_limit
+                    return result
 
                 if response.status_code != 200:
                     error_msg = f"DHL API error: {response.status_code}"
@@ -278,7 +422,10 @@ class DHLTrackingClient:
                     raise DHLTrackingError(error_msg)
 
                 data = response.json()
-                return self._parse_tracking_response(clean_awb, data)
+                result = self._parse_tracking_response(clean_awb, data)
+                if rate_limit:
+                    result["rate_limit"] = rate_limit
+                return result
 
         except httpx.TimeoutException:
             raise DHLTrackingError("DHL API request timed out")
@@ -702,8 +849,13 @@ class Ship24TrackingClient:
                     json=payload
                 )
 
+                # Extract rate limit headers from every response
+                rate_limit = _extract_rate_limit_headers(response)
+
                 if response.status_code == 429:
-                    raise DHLRateLimitError("Ship24 API rate limit exceeded. Please wait.")
+                    error = DHLRateLimitError("Ship24 API rate limit exceeded. Please wait.")
+                    error.rate_limit = rate_limit
+                    raise error
 
                 if response.status_code == 401:
                     raise DHLTrackingError(
@@ -726,7 +878,10 @@ class Ship24TrackingClient:
                     raise DHLTrackingError(error_msg)
 
                 data = response.json()
-                return self._parse_tracking_response(clean_awb, data)
+                result = self._parse_tracking_response(clean_awb, data)
+                if rate_limit:
+                    result["rate_limit"] = rate_limit
+                return result
 
         except httpx.TimeoutException:
             raise DHLTrackingError("Ship24 API request timed out")
@@ -937,6 +1092,10 @@ class TrackingService:
             # Track API call in database
             increment_api_call_count(db)
 
+            # Save real rate limit values from API response headers
+            if result.get("rate_limit"):
+                save_rate_limit_from_api(db, result["rate_limit"])
+
             if not result.get("found"):
                 tracked_shipment.tracking_error = result.get("error", "Not found")
                 tracked_shipment.last_tracking_check = datetime.now(timezone.utc)
@@ -1054,6 +1213,12 @@ class TrackingService:
         except DHLRateLimitError as e:
             tracked_shipment.tracking_error = str(e)
             tracked_shipment.last_tracking_check = datetime.now(timezone.utc)
+            # Save rate limit info even on 429 errors
+            if hasattr(e, 'rate_limit') and e.rate_limit:
+                save_rate_limit_from_api(db, e.rate_limit)
+            else:
+                # API told us we're at 0 remaining
+                save_rate_limit_from_api(db, {"remaining": 0})
             db.commit()
             raise
 
