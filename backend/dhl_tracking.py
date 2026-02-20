@@ -111,6 +111,12 @@ def increment_api_call_count(db) -> int:
         setting = AppSetting(key=today_key, value="1")
         db.add(setting)
 
+    # Clean up old day keys (any api_calls_* that isn't today)
+    db.query(AppSetting).filter(
+        AppSetting.key.like("api_calls_%"),
+        AppSetting.key != today_key,
+    ).delete(synchronize_session=False)
+
     db.commit()
     return new_count
 
