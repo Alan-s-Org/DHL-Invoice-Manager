@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
+import { refreshPaymentStatus } from '../api'
 
 const API_BASE = '/api'
 
@@ -21,29 +22,53 @@ function PaymentReturn() {
       return
     }
 
+    const invalidateAll = () => {
+      queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+      queryClient.invalidateQueries({ queryKey: ['fret-invoices'] })
+      queryClient.invalidateQueries({ queryKey: ['fddq-invoices'] })
+      queryClient.invalidateQueries({ queryKey: [`${invoiceType}-invoice`, invoiceId] })
+    }
+
     const processReturn = async () => {
       try {
         const response = await fetch(
           `${API_BASE}/payment-return?invoice_type=${invoiceType}&invoice_id=${invoiceId}`,
-          { method: 'POST' }
+          { method: 'POST', credentials: 'include' }
         )
 
         if (!response.ok) throw new Error('Erreur lors du traitement')
 
         const data = await response.json()
         setResult(data)
-        setStatus(data.status === 'paid' ? 'success' : 'pending')
 
-        // Invalidate cached data so lists show updated status
-        queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
-        queryClient.invalidateQueries({ queryKey: ['fret-invoices'] })
-        queryClient.invalidateQueries({ queryKey: ['fddq-invoices'] })
-        queryClient.invalidateQueries({ queryKey: [`${invoiceType}-invoice`, invoiceId] })
+        if (data.status === 'paid') {
+          setStatus('success')
+        } else {
+          // Status not yet 'paid' — try a separate payment refresh after a short delay
+          setStatus('pending')
+          setTimeout(async () => {
+            try {
+              const res = await refreshPaymentStatus()
+              if (res.updated?.length > 0) {
+                const updated = res.updated.find(
+                  u => u.type === invoiceType && String(u.id) === String(invoiceId)
+                )
+                if (updated && updated.new_status === 'paid') {
+                  setStatus('success')
+                  setResult(prev => ({ ...prev, status: 'paid' }))
+                }
+                invalidateAll()
+              }
+            } catch {}
+          }, 3000)
+        }
 
-        // Auto-redirect to invoice detail after 3 seconds
+        invalidateAll()
+
+        // Auto-redirect to invoice detail after 5 seconds (gives time for retry)
         setTimeout(() => {
           navigate(`/${invoiceType}/${invoiceId}`)
-        }, 3000)
+        }, 5000)
       } catch (e) {
         console.error('[PaymentReturn] Error:', e)
         setStatus('error')

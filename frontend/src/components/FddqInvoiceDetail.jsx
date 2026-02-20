@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link } from 'react-router-dom'
-import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, getPaymentUrl } from '../api'
+import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, getPaymentUrl, refreshPaymentStatus } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
 import AWBLink from './AWBLink'
@@ -23,6 +23,24 @@ function FddqInvoiceDetail() {
     queryKey: ['fddq-invoice', id],
     queryFn: () => fetchFddqInvoice(id),
   })
+
+  // Refresh payment status from Odoo on mount and when window regains focus
+  useEffect(() => {
+    const doRefresh = () => {
+      refreshPaymentStatus()
+        .then((res) => {
+          if (res.updated?.length > 0) {
+            queryClient.invalidateQueries({ queryKey: ['fddq-invoice', id] })
+            queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+          }
+        })
+        .catch(() => {})
+    }
+    doRefresh()
+    const onFocus = () => doRefresh()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [id, queryClient])
 
   const uploadMutation = useMutation({
     mutationFn: ({ file }) => uploadPaymentProof('fddq', id, file),
