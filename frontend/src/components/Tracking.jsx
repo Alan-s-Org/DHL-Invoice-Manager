@@ -157,7 +157,7 @@ function Tracking() {
       counterpart_name: editData.counterpart_name?.trim() || null,
       shipment_type: editData.shipment_type,
     }
-    if (editData.shipment_type === 'outgoing' && editData.quote_amount_usd) {
+    if (editData.quote_amount_usd) {
       updates.quote_amount_usd = parseFloat(editData.quote_amount_usd)
     }
     updateMutation.mutate({ id: editingId, data: updates })
@@ -313,7 +313,7 @@ function Tracking() {
       label: newTracking.label.trim() || null,
       counterpart_name: newTracking.counterpart_name.trim() || null,
     }
-    if (newTracking.shipment_type === 'outgoing' && newTracking.quote_amount_usd) {
+    if (newTracking.quote_amount_usd) {
       data.quote_amount_usd = parseFloat(newTracking.quote_amount_usd)
     }
     createMutation.mutate(data)
@@ -513,19 +513,17 @@ function Tracking() {
                 className="input w-full"
               />
             </div>
-            {editData.shipment_type === 'outgoing' && (
-              <div>
-                <label className="block text-sm font-medium mb-1">Quote (USD)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={editData.quote_amount_usd}
-                  onChange={(e) => setEditData({ ...editData, quote_amount_usd: e.target.value })}
-                  placeholder="Prix de la quote"
-                  className="input w-full"
-                />
-              </div>
-            )}
+            <div>
+              <label className="block text-sm font-medium mb-1">Quote (USD)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={editData.quote_amount_usd}
+                onChange={(e) => setEditData({ ...editData, quote_amount_usd: e.target.value })}
+                placeholder="Prix de la quote"
+                className="input w-full"
+              />
+            </div>
           </div>
           <div className="flex gap-2 justify-end mt-4">
             <button
@@ -1141,19 +1139,17 @@ function Tracking() {
                     className="input w-full"
                   />
                 </div>
-                {newTracking.shipment_type === 'outgoing' && (
-                  <div>
-                    <label className="block text-sm font-medium mb-1">Quote (USD)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={newTracking.quote_amount_usd}
-                      onChange={(e) => setNewTracking({ ...newTracking, quote_amount_usd: e.target.value })}
-                      placeholder="Prix de la quote"
-                      className="input w-full"
-                    />
-                  </div>
-                )}
+                <div>
+                  <label className="block text-sm font-medium mb-1">Quote (USD)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={newTracking.quote_amount_usd}
+                    onChange={(e) => setNewTracking({ ...newTracking, quote_amount_usd: e.target.value })}
+                    placeholder="Prix de la quote"
+                    className="input w-full"
+                  />
+                </div>
               </div>
               <div className="flex gap-2 justify-end">
                 <button type="button" onClick={() => setShowAddForm(false)} className="btn-secondary">

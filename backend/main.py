@@ -6008,7 +6008,7 @@ class CreateTrackedShipmentRequest(BaseModel):
     shipment_type: str  # 'incoming' or 'outgoing'
     label: Optional[str] = None
     counterpart_name: Optional[str] = None
-    quote_amount_usd: Optional[float] = None  # For outgoing shipments
+    quote_amount_usd: Optional[float] = None
 
 
 class UpdateTrackedShipmentRequest(BaseModel):
@@ -6206,7 +6206,7 @@ async def create_tracked_shipment(
         shipment_type=data.shipment_type,
         label=data.label.strip() if data.label else None,
         counterpart_name=data.counterpart_name.strip() if data.counterpart_name else None,
-        quote_amount_usd=data.quote_amount_usd if data.shipment_type == 'outgoing' else None,
+        quote_amount_usd=data.quote_amount_usd,
         tracking_status="pending",
     )
 
@@ -6413,11 +6413,7 @@ async def update_tracked_shipment(
 
     if data.shipment_type is not None and data.shipment_type in ('incoming', 'outgoing'):
         tracked.shipment_type = data.shipment_type
-        # Clear quote if switching to incoming
-        if data.shipment_type == 'incoming':
-            tracked.quote_amount_usd = None
-
-    if data.quote_amount_usd is not None and tracked.shipment_type == 'outgoing':
+    if data.quote_amount_usd is not None:
         tracked.quote_amount_usd = data.quote_amount_usd
 
     if data.is_active is not None:
