@@ -1030,8 +1030,8 @@ function Tracking() {
                       apiUsage.remaining > 50 ? 'text-amber-600' : 'text-red-600'
                     }`}>{apiUsage.remaining}</span>
                     <span className="text-gray-400">/{apiUsage.max_daily}</span> appels restants
-                    {apiUsage.source === 'estimate' && (
-                      <span className="text-xs text-amber-500 ml-1" title="Estimation basee sur le compteur local. Le vrai quota sera mis a jour au prochain appel API.">~</span>
+                    {apiUsage.source !== 'api' && (
+                      <span className="text-xs text-amber-500 ml-1" title="Compteur interne. Le vrai quota sera utilise si l'API le fournit.">~</span>
                     )}
                   </span>
                 </div>

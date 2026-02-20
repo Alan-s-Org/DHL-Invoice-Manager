@@ -115,28 +115,37 @@ def increment_api_call_count(db) -> int:
     return new_count
 
 
+_headers_logged = False  # Log all headers once for debugging
+
+
 def _extract_rate_limit_headers(response) -> Optional[Dict[str, Any]]:
     """Extract rate limit info from API response headers.
 
-    Looks for standard and DHL-specific rate limit headers:
-    - X-RateLimit-Remaining / RateLimit-Remaining
-    - X-RateLimit-Limit / RateLimit-Limit
-    - X-RateLimit-Reset / RateLimit-Reset
+    Logs ALL response headers on the first call to help discover
+    what the API actually sends (DHL doesn't document their headers).
     """
+    global _headers_logged
     headers = response.headers
+
+    # Log ALL headers once per process so we can see what DHL actually sends
+    if not _headers_logged:
+        _headers_logged = True
+        all_headers = {k: v for k, v in headers.items()}
+        logger.info(f"[RATE-LIMIT] All API response headers (first call): {all_headers}")
+
     info = {}
 
-    # Map of our keys to possible header names (in priority order)
+    # Prioritize daily limits over per-second limits
     header_map = {
         "remaining": [
+            "x-ratelimit-remaining-day",
             "x-ratelimit-remaining", "ratelimit-remaining",
             "x-rate-limit-remaining",
-            "x-ratelimit-remaining-day", "x-ratelimit-remaining-second",
         ],
         "limit": [
+            "x-ratelimit-limit-day",
             "x-ratelimit-limit", "ratelimit-limit",
             "x-rate-limit-limit",
-            "x-ratelimit-limit-day", "x-ratelimit-limit-second",
         ],
         "reset": [
             "x-ratelimit-reset", "ratelimit-reset",
@@ -154,8 +163,15 @@ def _extract_rate_limit_headers(response) -> Optional[Dict[str, Any]]:
                     info[key] = value
                 break
 
+    # Ignore per-second limits — they're useless for daily tracking
+    per_second_headers = ["x-ratelimit-remaining-second", "x-ratelimit-limit-second"]
+    for h in per_second_headers:
+        val = headers.get(h)
+        if val is not None:
+            logger.debug(f"[RATE-LIMIT] Ignoring per-second header {h}: {val}")
+
     if info:
-        logger.info(f"[RATE-LIMIT] API headers: {info}")
+        logger.info(f"[RATE-LIMIT] Extracted rate limit: {info}")
         return info
     return None
 
@@ -231,25 +247,26 @@ def get_rate_limit_from_api(db) -> Optional[Dict[str, Any]]:
 def get_api_usage_stats(db) -> Dict[str, Any]:
     """Get API usage statistics including remaining calls and recommended interval.
 
-    Uses real values from API rate limit headers when available,
-    falls back to internal counter estimate otherwise.
+    The DB counter (incremented before every API call) is the source of truth.
+    If the API reports rate limit headers, those override the counter.
     """
     from .models import TrackedShipment
 
     today_calls = get_api_call_count(db)
+    max_daily = MAX_DAILY_REQUESTS
+    remaining = max(0, max_daily - today_calls)
+    source = "counter"
 
-    # Try to get real rate limit data from API headers
+    # If API has reported rate limit headers, use those (more accurate)
     api_rate_limit = get_rate_limit_from_api(db)
-
-    # Use real API-reported values if available
     if api_rate_limit and "remaining" in api_rate_limit:
-        remaining = max(0, api_rate_limit["remaining"])
-        max_daily = api_rate_limit.get("limit", MAX_DAILY_REQUESTS)
-        source = "api"
-    else:
-        remaining = max(0, MAX_DAILY_REQUESTS - today_calls)
-        max_daily = MAX_DAILY_REQUESTS
-        source = "estimate"
+        # Only use if the data is from today (stale data from yesterday is useless)
+        updated_at = api_rate_limit.get("remaining_updated_at", "")
+        if updated_at and date.today().isoformat() in updated_at:
+            remaining = max(0, api_rate_limit["remaining"])
+            if "limit" in api_rate_limit:
+                max_daily = api_rate_limit["limit"]
+            source = "api"
 
     # Count active shipments
     active_count = db.query(TrackedShipment).filter(
@@ -257,21 +274,17 @@ def get_api_usage_stats(db) -> Dict[str, Any]:
     ).count()
 
     # Calculate optimal interval based on remaining calls and active shipments
-    # Formula: We want to spread remaining calls evenly over remaining hours
     now = datetime.now()
     hours_remaining = max(1, 24 - now.hour - (now.minute / 60))
 
     if active_count > 0 and remaining > 0:
-        # How many refresh cycles can we do with remaining calls?
         cycles_possible = remaining / active_count
-        # Spread them over remaining hours
         optimal_interval = max(10, int((hours_remaining * 60) / cycles_possible))
-        # Cap at reasonable max
         optimal_interval = min(optimal_interval, 120)
     else:
-        optimal_interval = 60  # Default when no active shipments
+        optimal_interval = 60
 
-    result = {
+    return {
         "today_calls": today_calls,
         "max_daily": max_daily,
         "remaining": remaining,
@@ -280,12 +293,6 @@ def get_api_usage_stats(db) -> Dict[str, Any]:
         "hours_remaining": round(hours_remaining, 1),
         "source": source,
     }
-
-    # Include last update time if from API
-    if api_rate_limit and "remaining_updated_at" in api_rate_limit:
-        result["rate_limit_updated_at"] = api_rate_limit["remaining_updated_at"]
-
-    return result
 
 
 class DHLTrackingError(Exception):
@@ -306,26 +313,9 @@ class DHLTrackingClient:
         self.api_secret = api_secret or DHL_API_SECRET
         self.base_url = DHL_API_BASE_URL
         self._last_request_time = None
-        self._daily_request_count = 0
-        self._daily_reset_date = date.today()
-
-    def _check_rate_limit(self):
-        """Check and enforce rate limits."""
-        today = date.today()
-
-        # Reset daily counter if new day
-        if today != self._daily_reset_date:
-            self._daily_request_count = 0
-            self._daily_reset_date = today
-
-        # Check daily limit
-        if self._daily_request_count >= MAX_DAILY_REQUESTS:
-            raise DHLRateLimitError(
-                f"Daily request limit ({MAX_DAILY_REQUESTS}) exceeded. Try again tomorrow."
-            )
 
     async def _wait_for_rate_limit(self):
-        """Wait if needed to respect rate limits."""
+        """Wait if needed to respect per-second rate limits."""
         if self._last_request_time:
             elapsed = (datetime.now(timezone.utc) - self._last_request_time).total_seconds()
             if elapsed < MIN_REQUEST_INTERVAL:
@@ -361,7 +351,6 @@ class DHLTrackingClient:
                 f"Invalid AWB format: {awb_number}. Expected 10 digits."
             )
 
-        self._check_rate_limit()
         await self._wait_for_rate_limit()
 
         headers = {
@@ -379,7 +368,6 @@ class DHLTrackingClient:
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 self._last_request_time = datetime.now(timezone.utc)
-                self._daily_request_count += 1
 
                 response = await client.get(
                     self.base_url,
@@ -1083,16 +1071,24 @@ class TrackingService:
         from .models import TrackingEvent
         from .push_notification import push_service
 
+        # Check daily limit BEFORE making the API call (DB is source of truth)
+        current_count = get_api_call_count(db)
+        if current_count >= MAX_DAILY_REQUESTS:
+            raise DHLRateLimitError(
+                f"Daily request limit ({MAX_DAILY_REQUESTS}) reached ({current_count} calls today). "
+                f"Try again tomorrow."
+            )
+
         # Capture old status for comparison
         old_status = tracked_shipment.tracking_status
 
         try:
-            result = await self.client.track_shipment(tracked_shipment.awb_number)
-
-            # Track API call in database
+            # Increment counter BEFORE the call — DHL counts it regardless of outcome
             increment_api_call_count(db)
 
-            # Save real rate limit values from API response headers
+            result = await self.client.track_shipment(tracked_shipment.awb_number)
+
+            # Save real rate limit values from API response headers (if DHL sends any)
             if result.get("rate_limit"):
                 save_rate_limit_from_api(db, result["rate_limit"])
 
