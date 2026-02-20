@@ -330,7 +330,7 @@ function App() {
       {/* Footer - hidden on mobile */}
       <footer className="hidden md:block bg-gray-100 border-t">
         <div className="max-w-7xl mx-auto px-4 py-4 text-center text-sm text-gray-600">
-          Gestion Factures DHL - Saint-Barthélemy
+          Gestion Factures DHL - Saint-Barthélemy — © Alan Strok
         </div>
       </footer>
 

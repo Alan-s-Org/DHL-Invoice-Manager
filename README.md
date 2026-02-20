@@ -116,4 +116,4 @@ FACTURES FDDQ            │
 
 ## Licence
 
-Projet prive
+Projet privé - © Alan Strok
