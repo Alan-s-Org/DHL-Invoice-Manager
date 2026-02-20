@@ -198,28 +198,36 @@ class PushNotificationService:
             data={"awb": awb_number, "status": new_status, "url": "/tracking"}
         )
 
-    async def notify_location_arrival(
+    async def notify_location_event(
         self,
         db,
         awb_number: str,
         location: str,
         description: str,
+        event_type: str,
         shipment_type: str = "incoming"
     ) -> Dict[str, int]:
         """
-        Send notification when a shipment arrives at a watched location.
+        Send notification for a watched location event (arrival, departure, delay).
         """
         direction = "Entrant" if shipment_type == "incoming" else "Sortant"
-        title = f"Colis arrive a {location}"
+
+        if event_type == "departure":
+            title = f"Colis parti de {location}"
+        elif event_type == "delay":
+            title = f"Colis retarde - {location}" if location else "Colis retarde"
+        else:
+            title = f"Colis arrive a {location}"
+
         body = f"AWB {awb_number} ({direction}) - {description}"
 
         return await self.send_to_all(
             db=db,
             title=title,
             body=body,
-            notification_type="location_arrival",
-            tag=f"location-{awb_number}-{location.replace(' ', '_')}",
-            data={"awb": awb_number, "location": location, "url": "/tracking"}
+            notification_type=f"location_{event_type}",
+            tag=f"location-{event_type}-{awb_number}-{location.replace(' ', '_')}",
+            data={"awb": awb_number, "location": location, "event_type": event_type, "url": "/tracking"}
         )
 
     async def notify_price_discrepancy(

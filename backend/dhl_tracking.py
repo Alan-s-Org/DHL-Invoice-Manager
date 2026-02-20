@@ -30,11 +30,25 @@ TRACKING_PROVIDER = os.getenv("TRACKING_PROVIDER", "").lower()
 MIN_REQUEST_INTERVAL = 5  # seconds
 MAX_DAILY_REQUESTS = 250  # Fallback if API doesn't report real limits
 
-# Watched locations — notify when a shipment arrives at these hubs.
-# Matched case-insensitively against event location and description fields.
-WATCHED_LOCATIONS = [
-    "CINCINNATI HUB",
-    "SAN JUAN",
+# Watch rules — notify on specific events at specific locations.
+# Each rule: (location_pattern, event_type)
+#   location_pattern: matched case-insensitively against event location + description
+#   event_type: "arrival", "departure", or "any"
+# A special "*" location_pattern matches any location (used for delays).
+LOCATION_WATCH_RULES = [
+    ("CINCINNATI HUB", "arrival"),
+    ("SAN JUAN", "arrival"),
+    ("SAN JUAN", "departure"),
+]
+
+# Keywords in event descriptions that indicate arrival vs departure
+_ARRIVAL_KEYWORDS = ["arrived", "arrival", "processed at", "customs", "clearance"]
+_DEPARTURE_KEYWORDS = ["departed", "departure", "depart", "left"]
+
+# Keywords that indicate a delay (matched against any event, regardless of location)
+_DELAY_KEYWORDS = [
+    "delay", "delayed", "held", "on hold", "pending clearance",
+    "shipment on hold", "further detail", "missed sort",
 ]
 
 # Status mapping from DHL to our internal statuses
@@ -1105,8 +1119,8 @@ class TrackingService:
                 TrackingEvent.tracked_shipment_id == tracked_shipment.id
             ).delete(synchronize_session='fetch')
 
-            # Add fresh events from API and track new ones for location alerts
-            new_events_at_watched = []
+            # Add fresh events from API and check for watched location/delay alerts
+            watch_alerts = []
 
             for event_data in result.get("events", []):
                 timestamp_str = event_data.get("timestamp")
@@ -1139,33 +1153,49 @@ class TrackingService:
                 )
                 db.add(event)
 
-                # Check if this is a NEW event at a watched location
-                if send_notification and event_timestamp not in old_event_timestamps:
-                    search_text = f"{location_text} {description_text}".upper()
-                    for watched in WATCHED_LOCATIONS:
-                        if watched.upper() in search_text:
-                            new_events_at_watched.append({
-                                "location": watched,
-                                "description": description_text or status_text,
-                            })
-                            break
+                # Only check genuinely new events for alerts
+                if not send_notification or event_timestamp in old_event_timestamps:
+                    continue
+
+                search_text = f"{location_text} {description_text}".upper()
+                desc_lower = description_text.lower()
+
+                # Determine if this event is an arrival or departure
+                is_arrival = any(kw in desc_lower for kw in _ARRIVAL_KEYWORDS)
+                is_departure = any(kw in desc_lower for kw in _DEPARTURE_KEYWORDS)
+
+                # Check location watch rules
+                for loc_pattern, rule_type in LOCATION_WATCH_RULES:
+                    if loc_pattern.upper() not in search_text:
+                        continue
+                    if rule_type == "arrival" and is_arrival:
+                        watch_alerts.append({"location": loc_pattern, "description": description_text or status_text, "type": "arrival"})
+                    elif rule_type == "departure" and is_departure:
+                        watch_alerts.append({"location": loc_pattern, "description": description_text or status_text, "type": "departure"})
+                    elif rule_type == "any":
+                        watch_alerts.append({"location": loc_pattern, "description": description_text or status_text, "type": "arrival" if is_arrival else "departure" if is_departure else "arrival"})
+
+                # Check for delays (any location)
+                if any(kw in desc_lower for kw in _DELAY_KEYWORDS):
+                    watch_alerts.append({"location": location_text, "description": description_text or status_text, "type": "delay"})
 
             db.commit()
             db.refresh(tracked_shipment)
 
-            # Send location arrival notifications for new events
-            if new_events_at_watched and push_service.is_configured():
-                for evt in new_events_at_watched:
+            # Send notifications for watched events
+            if watch_alerts and push_service.is_configured():
+                for alert in watch_alerts:
                     try:
-                        await push_service.notify_location_arrival(
+                        await push_service.notify_location_event(
                             db=db,
                             awb_number=tracked_shipment.awb_number,
-                            location=evt["location"],
-                            description=evt["description"],
+                            location=alert["location"],
+                            description=alert["description"],
+                            event_type=alert["type"],
                             shipment_type=tracked_shipment.shipment_type,
                         )
                     except Exception as e:
-                        logger.warning(f"Failed to send location notification: {e}")
+                        logger.warning(f"Failed to send watch notification: {e}")
 
             return result
 
