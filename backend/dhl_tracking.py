@@ -30,6 +30,13 @@ TRACKING_PROVIDER = os.getenv("TRACKING_PROVIDER", "").lower()
 MIN_REQUEST_INTERVAL = 5  # seconds
 MAX_DAILY_REQUESTS = 250  # Fallback if API doesn't report real limits
 
+# Watched locations — notify when a shipment arrives at these hubs.
+# Matched case-insensitively against event location and description fields.
+WATCHED_LOCATIONS = [
+    "CINCINNATI HUB",
+    "SAN JUAN",
+]
+
 # Status mapping from DHL to our internal statuses
 # DHL Unified Tracking API official statusCode values: pre-transit, transit, delivered, failure, unknown
 # See: https://support-developer.dhl.com/support/solutions/articles/47001197243
@@ -1083,15 +1090,24 @@ class TrackingService:
             if result.get("service"):
                 tracked_shipment.service_type = result["service"]
 
-            # Replace all events with fresh data from Ship24
-            # This avoids duplicates and ensures we have the exact history from the API
+            # Replace all events with fresh data from API
+            # This avoids duplicates and ensures we have the exact history
 
-            # Delete existing events using explicit query (safer than iterating relationship)
+            # Capture existing event timestamps so we can detect genuinely new events
+            old_event_timestamps = set(
+                row[0] for row in db.query(TrackingEvent.event_timestamp).filter(
+                    TrackingEvent.tracked_shipment_id == tracked_shipment.id
+                ).all()
+            )
+
+            # Delete existing events (safer than iterating relationship)
             db.query(TrackingEvent).filter(
                 TrackingEvent.tracked_shipment_id == tracked_shipment.id
             ).delete(synchronize_session='fetch')
 
-            # Add fresh events from API
+            # Add fresh events from API and track new ones for location alerts
+            new_events_at_watched = []
+
             for event_data in result.get("events", []):
                 timestamp_str = event_data.get("timestamp")
                 if not timestamp_str:
@@ -1109,21 +1125,47 @@ class TrackingService:
                 status_text = (event_data.get("status") or "")[:500]
                 location_text = (event_data.get("location") or "")[:200]
                 location_code_text = (event_data.get("location_code") or "")[:10]
+                description_text = event_data.get("description", "")
 
                 event = TrackingEvent(
                     tracked_shipment_id=tracked_shipment.id,
                     event_timestamp=event_timestamp,
                     status_code=status_code,
                     status=status_text,
-                    description=event_data.get("description", ""),
+                    description=description_text,
                     location=location_text,
                     location_code=location_code_text,
                     raw_data=json.dumps(event_data),
                 )
                 db.add(event)
 
+                # Check if this is a NEW event at a watched location
+                if send_notification and event_timestamp not in old_event_timestamps:
+                    search_text = f"{location_text} {description_text}".upper()
+                    for watched in WATCHED_LOCATIONS:
+                        if watched.upper() in search_text:
+                            new_events_at_watched.append({
+                                "location": watched,
+                                "description": description_text or status_text,
+                            })
+                            break
+
             db.commit()
             db.refresh(tracked_shipment)
+
+            # Send location arrival notifications for new events
+            if new_events_at_watched and push_service.is_configured():
+                for evt in new_events_at_watched:
+                    try:
+                        await push_service.notify_location_arrival(
+                            db=db,
+                            awb_number=tracked_shipment.awb_number,
+                            location=evt["location"],
+                            description=evt["description"],
+                            shipment_type=tracked_shipment.shipment_type,
+                        )
+                    except Exception as e:
+                        logger.warning(f"Failed to send location notification: {e}")
 
             return result
 
