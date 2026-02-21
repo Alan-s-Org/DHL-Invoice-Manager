@@ -1,6 +1,6 @@
 # DHL Invoice Matcher
 
-Application web pour rapprocher les factures DHL d'Antelope (Saint-Barthelemy).
+Application web pour la gestion des factures DHL (Saint-Barthélemy).
 
 ## Fonctionnalites
 
@@ -116,4 +116,4 @@ FACTURES FDDQ            │
 
 ## Licence
 
-Projet prive - Antelope SBH
+Projet privé - © Alan Strok

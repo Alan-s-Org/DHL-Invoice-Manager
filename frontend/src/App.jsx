@@ -12,6 +12,7 @@ import OutgoingShipments from './components/OutgoingShipments'
 import AllInvoices from './components/AllInvoices'
 import Tracking from './components/Tracking'
 import LoginPage from './components/LoginPage'
+import PaymentReturn from './components/PaymentReturn'
 import { getAuthStatus, logout } from './api'
 
 function App() {
@@ -197,7 +198,7 @@ function App() {
               <h1 className="text-lg md:text-2xl font-bold text-gray-900">
                 Gestion Factures DHL
               </h1>
-              <span className="text-xs md:text-sm text-gray-700 hidden sm:inline">Antelope SBH</span>
+              <span className="text-xs md:text-sm text-gray-700 hidden sm:inline">SBH</span>
             </div>
 
             <div className="flex items-center gap-2">
@@ -299,6 +300,7 @@ function App() {
           <Route path="/fddq" element={<FddqList />} />
           <Route path="/fddq/:id" element={<FddqInvoiceDetail />} />
           <Route path="/accounting" element={<Accounting />} />
+          <Route path="/payment-return" element={<PaymentReturn />} />
         </Routes>
       </main>
 
@@ -328,7 +330,7 @@ function App() {
       {/* Footer - hidden on mobile */}
       <footer className="hidden md:block bg-gray-100 border-t">
         <div className="max-w-7xl mx-auto px-4 py-4 text-center text-sm text-gray-600">
-          Gestion Factures DHL - Antelope Saint-Barthelemy
+          Gestion Factures DHL - Saint-Barthélemy — © Alan Strok
         </div>
       </footer>
 

@@ -347,6 +347,202 @@ class OdooAPIClient:
 
         return result
 
+    def get_payment_link(self, invoice_id: int, app_return_url: str = None) -> Optional[Dict[str, Any]]:
+        """
+        Create a payment transaction in Odoo and get the PayZen redirect form.
+
+        Replicates what the browser does when clicking "Payer" on the Odoo portal:
+        1. Get invoice access_token via XML-RPC
+        2. Fetch the public portal page to extract provider_id / payment_method_id
+        3. Authenticate to Odoo web session via HTTP
+        4. POST to /my/invoices/{id}/transaction to create the transaction
+        5. Return the redirect_form_html for the frontend to auto-submit
+
+        All payment provider info comes from the public portal page (no admin rights needed).
+
+        Args:
+            invoice_id: Odoo invoice ID (account.move)
+            app_return_url: If set, override landing_route to redirect back to our app
+
+        Returns:
+            Dict with 'redirect_form_html' or 'redirect_url', or None if failed
+        """
+        import requests as http_requests
+        import re
+
+        try:
+            # Step 1: Get invoice access_token via XML-RPC
+            invoices = self._execute(
+                'account.move',
+                'read',
+                [invoice_id],
+                fields=['access_token', 'name'],
+            )
+            if not invoices:
+                logger.error(f"[ODOO-API] Invoice {invoice_id} not found in Odoo")
+                return None
+
+            inv = invoices[0]
+            access_token = inv.get('access_token')
+
+            if not access_token:
+                # Try to generate access token
+                try:
+                    self._execute('account.move', '_portal_ensure_token', [[invoice_id]])
+                    invoices = self._execute(
+                        'account.move', 'read', [invoice_id],
+                        fields=['access_token'],
+                    )
+                    access_token = invoices[0].get('access_token') if invoices else None
+                except Exception as e:
+                    logger.warning(f"[ODOO-API] Could not generate access_token: {e}")
+
+            if not access_token:
+                logger.error(f"[ODOO-API] No access_token for invoice {invoice_id}")
+                return None
+
+            logger.info(f"[ODOO-API] Got access_token={access_token[:8]}... for invoice {invoice_id}")
+
+            # Step 2: Authenticate to Odoo web session
+            session = http_requests.Session()
+            auth_response = session.post(
+                f'{self.url}/web/session/authenticate',
+                json={
+                    'jsonrpc': '2.0',
+                    'method': 'call',
+                    'params': {
+                        'db': self.db,
+                        'login': self.username,
+                        'password': self.password,
+                    }
+                },
+                headers={'Content-Type': 'application/json'},
+                timeout=30,
+            )
+
+            if auth_response.status_code != 200:
+                logger.error(f"[ODOO-API] Web auth failed: HTTP {auth_response.status_code}")
+                return None
+
+            auth_data = auth_response.json()
+            if auth_data.get('error'):
+                logger.error(f"[ODOO-API] Web auth error: {auth_data['error']}")
+                return None
+
+            logger.info(f"[ODOO-API] Odoo web session authenticated")
+
+            # Step 3: Fetch the portal invoice page to extract provider/method IDs
+            portal_url = f"{self.url}/my/invoices/{invoice_id}?access_token={access_token}"
+            page_response = session.get(portal_url, timeout=30)
+
+            if page_response.status_code != 200:
+                logger.error(f"[ODOO-API] Portal page fetch failed: HTTP {page_response.status_code}")
+                return None
+
+            page_html = page_response.text
+
+            # Extract payment info from the portal page HTML
+            # The o_payment_form has: data-amount, data-currency-id, data-transaction-route, data-landing-route
+            # The o_payment_radio input has: data-payment-option-id, data-payment-option-type
+
+            # Extract payment_option_id (provider) from radio input
+            payment_option_id = None
+            option_match = re.search(r'data-payment-option-id=["\'](\d+)["\']', page_html)
+            if option_match:
+                payment_option_id = int(option_match.group(1))
+
+            # Extract amount and currency_id from the payment form
+            amount = None
+            amount_match = re.search(r'data-amount=["\']([0-9.]+)["\']', page_html)
+            if amount_match:
+                amount = float(amount_match.group(1))
+
+            currency_id = None
+            currency_match = re.search(r'data-currency-id=["\'](\d+)["\']', page_html)
+            if currency_match:
+                currency_id = int(currency_match.group(1))
+
+            # Extract the transaction route from the form
+            transaction_route = None
+            route_match = re.search(r'data-transaction-route=["\']([^"\']+)["\']', page_html)
+            if route_match:
+                transaction_route = route_match.group(1)
+
+            # Extract landing route from the form
+            landing_route_match = re.search(r'data-landing-route=["\']([^"\']+)["\']', page_html)
+            landing_route = landing_route_match.group(1) if landing_route_match else f"/my/invoices/{invoice_id}?access_token={access_token}"
+
+            # Override landing_route to redirect back to our app after payment
+            if app_return_url:
+                landing_route = app_return_url
+                logger.info(f"[ODOO-API] Overriding landing_route to: {app_return_url}")
+
+            if not payment_option_id or amount is None or currency_id is None:
+                logger.error(f"[ODOO-API] Could not extract payment form data: "
+                             f"payment_option_id={payment_option_id}, amount={amount}, currency_id={currency_id}")
+                return None
+
+            if not transaction_route:
+                transaction_route = f"/invoice/transaction/{invoice_id}/"
+
+            logger.info(f"[ODOO-API] Extracted from portal: payment_option_id={payment_option_id}, "
+                         f"amount={amount}, currency_id={currency_id}, route={transaction_route}")
+
+            # Step 4: Create payment transaction (same as clicking "Payer" in portal)
+            tx_params = {
+                'payment_option_id': payment_option_id,
+                'amount': amount,
+                'currency_id': currency_id,
+                'token_id': False,
+                'flow': 'redirect',
+                'tokenization_requested': False,
+                'landing_route': landing_route,
+                'access_token': access_token,
+            }
+
+            tx_response = session.post(
+                f'{self.url}{transaction_route}',
+                json={
+                    'jsonrpc': '2.0',
+                    'method': 'call',
+                    'params': tx_params,
+                },
+                headers={'Content-Type': 'application/json'},
+                timeout=30,
+            )
+
+            if tx_response.status_code != 200:
+                logger.error(f"[ODOO-API] Transaction creation failed: HTTP {tx_response.status_code}")
+                return None
+
+            tx_data = tx_response.json()
+
+            if tx_data.get('error'):
+                error_msg = tx_data['error'].get('data', {}).get('message', str(tx_data['error']))
+                logger.error(f"[ODOO-API] Transaction error: {error_msg}")
+                return None
+
+            result = tx_data.get('result', {})
+            redirect_form_html = result.get('redirect_form_html')
+
+            if redirect_form_html:
+                logger.info(f"[ODOO-API] Got PayZen redirect form ({len(redirect_form_html)} chars)")
+                return {'redirect_form_html': redirect_form_html}
+
+            # Some providers return a redirect URL instead of form
+            redirect_url = result.get('redirect_url')
+            if redirect_url:
+                logger.info(f"[ODOO-API] Got redirect URL: {redirect_url}")
+                return {'redirect_url': redirect_url}
+
+            logger.warning(f"[ODOO-API] Transaction created but no redirect data. Result keys: {list(result.keys())}")
+            logger.debug(f"[ODOO-API] Full transaction result: {result}")
+            return None
+
+        except Exception as e:
+            logger.error(f"[ODOO-API] Payment transaction creation failed for invoice {invoice_id}: {e}")
+            return None
+
     @staticmethod
     def _parse_date(date_val) -> Optional[date]:
         """Parse date from Odoo format."""
@@ -361,17 +557,160 @@ class OdooAPIClient:
                 return None
         return None
 
+    def check_payment_status(self, odoo_ids: List[int]) -> Dict[int, str]:
+        """
+        Check payment_state for specific invoice IDs in Odoo.
+
+        Args:
+            odoo_ids: List of Odoo invoice IDs to check
+
+        Returns:
+            Dict mapping odoo_id -> mapped status string
+        """
+        if not odoo_ids:
+            return {}
+
+        logger.info(f"[ODOO-API] Checking payment status for {len(odoo_ids)} invoices: {odoo_ids[:10]}{'...' if len(odoo_ids) > 10 else ''}")
+
+        invoices = self._execute(
+            'account.move',
+            'search_read',
+            [['id', 'in', odoo_ids]],
+            fields=['id', 'payment_state'],
+        )
+
+        logger.info(f"[ODOO-API] Odoo returned {len(invoices)} invoices")
+        result = {}
+        for inv in invoices:
+            raw_state = inv.get('payment_state')
+            mapped = self._map_payment_state(raw_state)
+            result[inv['id']] = mapped
+            if mapped != 'unpaid':
+                logger.info(f"[ODOO-API] Invoice {inv['id']}: payment_state={raw_state!r} -> {mapped}")
+
+        return result
+
     @staticmethod
     def _map_payment_state(state: str) -> str:
         """Map Odoo payment state to our status."""
         mapping = {
             'paid': 'paid',
+            'in_payment': 'paid',      # Odoo portal treats in_payment as paid
             'not_paid': 'unpaid',
             'partial': 'partial',
-            'in_payment': 'pending',
             'reversed': 'reversed',
         }
         return mapping.get(state, 'unpaid')
+
+    def get_payment_transactions(self, invoice_id: int) -> List[Dict]:
+        """
+        Fetch payment transactions linked to an invoice from Odoo.
+
+        Returns list of transaction dicts with provider_reference, amount, state, date.
+        """
+        try:
+            # Find payment transactions linked to this invoice
+            # In Odoo, payment.transaction has invoice_ids (many2many to account.move)
+            transactions = self._execute(
+                'payment.transaction',
+                'search_read',
+                [[
+                    ['invoice_ids', 'in', [invoice_id]],
+                    ['state', 'in', ['done', 'authorized']],
+                ]],
+                fields=[
+                    'reference', 'provider_reference', 'amount',
+                    'currency_id', 'state', 'date', 'provider_id',
+                    'partner_name', 'partner_id',
+                ],
+            )
+
+            logger.info(f"[ODOO-API] Found {len(transactions)} payment transactions for invoice {invoice_id}")
+            return transactions
+        except Exception as e:
+            logger.warning(f"[ODOO-API] Could not fetch payment transactions for invoice {invoice_id}: {e}")
+            return []
+
+    def get_transaction_attachment(self, transaction_id: int) -> Optional[Dict]:
+        """
+        Try to find a PDF attachment linked to a payment transaction in Odoo.
+
+        Searches ir.attachment for files linked to the payment.transaction record,
+        or to the related account.payment / account.move.
+
+        Returns dict with 'name', 'datas' (base64), 'mimetype' or None.
+        """
+        import base64
+
+        try:
+            # Search for attachments on the payment.transaction itself
+            attachments = self._execute(
+                'ir.attachment',
+                'search_read',
+                [[
+                    ['res_model', '=', 'payment.transaction'],
+                    ['res_id', '=', transaction_id],
+                    ['mimetype', 'like', 'pdf'],
+                ]],
+                fields=['name', 'datas', 'mimetype'],
+            )
+
+            if attachments:
+                logger.info(f"[ODOO-API] Found {len(attachments)} PDF attachment(s) on payment.transaction {transaction_id}")
+                return attachments[0]
+
+            # Try on account.payment linked to this transaction
+            payments = self._execute(
+                'account.payment',
+                'search_read',
+                [[['payment_transaction_id', '=', transaction_id]]],
+                fields=['id'],
+            )
+            for payment in payments:
+                pay_attachments = self._execute(
+                    'ir.attachment',
+                    'search_read',
+                    [[
+                        ['res_model', '=', 'account.payment'],
+                        ['res_id', '=', payment['id']],
+                        ['mimetype', 'like', 'pdf'],
+                    ]],
+                    fields=['name', 'datas', 'mimetype'],
+                )
+                if pay_attachments:
+                    logger.info(f"[ODOO-API] Found PDF attachment on account.payment {payment['id']}")
+                    return pay_attachments[0]
+
+            # Try mail.message attachments on the transaction
+            messages = self._execute(
+                'mail.message',
+                'search_read',
+                [[
+                    ['model', '=', 'payment.transaction'],
+                    ['res_id', '=', transaction_id],
+                    ['attachment_ids', '!=', False],
+                ]],
+                fields=['attachment_ids'],
+            )
+            for msg in messages:
+                if msg.get('attachment_ids'):
+                    msg_attachments = self._execute(
+                        'ir.attachment',
+                        'read',
+                        msg['attachment_ids'],
+                        fields=['name', 'datas', 'mimetype'],
+                    )
+                    for att in msg_attachments:
+                        if att.get('mimetype') and 'pdf' in att['mimetype']:
+                            logger.info(f"[ODOO-API] Found PDF in mail.message for transaction {transaction_id}")
+                            return att
+
+            logger.info(f"[ODOO-API] No PDF attachment found for transaction {transaction_id}")
+            return None
+
+        except Exception as e:
+            logger.warning(f"[ODOO-API] Error searching attachments for transaction {transaction_id}: {e}")
+            return None
 
 
 class AsyncOdooAPIClient:
@@ -420,4 +759,10 @@ class AsyncOdooAPIClient:
         return await self._loop.run_in_executor(
             None,
             lambda: self._client.download_attachment(attachment_id)
+        )
+
+    async def check_payment_status(self, odoo_ids: List[int]) -> Dict[int, str]:
+        return await self._loop.run_in_executor(
+            None,
+            lambda: self._client.check_payment_status(odoo_ids)
         )

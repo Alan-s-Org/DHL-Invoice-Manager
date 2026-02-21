@@ -867,7 +867,7 @@ function ShipmentList() {
                                       openPdf(getFretPdfUrl(cost.fret_invoice_id), 'Facture ' + cost.invoice_number + '.pdf')
                                     }}
                                     className="text-dhl-red hover:underline text-sm"
-                                    title="Facture Antelope"
+                                    title="Facture FRET"
                                   >
                                     Facture
                                   </button>

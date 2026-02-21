@@ -39,7 +39,7 @@ async def api_sync_invoices(
     Returns:
         Sync statistics
     """
-    from .models import FretInvoice, FddqInvoice, FddqDocument, FretDocument
+    from .models import FretInvoice, FddqInvoice, FddqDocument, FretDocument, PaymentProof
     from .pdf_parser import PdfParser
     from .parallel_parser import parse_fddq_batch
 
@@ -57,9 +57,21 @@ async def api_sync_invoices(
 
     start_time = time.time()
 
+    phase = "connecting"
+    fret_total = 0
+    fddq_total = 0
+    fret_processed = 0
+    fddq_processed = 0
+
     async def notify(message: str, percent: int = 0):
         if progress_callback:
-            await progress_callback(message, percent, stats)
+            await progress_callback(message, percent, stats, {
+                "phase": phase,
+                "fret_total": fret_total,
+                "fret_processed": fret_processed,
+                "fddq_total": fddq_total,
+                "fddq_processed": fddq_processed,
+            })
 
     try:
         await notify("Connexion à l'API Odoo...", 5)
@@ -95,20 +107,26 @@ async def api_sync_invoices(
                     logger.info(f"[API-SYNC] FDDQ incremental sync from {fddq_since_date}")
 
             # Fetch FRET invoices
+            phase = "fetching_fret"
             await notify("Récupération factures FRET...", 10)
             fret_invoices = await client.get_invoices("fret", since_date=fret_since_date)
-            logger.info(f"[API-SYNC] Found {len(fret_invoices)} FRET invoices")
+            fret_total = len(fret_invoices)
+            logger.info(f"[API-SYNC] Found {fret_total} FRET invoices")
 
             # Fetch FDDQ invoices
+            phase = "fetching_fddq"
             await notify("Récupération factures FDDQ...", 20)
             fddq_invoices = await client.get_invoices("fddq", since_date=fddq_since_date)
-            logger.info(f"[API-SYNC] Found {len(fddq_invoices)} FDDQ invoices")
+            fddq_total = len(fddq_invoices)
+            logger.info(f"[API-SYNC] Found {fddq_total} FDDQ invoices")
 
-            total_invoices = len(fret_invoices) + len(fddq_invoices)
+            total_invoices = fret_total + fddq_total
             processed = 0
             logger.info(f"[API-SYNC] Total invoices to process: {total_invoices}")
 
             # Process FRET invoices
+            phase = "processing_fret"
+            fret_processed = 0
             logger.info(f"[API-SYNC] Starting FRET processing ({len(fret_invoices)} invoices)...")
             await notify(f"Traitement {len(fret_invoices)} factures FRET...", 25)
 
@@ -124,8 +142,15 @@ async def api_sync_invoices(
                     existing = query.first()
 
                     if existing:
-                        # Update status
+                        # Update status from Odoo
                         existing.odoo_status = inv_data.get("odoo_status")
+                        # Recompute effective status (payment proof overrides Odoo)
+                        has_proof = db.query(PaymentProof).filter(
+                            PaymentProof.invoice_type == 'fret',
+                            PaymentProof.invoice_id == existing.id
+                        ).first() is not None
+                        existing.status = 'paid' if has_proof else (inv_data.get("status") or "unpaid")
+
                         if inv_data.get("invoice_date"):
                             existing.invoice_date = inv_data["invoice_date"]
                         if inv_data.get("due_date"):
@@ -238,13 +263,16 @@ async def api_sync_invoices(
                     stats["errors"].append(f"FRET {inv_data.get('invoice_number')}: {str(e)}")
 
                 processed += 1
+                fret_processed = idx + 1
                 percent = 25 + int((processed / max(total_invoices, 1)) * 35)
-                await notify(f"FRET: {inv_data['invoice_number']}", percent)
+                await notify(f"FRET {fret_processed}/{fret_total}: {inv_data['invoice_number']}", percent)
 
             logger.info(f"[API-SYNC] FRET processing complete. New: {stats['fret_new']}, Updated: {stats['fret_updated']}, Skipped: {stats['fret_skipped']}")
             db.commit()
 
             # Process FDDQ invoices
+            phase = "processing_fddq"
+            fddq_processed = 0
             logger.info(f"[API-SYNC] Starting FDDQ processing ({len(fddq_invoices)} invoices)...")
             await notify(f"Traitement {len(fddq_invoices)} factures FDDQ...", 60)
 
@@ -261,8 +289,15 @@ async def api_sync_invoices(
                     existing = query.first()
 
                     if existing:
-                        # Update status
+                        # Update status from Odoo
                         existing.odoo_status = inv_data.get("odoo_status")
+                        # Recompute effective status (payment proof overrides Odoo)
+                        has_proof = db.query(PaymentProof).filter(
+                            PaymentProof.invoice_type == 'fddq',
+                            PaymentProof.invoice_id == existing.id
+                        ).first() is not None
+                        existing.status = 'paid' if has_proof else (inv_data.get("status") or "unpaid")
+
                         if inv_data.get("invoice_date"):
                             existing.invoice_date = inv_data["invoice_date"]
                         if inv_data.get("due_date"):
@@ -351,14 +386,16 @@ async def api_sync_invoices(
                     stats["errors"].append(f"FDDQ {inv_data.get('invoice_number')}: {str(e)}")
 
                 processed += 1
+                fddq_processed = idx + 1
                 percent = 60 + int(((processed - len(fret_invoices)) / max(len(fddq_invoices), 1)) * 20)
-                await notify(f"FDDQ: {inv_data['invoice_number']}", percent)
+                await notify(f"FDDQ {fddq_processed}/{fddq_total}: {inv_data['invoice_number']}", percent)
 
             logger.info(f"[API-SYNC] FDDQ processing complete. New: {stats['fddq_new']}, Updated: {stats['fddq_updated']}, Skipped: {stats['fddq_skipped']}")
             db.commit()
 
             # Parse FDDQ PDFs to extract AWB numbers
             if fddq_to_parse:
+                phase = "parsing_fddq"
                 await notify(f"Parsing {len(fddq_to_parse)} factures FDDQ...", 85)
                 pdf_paths = [f.pdf_path for f in fddq_to_parse if f.pdf_path]
 
@@ -382,7 +419,63 @@ async def api_sync_invoices(
 
                     db.commit()
 
-            # Run matching (Match & Parse will be done in main.py after sync)
+            # Refresh payment status for ALL unpaid invoices (not just recently-synced ones)
+            # The incremental sync only fetches recent invoices by date, so older invoices
+            # that get paid in Odoo would never have their status updated without this step.
+            phase = "matching"
+            await notify("Vérification statuts de paiement...", 90)
+            unpaid_fret = db.query(FretInvoice).filter(
+                FretInvoice.odoo_id.isnot(None),
+                FretInvoice.status != 'paid',
+            )
+            if user_id is not None:
+                unpaid_fret = unpaid_fret.filter(FretInvoice.user_id == user_id)
+            unpaid_fret = unpaid_fret.all()
+
+            unpaid_fddq = db.query(FddqInvoice).filter(
+                FddqInvoice.odoo_id.isnot(None),
+                FddqInvoice.status != 'paid',
+            )
+            if user_id is not None:
+                unpaid_fddq = unpaid_fddq.filter(FddqInvoice.user_id == user_id)
+            unpaid_fddq = unpaid_fddq.all()
+
+            all_unpaid_odoo_ids = [inv.odoo_id for inv in unpaid_fret + unpaid_fddq]
+            if all_unpaid_odoo_ids:
+                try:
+                    odoo_statuses = await client.check_payment_status(all_unpaid_odoo_ids)
+                    status_updated = 0
+                    for inv in unpaid_fret:
+                        new_status = odoo_statuses.get(inv.odoo_id)
+                        if new_status and new_status != inv.status:
+                            has_proof = db.query(PaymentProof).filter(
+                                PaymentProof.invoice_type == 'fret',
+                                PaymentProof.invoice_id == inv.id
+                            ).first() is not None
+                            inv.odoo_status = new_status
+                            inv.status = 'paid' if has_proof else new_status
+                            status_updated += 1
+                    for inv in unpaid_fddq:
+                        new_status = odoo_statuses.get(inv.odoo_id)
+                        if new_status and new_status != inv.status:
+                            has_proof = db.query(PaymentProof).filter(
+                                PaymentProof.invoice_type == 'fddq',
+                                PaymentProof.invoice_id == inv.id
+                            ).first() is not None
+                            inv.odoo_status = new_status
+                            inv.status = 'paid' if has_proof else new_status
+                            status_updated += 1
+                    if status_updated:
+                        db.commit()
+                        logger.info(f"[API-SYNC] Payment status refresh: {status_updated} invoice(s) updated out of {len(all_unpaid_odoo_ids)} checked")
+                    else:
+                        logger.info(f"[API-SYNC] Payment status refresh: no changes ({len(all_unpaid_odoo_ids)} checked)")
+                    stats["payment_status_updated"] = status_updated
+                except Exception as e:
+                    logger.warning(f"[API-SYNC] Payment status refresh failed: {e}")
+
+            # Run matching
+            phase = "matching"
             logger.info("[API-SYNC] Starting AWB matching...")
             await notify("Matching FRET/FDDQ via AWB...", 95)
             from .matcher import InvoiceMatcher

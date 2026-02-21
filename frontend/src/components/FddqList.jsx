@@ -22,14 +22,20 @@ function FddqList() {
     setPaymentLoading(invoice.id)
     try {
       const result = await getPaymentUrl('fddq', invoice.id)
-      if (result.payment_url) {
-        window.open(result.payment_url, '_blank')
+      if (result.redirect_form_html) {
+        const div = document.createElement('div')
+        div.innerHTML = result.redirect_form_html
+        document.body.appendChild(div)
+        const form = div.querySelector('form')
+        if (form) form.submit()
+      } else if (result.payment_url) {
+        window.location.href = result.payment_url
       } else {
         alert('Impossible de récupérer le lien de paiement')
+        setPaymentLoading(null)
       }
     } catch (e) {
       alert('Erreur: ' + e.message)
-    } finally {
       setPaymentLoading(null)
     }
   }
@@ -388,11 +394,13 @@ function FddqList() {
                       className={`text-xs px-1.5 py-0.5 rounded ${
                         doc.document_type === 'declaration'
                           ? 'bg-blue-100 text-blue-700'
+                          : doc.document_type === 'awb'
+                          ? 'bg-purple-100 text-purple-700'
                           : 'bg-green-100 text-green-700'
                       }`}
                       disabled={!doc.has_pdf}
                     >
-                      {doc.document_type === 'declaration' ? 'D' : 'F'}
+                      {doc.document_type === 'declaration' ? 'D' : doc.document_type === 'awb' ? 'A' : 'F'}
                     </button>
                   ))}
                   {invoice.odoo_id && invoice.status !== 'paid' && (

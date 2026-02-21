@@ -1,10 +1,22 @@
 """Database configuration and session management."""
 import os
+import unicodedata
 from pathlib import Path
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker, declarative_base
 from sqlalchemy.pool import QueuePool
 from dotenv import load_dotenv
+
+
+def strip_accents(text: str) -> str:
+    """Remove diacritical marks (accents) from a string.
+
+    'café' -> 'cafe', 'résumé' -> 'resume', 'über' -> 'uber'
+    """
+    if text is None:
+        return ''
+    nfkd = unicodedata.normalize('NFKD', str(text))
+    return ''.join(c for c in nfkd if not unicodedata.combining(c))
 
 load_dotenv()
 
@@ -34,6 +46,11 @@ if is_sqlite:
         DATABASE_URL,
         connect_args={"check_same_thread": False}
     )
+
+    @event.listens_for(engine, "connect")
+    def _register_sqlite_unaccent(dbapi_connection, connection_record):
+        """Register a custom unaccent function for accent-insensitive search."""
+        dbapi_connection.create_function("unaccent", 1, strip_accents)
 # Get PostgreSQL schema from environment (default: public)
 POSTGRES_SCHEMA = os.getenv("POSTGRES_SCHEMA", "public")
 
@@ -48,11 +65,15 @@ if is_postgresql:
         pool_recycle=3600,   # Recycle connections after 1 hour
     )
 
-    # Set search_path for PostgreSQL connections
+    # Set search_path and ensure unaccent extension for PostgreSQL connections
     @event.listens_for(engine, "connect")
     def set_search_path(dbapi_connection, connection_record):
         cursor = dbapi_connection.cursor()
         cursor.execute(f"SET search_path TO {POSTGRES_SCHEMA}, public")
+        try:
+            cursor.execute("CREATE EXTENSION IF NOT EXISTS unaccent")
+        except Exception:
+            pass  # May not have permission, that's OK - unaccent might already exist
         cursor.close()
 elif is_mysql:
     # MariaDB/MySQL settings (legacy support)
@@ -85,6 +106,17 @@ else:
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
+
+
+def icontains(column, search_term: str):
+    """Case-insensitive AND accent-insensitive LIKE filter.
+
+    Usage: query.filter(icontains(Model.name, 'cafe'))
+    Matches: 'Café', 'CAFE', 'café', 'cafe', etc.
+    """
+    from sqlalchemy import func
+    normalized_term = strip_accents(search_term).lower()
+    return func.lower(func.unaccent(column)).contains(normalized_term)
 
 
 def get_db():

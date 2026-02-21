@@ -26,9 +26,30 @@ SHIP24_API_KEY = os.getenv("SHIP24_API_KEY", "")
 # Force tracking provider: "dhl", "ship24", or "" (auto-detect)
 TRACKING_PROVIDER = os.getenv("TRACKING_PROVIDER", "").lower()
 
-# Rate limiting: max 1 call per 5 seconds, 250 calls per day
+# Rate limiting: max 1 call per 5 seconds, 250 calls per day (default estimate)
 MIN_REQUEST_INTERVAL = 5  # seconds
-MAX_DAILY_REQUESTS = 250
+MAX_DAILY_REQUESTS = 250  # Fallback if API doesn't report real limits
+
+# Watch rules — notify on specific events at specific locations.
+# Each rule: (location_pattern, event_type)
+#   location_pattern: matched case-insensitively against event location + description
+#   event_type: "arrival", "departure", or "any"
+# A special "*" location_pattern matches any location (used for delays).
+LOCATION_WATCH_RULES = [
+    ("CINCINNATI HUB", "arrival"),
+    ("SAN JUAN", "arrival"),
+    ("SAN JUAN", "departure"),
+]
+
+# Keywords in event descriptions that indicate arrival vs departure
+_ARRIVAL_KEYWORDS = ["arrived", "arrival", "processed at", "customs", "clearance"]
+_DEPARTURE_KEYWORDS = ["departed", "departure", "depart", "left"]
+
+# Keywords that indicate a delay (matched against any event, regardless of location)
+_DELAY_KEYWORDS = [
+    "delay", "delayed", "held", "on hold", "pending clearance",
+    "shipment on hold", "further detail", "missed sort",
+]
 
 # Status mapping from DHL to our internal statuses
 # DHL Unified Tracking API official statusCode values: pre-transit, transit, delivered, failure, unknown
@@ -90,17 +111,17 @@ DHL_STATUS_MAP = {
 # ============== API CALL TRACKING ==============
 
 def get_api_call_count(db) -> int:
-    """Get today's API call count from database."""
+    """Get today's API call count from database (UTC date, matching DHL's 24:00 GMT reset)."""
     from .models import AppSetting
-    today_key = f"api_calls_{date.today().isoformat()}"
+    today_key = f"api_calls_{datetime.now(timezone.utc).date().isoformat()}"
     setting = db.query(AppSetting).filter(AppSetting.key == today_key).first()
     return int(setting.value) if setting else 0
 
 
 def increment_api_call_count(db) -> int:
-    """Increment today's API call count and return new value."""
+    """Increment today's API call count and return new value (UTC date)."""
     from .models import AppSetting
-    today_key = f"api_calls_{date.today().isoformat()}"
+    today_key = f"api_calls_{datetime.now(timezone.utc).date().isoformat()}"
     setting = db.query(AppSetting).filter(AppSetting.key == today_key).first()
 
     if setting:
@@ -111,12 +132,84 @@ def increment_api_call_count(db) -> int:
         setting = AppSetting(key=today_key, value="1")
         db.add(setting)
 
+    # Clean up old day keys (any api_calls_* that isn't today)
+    db.query(AppSetting).filter(
+        AppSetting.key.like("api_calls_%"),
+        AppSetting.key != today_key,
+    ).delete(synchronize_session=False)
+
     db.commit()
     return new_count
 
 
+_headers_logged = False  # Log all headers once for debugging
+
+
+def _extract_rate_limit_headers(response) -> Optional[Dict[str, Any]]:
+    """Extract rate limit info from API response headers.
+
+    Logs ALL response headers on the first call to help discover
+    what the API actually sends (DHL doesn't document their headers).
+    """
+    global _headers_logged
+    headers = response.headers
+
+    # Log ALL headers once per process so we can see what DHL actually sends
+    if not _headers_logged:
+        _headers_logged = True
+        all_headers = {k: v for k, v in headers.items()}
+        logger.info(f"[RATE-LIMIT] All API response headers (first call): {all_headers}")
+
+    info = {}
+
+    # Prioritize daily limits over per-second limits
+    header_map = {
+        "remaining": [
+            "x-ratelimit-remaining-day",
+            "x-ratelimit-remaining", "ratelimit-remaining",
+            "x-rate-limit-remaining",
+        ],
+        "limit": [
+            "x-ratelimit-limit-day",
+            "x-ratelimit-limit", "ratelimit-limit",
+            "x-rate-limit-limit",
+        ],
+        "reset": [
+            "x-ratelimit-reset", "ratelimit-reset",
+            "x-rate-limit-reset",
+        ],
+    }
+
+    for key, header_names in header_map.items():
+        for header_name in header_names:
+            value = headers.get(header_name)
+            if value is not None:
+                try:
+                    info[key] = int(value)
+                except ValueError:
+                    info[key] = value
+                break
+
+    # Ignore per-second limits — they're useless for daily tracking
+    per_second_headers = ["x-ratelimit-remaining-second", "x-ratelimit-limit-second"]
+    for h in per_second_headers:
+        val = headers.get(h)
+        if val is not None:
+            logger.debug(f"[RATE-LIMIT] Ignoring per-second header {h}: {val}")
+
+    if info:
+        logger.info(f"[RATE-LIMIT] Extracted rate limit: {info}")
+        return info
+    return None
+
+
+
 def get_api_usage_stats(db) -> Dict[str, Any]:
-    """Get API usage statistics including remaining calls and recommended interval."""
+    """Get API usage statistics including remaining calls and recommended interval.
+
+    The DB counter (incremented before every API call) is the source of truth.
+    DHL does not send rate limit headers, so this counter is all we have.
+    """
     from .models import TrackedShipment
 
     today_calls = get_api_call_count(db)
@@ -128,19 +221,15 @@ def get_api_usage_stats(db) -> Dict[str, Any]:
     ).count()
 
     # Calculate optimal interval based on remaining calls and active shipments
-    # Formula: We want to spread remaining calls evenly over remaining hours
     now = datetime.now()
     hours_remaining = max(1, 24 - now.hour - (now.minute / 60))
 
     if active_count > 0 and remaining > 0:
-        # How many refresh cycles can we do with remaining calls?
         cycles_possible = remaining / active_count
-        # Spread them over remaining hours
         optimal_interval = max(10, int((hours_remaining * 60) / cycles_possible))
-        # Cap at reasonable max
         optimal_interval = min(optimal_interval, 120)
     else:
-        optimal_interval = 60  # Default when no active shipments
+        optimal_interval = 60
 
     return {
         "today_calls": today_calls,
@@ -170,26 +259,9 @@ class DHLTrackingClient:
         self.api_secret = api_secret or DHL_API_SECRET
         self.base_url = DHL_API_BASE_URL
         self._last_request_time = None
-        self._daily_request_count = 0
-        self._daily_reset_date = date.today()
-
-    def _check_rate_limit(self):
-        """Check and enforce rate limits."""
-        today = date.today()
-
-        # Reset daily counter if new day
-        if today != self._daily_reset_date:
-            self._daily_request_count = 0
-            self._daily_reset_date = today
-
-        # Check daily limit
-        if self._daily_request_count >= MAX_DAILY_REQUESTS:
-            raise DHLRateLimitError(
-                f"Daily request limit ({MAX_DAILY_REQUESTS}) exceeded. Try again tomorrow."
-            )
 
     async def _wait_for_rate_limit(self):
-        """Wait if needed to respect rate limits."""
+        """Wait if needed to respect per-second rate limits."""
         if self._last_request_time:
             elapsed = (datetime.now(timezone.utc) - self._last_request_time).total_seconds()
             if elapsed < MIN_REQUEST_INTERVAL:
@@ -225,7 +297,6 @@ class DHLTrackingClient:
                 f"Invalid AWB format: {awb_number}. Expected 10 digits."
             )
 
-        self._check_rate_limit()
         await self._wait_for_rate_limit()
 
         headers = {
@@ -243,7 +314,6 @@ class DHLTrackingClient:
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 self._last_request_time = datetime.now(timezone.utc)
-                self._daily_request_count += 1
 
                 response = await client.get(
                     self.base_url,
@@ -251,8 +321,13 @@ class DHLTrackingClient:
                     params=params
                 )
 
+                # Extract rate limit headers from every response
+                rate_limit = _extract_rate_limit_headers(response)
+
                 if response.status_code == 429:
-                    raise DHLRateLimitError("DHL API rate limit exceeded. Please wait.")
+                    error = DHLRateLimitError("DHL API rate limit exceeded. Please wait.")
+                    error.rate_limit = rate_limit
+                    raise error
 
                 if response.status_code == 401:
                     raise DHLTrackingError(
@@ -261,11 +336,14 @@ class DHLTrackingClient:
                     )
 
                 if response.status_code == 404:
-                    return {
+                    result = {
                         "found": False,
                         "awb_number": clean_awb,
                         "error": "Shipment not found in DHL system"
                     }
+                    if rate_limit:
+                        result["rate_limit"] = rate_limit
+                    return result
 
                 if response.status_code != 200:
                     error_msg = f"DHL API error: {response.status_code}"
@@ -278,7 +356,10 @@ class DHLTrackingClient:
                     raise DHLTrackingError(error_msg)
 
                 data = response.json()
-                return self._parse_tracking_response(clean_awb, data)
+                result = self._parse_tracking_response(clean_awb, data)
+                if rate_limit:
+                    result["rate_limit"] = rate_limit
+                return result
 
         except httpx.TimeoutException:
             raise DHLTrackingError("DHL API request timed out")
@@ -702,8 +783,13 @@ class Ship24TrackingClient:
                     json=payload
                 )
 
+                # Extract rate limit headers from every response
+                rate_limit = _extract_rate_limit_headers(response)
+
                 if response.status_code == 429:
-                    raise DHLRateLimitError("Ship24 API rate limit exceeded. Please wait.")
+                    error = DHLRateLimitError("Ship24 API rate limit exceeded. Please wait.")
+                    error.rate_limit = rate_limit
+                    raise error
 
                 if response.status_code == 401:
                     raise DHLTrackingError(
@@ -726,7 +812,10 @@ class Ship24TrackingClient:
                     raise DHLTrackingError(error_msg)
 
                 data = response.json()
-                return self._parse_tracking_response(clean_awb, data)
+                result = self._parse_tracking_response(clean_awb, data)
+                if rate_limit:
+                    result["rate_limit"] = rate_limit
+                return result
 
         except httpx.TimeoutException:
             raise DHLTrackingError("Ship24 API request timed out")
@@ -928,14 +1017,22 @@ class TrackingService:
         from .models import TrackingEvent
         from .push_notification import push_service
 
+        # Check daily limit BEFORE making the API call (DB is source of truth)
+        current_count = get_api_call_count(db)
+        if current_count >= MAX_DAILY_REQUESTS:
+            raise DHLRateLimitError(
+                f"Daily request limit ({MAX_DAILY_REQUESTS}) reached ({current_count} calls today). "
+                f"Try again tomorrow."
+            )
+
         # Capture old status for comparison
         old_status = tracked_shipment.tracking_status
 
         try:
-            result = await self.client.track_shipment(tracked_shipment.awb_number)
-
-            # Track API call in database
+            # Increment counter BEFORE the call — DHL counts it regardless of outcome
             increment_api_call_count(db)
+
+            result = await self.client.track_shipment(tracked_shipment.awb_number)
 
             if not result.get("found"):
                 tracked_shipment.tracking_error = result.get("error", "Not found")
@@ -1007,15 +1104,24 @@ class TrackingService:
             if result.get("service"):
                 tracked_shipment.service_type = result["service"]
 
-            # Replace all events with fresh data from Ship24
-            # This avoids duplicates and ensures we have the exact history from the API
+            # Replace all events with fresh data from API
+            # This avoids duplicates and ensures we have the exact history
 
-            # Delete existing events using explicit query (safer than iterating relationship)
+            # Capture existing event timestamps so we can detect genuinely new events
+            old_event_timestamps = set(
+                row[0] for row in db.query(TrackingEvent.event_timestamp).filter(
+                    TrackingEvent.tracked_shipment_id == tracked_shipment.id
+                ).all()
+            )
+
+            # Delete existing events (safer than iterating relationship)
             db.query(TrackingEvent).filter(
                 TrackingEvent.tracked_shipment_id == tracked_shipment.id
             ).delete(synchronize_session='fetch')
 
-            # Add fresh events from API
+            # Add fresh events from API and check for watched location/delay alerts
+            watch_alerts = []
+
             for event_data in result.get("events", []):
                 timestamp_str = event_data.get("timestamp")
                 if not timestamp_str:
@@ -1033,21 +1139,63 @@ class TrackingService:
                 status_text = (event_data.get("status") or "")[:500]
                 location_text = (event_data.get("location") or "")[:200]
                 location_code_text = (event_data.get("location_code") or "")[:10]
+                description_text = event_data.get("description", "")
 
                 event = TrackingEvent(
                     tracked_shipment_id=tracked_shipment.id,
                     event_timestamp=event_timestamp,
                     status_code=status_code,
                     status=status_text,
-                    description=event_data.get("description", ""),
+                    description=description_text,
                     location=location_text,
                     location_code=location_code_text,
                     raw_data=json.dumps(event_data),
                 )
                 db.add(event)
 
+                # Only check genuinely new events for alerts
+                if not send_notification or event_timestamp in old_event_timestamps:
+                    continue
+
+                search_text = f"{location_text} {description_text}".upper()
+                desc_lower = description_text.lower()
+
+                # Determine if this event is an arrival or departure
+                is_arrival = any(kw in desc_lower for kw in _ARRIVAL_KEYWORDS)
+                is_departure = any(kw in desc_lower for kw in _DEPARTURE_KEYWORDS)
+
+                # Check location watch rules
+                for loc_pattern, rule_type in LOCATION_WATCH_RULES:
+                    if loc_pattern.upper() not in search_text:
+                        continue
+                    if rule_type == "arrival" and is_arrival:
+                        watch_alerts.append({"location": loc_pattern, "description": description_text or status_text, "type": "arrival"})
+                    elif rule_type == "departure" and is_departure:
+                        watch_alerts.append({"location": loc_pattern, "description": description_text or status_text, "type": "departure"})
+                    elif rule_type == "any":
+                        watch_alerts.append({"location": loc_pattern, "description": description_text or status_text, "type": "arrival" if is_arrival else "departure" if is_departure else "arrival"})
+
+                # Check for delays (any location)
+                if any(kw in desc_lower for kw in _DELAY_KEYWORDS):
+                    watch_alerts.append({"location": location_text, "description": description_text or status_text, "type": "delay"})
+
             db.commit()
             db.refresh(tracked_shipment)
+
+            # Send notifications for watched events
+            if watch_alerts and push_service.is_configured():
+                for alert in watch_alerts:
+                    try:
+                        await push_service.notify_location_event(
+                            db=db,
+                            awb_number=tracked_shipment.awb_number,
+                            location=alert["location"],
+                            description=alert["description"],
+                            event_type=alert["type"],
+                            shipment_type=tracked_shipment.shipment_type,
+                        )
+                    except Exception as e:
+                        logger.warning(f"Failed to send watch notification: {e}")
 
             return result
 

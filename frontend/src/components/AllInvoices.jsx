@@ -1,7 +1,7 @@
-import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Link, useSearchParams } from 'react-router-dom'
-import { getFretPdfUrl, getFddqPdfUrl, getPaymentUrl } from '../api'
+import { useState, useEffect } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useSearchParams, useNavigate } from 'react-router-dom'
+import { getFretPdfUrl, getFddqPdfUrl, getPaymentUrl, refreshPaymentStatus } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import AWBLink from './AWBLink'
 
@@ -30,19 +30,44 @@ function AllInvoices() {
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
   const [showFilters, setShowFilters] = useState(false)
   const [paymentLoading, setPaymentLoading] = useState(null) // Track which invoice is loading
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+
+  // Refresh payment status from Odoo on mount and when window regains focus
+  useEffect(() => {
+    const doRefresh = () => {
+      refreshPaymentStatus()
+        .then((res) => {
+          if (res.updated?.length > 0) {
+            queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+          }
+        })
+        .catch(() => {}) // silent fail
+    }
+    doRefresh()
+    const onFocus = () => doRefresh()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [queryClient])
 
   const handlePay = async (invoice) => {
     setPaymentLoading(invoice.id)
     try {
       const result = await getPaymentUrl(invoice.type, invoice.id)
-      if (result.payment_url) {
-        window.open(result.payment_url, '_blank')
+      if (result.redirect_form_html) {
+        const div = document.createElement('div')
+        div.innerHTML = result.redirect_form_html
+        document.body.appendChild(div)
+        const form = div.querySelector('form')
+        if (form) form.submit()
+      } else if (result.payment_url) {
+        window.location.href = result.payment_url
       } else {
         alert('Impossible de récupérer le lien de paiement')
+        setPaymentLoading(null)
       }
     } catch (e) {
       alert('Erreur: ' + e.message)
-    } finally {
       setPaymentLoading(null)
     }
   }
@@ -123,19 +148,43 @@ function AllInvoices() {
         title={pdfModal.title}
       />
 
+      {/* Print header - only visible when printing */}
+      <div className="print-header hidden">
+        <h1>DHL - Liste des Factures</h1>
+        <p>
+          Imprime le {new Date().toLocaleDateString('fr-FR')}
+          {type ? ` | Type: ${type.toUpperCase()}` : ''}
+          {status ? ` | Statut: ${status === 'paid' ? 'Paye' : 'Non paye'}` : ''}
+          {fromDate ? ` | Du ${new Date(fromDate).toLocaleDateString('fr-FR')}` : ''}
+          {toDate ? ` | Au ${new Date(toDate).toLocaleDateString('fr-FR')}` : ''}
+        </p>
+      </div>
+
       <div className="flex items-center justify-between">
-        <h2 className="text-lg md:text-xl font-semibold">Toutes les Factures</h2>
-        <button
-          onClick={() => setShowFilters(!showFilters)}
-          className="md:hidden btn-secondary text-sm flex items-center gap-1"
-        >
-          Filtres
-          {activeFiltersCount > 0 && (
-            <span className="bg-dhl-red text-white text-xs w-5 h-5 rounded-full flex items-center justify-center">
-              {activeFiltersCount}
-            </span>
-          )}
-        </button>
+        <h2 className="text-lg md:text-xl font-semibold no-print">Toutes les Factures</h2>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => window.print()}
+            className="no-print inline-flex items-center gap-1.5 px-3 py-2 text-sm text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
+            title="Imprimer la liste"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+            </svg>
+            <span className="hidden md:inline">Imprimer</span>
+          </button>
+          <button
+            onClick={() => setShowFilters(!showFilters)}
+            className="md:hidden btn-secondary text-sm flex items-center gap-1"
+          >
+            Filtres
+            {activeFiltersCount > 0 && (
+              <span className="bg-dhl-red text-white text-xs w-5 h-5 rounded-full flex items-center justify-center">
+                {activeFiltersCount}
+              </span>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Summary Cards */}
@@ -157,7 +206,7 @@ function AllInvoices() {
       )}
 
       {/* Filters */}
-      <div className={`card ${showFilters ? 'block' : 'hidden md:block'}`}>
+      <div className={`card no-print ${showFilters ? 'block' : 'hidden md:block'}`}>
         <div className="card-body">
           <div className="flex flex-col gap-3">
             {/* Search row */}
@@ -236,7 +285,11 @@ function AllInvoices() {
             </div>
           )}
           {data?.invoices?.map((invoice) => (
-            <div key={`${invoice.type}-${invoice.id}`} className={`card p-3 ${invoice.is_credit_note ? 'bg-green-50 border-green-200' : ''}`}>
+            <div
+              key={`${invoice.type}-${invoice.id}`}
+              className={`card p-3 cursor-pointer hover:shadow-md transition-shadow ${invoice.is_credit_note ? 'bg-green-50 border-green-200' : ''}`}
+              onClick={() => navigate(invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq/${invoice.id}`)}
+            >
               <div className="flex justify-between items-start mb-2">
                 <div>
                   <div className="flex items-center gap-2">
@@ -250,15 +303,12 @@ function AllInvoices() {
                         AVOIR
                       </span>
                     )}
-                    <Link
-                      to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq/${invoice.id}`}
-                      className="font-medium text-dhl-red hover:underline"
-                    >
+                    <span className="font-medium text-dhl-red">
                       {invoice.invoice_number}
-                    </Link>
+                    </span>
                   </div>
                   {invoice.awb_numbers && invoice.awb_numbers.length > 0 ? (
-                    <div className="flex flex-wrap gap-1">
+                    <div className="flex flex-wrap gap-1" onClick={(e) => e.stopPropagation()}>
                       {invoice.awb_numbers.slice(0, 3).map((awb, idx) => (
                         <AWBLink key={idx} awbNumber={awb} size="sm" className="text-gray-600" />
                       ))}
@@ -267,7 +317,9 @@ function AllInvoices() {
                       )}
                     </div>
                   ) : invoice.awb_number ? (
-                    <AWBLink awbNumber={invoice.awb_number} size="sm" className="text-gray-600" />
+                    <div onClick={(e) => e.stopPropagation()}>
+                      <AWBLink awbNumber={invoice.awb_number} size="sm" className="text-gray-600" />
+                    </div>
                   ) : null}
                 </div>
                 <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
@@ -276,7 +328,7 @@ function AllInvoices() {
               </div>
               <div className="flex justify-between items-end">
                 <span className="text-xs text-gray-500">{formatDate(invoice.invoice_date)}</span>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
                   <span className="font-bold">
                     {formatCurrency(invoice.amount_eur || invoice.amount, invoice.currency || 'EUR')}
                   </span>
@@ -289,6 +341,21 @@ function AllInvoices() {
                       {paymentLoading === invoice.id ? '...' : 'Payer'}
                     </button>
                   )}
+                  <button
+                    onClick={() => {
+                      const pdfUrl = invoice.type === 'fret' ? getFretPdfUrl(invoice.id) : getFddqPdfUrl(invoice.id)
+                      const w = window.open(pdfUrl, '_blank')
+                      if (w) {
+                        w.addEventListener('load', () => { try { w.print() } catch(e) {} })
+                      }
+                    }}
+                    className="text-gray-600 text-sm"
+                    title="Imprimer"
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+                    </svg>
+                  </button>
                   <button
                     onClick={() => openPdf(
                       invoice.type === 'fret' ? getFretPdfUrl(invoice.id) : getFddqPdfUrl(invoice.id),
@@ -331,7 +398,11 @@ function AllInvoices() {
                   </tr>
                 )}
                 {data?.invoices?.map((invoice) => (
-                  <tr key={`${invoice.type}-${invoice.id}`} className={invoice.is_credit_note ? 'bg-green-50' : ''}>
+                  <tr
+                    key={`${invoice.type}-${invoice.id}`}
+                    className={`cursor-pointer hover:bg-gray-50 ${invoice.is_credit_note ? 'bg-green-50 hover:bg-green-100' : ''}`}
+                    onClick={() => navigate(invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq/${invoice.id}`)}
+                  >
                     <td className="text-gray-600 whitespace-nowrap">
                       {formatDate(invoice.invoice_date)}
                     </td>
@@ -350,14 +421,11 @@ function AllInvoices() {
                       </div>
                     </td>
                     <td className="font-medium">
-                      <Link
-                        to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq/${invoice.id}`}
-                        className="text-dhl-red hover:underline"
-                      >
+                      <span className="text-dhl-red">
                         {invoice.invoice_number}
-                      </Link>
+                      </span>
                     </td>
-                    <td>
+                    <td onClick={(e) => e.stopPropagation()}>
                       {invoice.awb_numbers && invoice.awb_numbers.length > 0 ? (
                         <div className="flex flex-wrap gap-1 max-w-[200px]">
                           {invoice.awb_numbers.slice(0, 3).map((awb, idx) => (
@@ -404,7 +472,7 @@ function AllInvoices() {
                         </span>
                       ) : '-'}
                     </td>
-                    <td>
+                    <td onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center gap-2">
                         {invoice.odoo_id && invoice.status !== 'paid' && (
                           <button
@@ -415,6 +483,21 @@ function AllInvoices() {
                             {paymentLoading === invoice.id ? '...' : 'Payer'}
                           </button>
                         )}
+                        <button
+                          onClick={() => {
+                            const pdfUrl = invoice.type === 'fret' ? getFretPdfUrl(invoice.id) : getFddqPdfUrl(invoice.id)
+                            const w = window.open(pdfUrl, '_blank')
+                            if (w) {
+                              w.addEventListener('load', () => { try { w.print() } catch(e) {} })
+                            }
+                          }}
+                          className="text-gray-600 hover:text-gray-900 text-sm"
+                          title="Imprimer la facture"
+                        >
+                          <svg className="w-4 h-4 inline" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+                          </svg>
+                        </button>
                         <button
                           onClick={() => openPdf(
                             invoice.type === 'fret' ? getFretPdfUrl(invoice.id) : getFddqPdfUrl(invoice.id),
@@ -434,7 +517,7 @@ function AllInvoices() {
 
           {/* Pagination info */}
           {data && (
-            <div className="px-4 py-3 border-t text-sm text-gray-500 flex justify-between items-center">
+            <div className="px-4 py-3 border-t text-sm text-gray-500 flex justify-between items-center no-print">
               <span>{data.invoices?.length || 0} / {data.total} factures</span>
               <span className="text-xs">
                 FRET: {data.fret_count || 0} | DDQ: {data.fddq_count || 0}

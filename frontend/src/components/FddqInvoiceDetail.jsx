@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link } from 'react-router-dom'
-import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, getPaymentUrl } from '../api'
+import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, getPaymentUrl, refreshPaymentStatus } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
 import AWBLink from './AWBLink'
@@ -23,6 +23,24 @@ function FddqInvoiceDetail() {
     queryKey: ['fddq-invoice', id],
     queryFn: () => fetchFddqInvoice(id),
   })
+
+  // Refresh payment status from Odoo on mount and when window regains focus
+  useEffect(() => {
+    const doRefresh = () => {
+      refreshPaymentStatus()
+        .then((res) => {
+          if (res.updated?.length > 0) {
+            queryClient.invalidateQueries({ queryKey: ['fddq-invoice', id] })
+            queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+          }
+        })
+        .catch(() => {})
+    }
+    doRefresh()
+    const onFocus = () => doRefresh()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [id, queryClient])
 
   const uploadMutation = useMutation({
     mutationFn: ({ file }) => uploadPaymentProof('fddq', id, file),
@@ -79,16 +97,21 @@ function FddqInvoiceDetail() {
       console.log('[Pay] Calling getPaymentUrl...')
       const result = await getPaymentUrl('fddq', id)
       console.log('[Pay] Result:', result)
-      if (result.payment_url) {
-        console.log('[Pay] Opening URL:', result.payment_url)
-        window.open(result.payment_url, '_blank')
+      if (result.redirect_form_html) {
+        const div = document.createElement('div')
+        div.innerHTML = result.redirect_form_html
+        document.body.appendChild(div)
+        const form = div.querySelector('form')
+        if (form) form.submit()
+      } else if (result.payment_url) {
+        window.location.href = result.payment_url
       } else {
         alert('Impossible de récupérer le lien de paiement')
+        setPaymentLoading(false)
       }
     } catch (e) {
       console.error('[Pay] Error:', e)
       alert('Erreur: ' + e.message)
-    } finally {
       setPaymentLoading(false)
     }
   }
@@ -139,15 +162,21 @@ function FddqInvoiceDetail() {
         title={pdfModal.title}
       />
 
+      {/* Print header - only visible when printing */}
+      <div className="print-header hidden">
+        <h1>DHL - Facture DDQ</h1>
+        <p>Imprime le {new Date().toLocaleDateString('fr-FR')}</p>
+      </div>
+
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <Link to="/invoices" className="text-sm text-gray-500 hover:text-gray-700">
+          <Link to="/invoices" className="text-sm text-gray-500 hover:text-gray-700 no-print">
             &larr; Retour aux factures
           </Link>
           <h2 className="text-xl font-semibold mt-1">{invoice.invoice_number}</h2>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 no-print">
           {/* Pay button - only show for unpaid invoices with Odoo ID */}
           {invoice.status !== 'paid' && invoice.odoo_id && (
             <button
@@ -165,6 +194,22 @@ function FddqInvoiceDetail() {
               {paymentLoading ? 'Chargement...' : 'Payer'}
             </button>
           )}
+          <button
+            onClick={() => {
+              const pdfUrl = getFddqPdfUrl(invoice.id)
+              const w = window.open(pdfUrl, '_blank')
+              if (w) {
+                w.addEventListener('load', () => { try { w.print() } catch(e) {} })
+              }
+            }}
+            className="px-3 md:px-4 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm hover:bg-gray-200 flex items-center gap-1.5"
+            title="Imprimer la facture PDF"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+            </svg>
+            <span className="hidden md:inline">Imprimer</span>
+          </button>
           <button
             onClick={() => openPdf(getFddqPdfUrl(invoice.id), invoice.invoice_number + '.pdf')}
             className="px-4 py-2 bg-dhl-red text-white rounded-lg text-sm hover:bg-red-700"
@@ -295,9 +340,9 @@ function FddqInvoiceDetail() {
                       </p>
                       <p className="text-xs text-gray-500 mt-1">
                         {doc.document_type === 'declaration' && 'Declaration DDQ'}
-                        {doc.document_type === 'fddq_invoice' && 'Facture'}
+                        {doc.document_type === 'invoice' && 'Facture'}
                         {doc.document_type === 'awb' && 'AWB'}
-                        {!['declaration', 'fddq_invoice', 'awb'].includes(doc.document_type) && doc.document_type}
+                        {!['declaration', 'invoice', 'awb'].includes(doc.document_type) && (doc.document_type || 'Document')}
                       </p>
                     </div>
                   </div>
@@ -372,7 +417,9 @@ function FddqInvoiceDetail() {
       </div>
 
       {/* Notes Section */}
-      <NotesSection invoiceType="fddq" invoiceId={parseInt(id)} />
+      <div className="no-print">
+        <NotesSection invoiceType="fddq" invoiceId={parseInt(id)} />
+      </div>
     </div>
   )
 }

@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 import uuid
 import shutil
 
-from .database import get_db, init_db, engine, SessionLocal, is_mysql, is_postgresql
+from .database import get_db, init_db, engine, SessionLocal, is_mysql, is_postgresql, icontains
 from .models import (
     FretInvoice, FretDocument, AwbEntry,
     FddqInvoice, FddqDocument, InvoiceMatch, SyncLog, PaymentProof, InvoiceNote, Base,
@@ -447,7 +447,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Gestion Factures DHL",
-    description="API pour la gestion des factures DHL FRET et FDDQ - Antelope SBH",
+    description="API pour la gestion des factures DHL FRET et FDDQ - SBH",
     version="2.0.0",
     lifespan=lifespan
 )
@@ -962,11 +962,36 @@ async def run_api_sync_task(
     sync_manager._current_sync = progress
     sync_manager._last_sync_time = datetime.now(timezone.utc)
 
-    async def progress_callback(message: str, percent: int, stats: dict):
+    async def progress_callback(message: str, percent: int, stats: dict, meta: dict = None):
         progress.message = message
         progress.progress_percent = percent
+        # Stats
         progress.fret_new = stats.get("fret_new", 0)
+        progress.fret_updated = stats.get("fret_updated", 0)
+        progress.fret_skipped = stats.get("fret_skipped", 0)
         progress.fddq_new = stats.get("fddq_new", 0)
+        progress.fddq_updated = stats.get("fddq_updated", 0)
+        progress.fddq_skipped = stats.get("fddq_skipped", 0)
+        # Phase and totals from api_sync
+        if meta:
+            phase_str = meta.get("phase")
+            if phase_str:
+                try:
+                    progress.phase = SyncPhase(phase_str)
+                except ValueError:
+                    pass
+            progress.fret_total = meta.get("fret_total", progress.fret_total)
+            progress.fret_processed = meta.get("fret_processed", progress.fret_processed)
+            progress.fddq_total = meta.get("fddq_total", progress.fddq_total)
+            progress.fddq_processed = meta.get("fddq_processed", progress.fddq_processed)
+        # Update time estimate
+        from datetime import datetime as dt_cls
+        if progress.started_at:
+            try:
+                start_dt = datetime.fromisoformat(progress.started_at.replace("Z", "+00:00"))
+                progress.update_time_estimate(start_dt)
+            except Exception:
+                pass
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
 
     try:
@@ -982,6 +1007,7 @@ async def run_api_sync_task(
         logger.info(f"[API-SYNC] api_sync_invoices completed: {stats.get('fret_new', 0)} new FRET, {stats.get('fddq_new', 0)} new FDDQ")
 
         # Phase: Parse unparsed OB/IB documents
+        progress.phase = SyncPhase.PARSING_DOCUMENTS
         progress.message = "Analyse des documents OB/IB..."
         progress.progress_percent = 85
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
@@ -1006,6 +1032,7 @@ async def run_api_sync_task(
             stats["documents_parsed"] = len(unparsed_docs)
 
         # Phase: Create/Update Shipments
+        progress.phase = SyncPhase.CREATING_SHIPMENTS
         progress.message = "Création des expéditions..."
         progress.progress_percent = 92
         await sync_manager.broadcast(sync_log_id, progress.to_dict())
@@ -1061,6 +1088,13 @@ async def run_api_sync_task(
         progress.new_unpaid_invoices = new_unpaid
         if new_unpaid:
             await sync_manager.notify_new_unpaid(new_unpaid)
+            # Send push notification for new invoices
+            if push_service.is_configured():
+                try:
+                    await push_service.notify_new_invoices(db=db, invoices=new_unpaid)
+                    logger.info(f"[API-SYNC] Sent push notification for {len(new_unpaid)} new unpaid invoices")
+                except Exception as e:
+                    logger.warning(f"[API-SYNC] Failed to send push notification for new invoices: {e}")
             logger.info(f"[API-SYNC] Notified about {len(new_unpaid)} new unpaid invoices")
 
         progress.phase = SyncPhase.COMPLETED
@@ -1617,7 +1651,7 @@ def list_fret_invoices(
             pass
 
     if search:
-        query = query.filter(FretInvoice.invoice_number.contains(search))
+        query = query.filter(icontains(FretInvoice.invoice_number, search))
 
     total = query.count()
     invoices = query.order_by(FretInvoice.invoice_date.desc()).offset(skip).limit(limit).all()
@@ -1711,8 +1745,8 @@ def list_fddq_invoices(
     if search:
         query = query.filter(
             or_(
-                FddqInvoice.invoice_number.contains(search),
-                FddqInvoice.awb_number.contains(search)
+                icontains(FddqInvoice.invoice_number, search),
+                icontains(FddqInvoice.awb_number, search)
             )
         )
 
@@ -1773,7 +1807,7 @@ def list_fddq_invoices(
         documents = [{
             "id": d.id,
             "document_name": d.document_name,
-            "document_type": d.document_type,
+            "document_type": (d.document_type or '').lower(),
             "has_pdf": d.pdf_path is not None
         } for d in docs]
 
@@ -1854,7 +1888,7 @@ def get_fddq_invoice(invoice_id: int, db: Session = Depends(get_db)):
     documents = [{
         "id": d.id,
         "document_name": d.document_name,
-        "document_type": d.document_type,
+        "document_type": (d.document_type or '').lower(),
         "has_pdf": d.pdf_path is not None
     } for d in docs]
 
@@ -2004,7 +2038,7 @@ def update_fddq_invoice(invoice_id: int, data: FddqUpdateRequest, db: Session = 
     }
 
 
-@app.get("/api/invoices/{invoice_type}/{invoice_id}/payment-url")
+@app.post("/api/invoices/{invoice_type}/{invoice_id}/payment-url")
 async def get_payment_url(
     invoice_type: str,
     invoice_id: int,
@@ -2012,19 +2046,15 @@ async def get_payment_url(
     db: Session = Depends(get_db)
 ):
     """
-    Get the Odoo invoice payment page URL.
+    Create a payment transaction in Odoo and return the PayZen redirect form.
 
-    Returns the direct Odoo invoice URL where the user can click "Payer" manually.
+    Replicates the Odoo portal "Payer" button flow:
+    1. Connects to Odoo via XML-RPC to get invoice & provider info
+    2. Authenticates to Odoo web session
+    3. POSTs to /payment/transaction (same as the browser)
+    4. Returns the redirect_form_html for the frontend to auto-submit to PayZen
     """
-    # Get Odoo URL - user's URL in multi-tenant mode, else from env
-    if is_multi_tenant_mode():
-        user = get_current_user(request)
-        if user and user.odoo_url:
-            odoo_url = user.odoo_url.rstrip('/')
-        else:
-            raise HTTPException(status_code=401, detail="Authentication required")
-    else:
-        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+    from .odoo_api_client import OdooAPIClient
 
     logger.info(f"[PAYMENT] Getting payment URL for {invoice_type} invoice {invoice_id}")
 
@@ -2053,14 +2083,428 @@ async def get_payment_url(
         logger.warning(f"[PAYMENT] Invoice is already paid")
         raise HTTPException(status_code=400, detail="Invoice is already paid")
 
-    # Build Odoo invoice URL directly (no scraping needed)
-    payment_url = f"{odoo_url}/my/invoices/{invoice.odoo_id}"
-    access_token = getattr(invoice, 'access_token', None)
-    if access_token:
-        payment_url += f"?access_token={access_token}"
+    # Get Odoo credentials
+    odoo_url = None
+    odoo_username = None
+    odoo_password = None
 
-    logger.info(f"[PAYMENT] Returning Odoo invoice URL: {payment_url}")
-    return {"payment_url": payment_url}
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_url = user.odoo_url
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+        else:
+            raise HTTPException(status_code=401, detail="Authentication required")
+    else:
+        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+        odoo_username = os.getenv("ODOO_USER")
+        odoo_password = os.getenv("ODOO_PASSWORD")
+
+    if not odoo_username or not odoo_password:
+        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+
+    # Build return URL so PayZen redirects back to our app
+    origin = request.headers.get('origin') or request.headers.get('referer', '')
+    if origin:
+        # Strip path from referer to get base URL
+        from urllib.parse import urlparse
+        parsed = urlparse(origin)
+        app_base = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme else origin.split('/')[0]
+    else:
+        app_base = ''
+    app_return_url = f"{app_base}/payment-return?type={invoice_type}&id={invoice_id}" if app_base else None
+
+    # Connect to Odoo and create payment transaction
+    try:
+        client = OdooAPIClient(
+            url=odoo_url,
+            username=odoo_username,
+            password=odoo_password
+        )
+        client.authenticate()
+
+        result = client.get_payment_link(invoice.odoo_id, app_return_url=app_return_url)
+
+        if result and result.get('redirect_form_html'):
+            logger.info(f"[PAYMENT] Got PayZen redirect form for invoice {invoice.invoice_number}")
+            return {
+                "redirect_form_html": result['redirect_form_html'],
+            }
+
+        if result and result.get('redirect_url'):
+            logger.info(f"[PAYMENT] Got redirect URL for invoice {invoice.invoice_number}")
+            return {
+                "payment_url": result['redirect_url'],
+            }
+
+        # Fallback: portal URL
+        fallback_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
+        access_token = getattr(invoice, 'access_token', None)
+        if access_token:
+            fallback_url += f"?access_token={access_token}"
+        logger.warning(f"[PAYMENT] Could not create payment transaction, falling back to portal URL")
+        return {"payment_url": fallback_url}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[PAYMENT] Error creating payment transaction: {e}")
+        fallback_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
+        access_token = getattr(invoice, 'access_token', None)
+        if access_token:
+            fallback_url += f"?access_token={access_token}"
+        logger.warning(f"[PAYMENT] Falling back to portal URL: {fallback_url}")
+        return {"payment_url": fallback_url}
+
+
+@app.post("/api/invoices/refresh-payment-status")
+async def refresh_payment_status(
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    Check Odoo for updated payment status on all unpaid invoices.
+    Returns list of invoices whose status changed.
+    """
+    from .odoo_api_client import OdooAPIClient
+
+    # Get all unpaid invoices that have odoo_ids
+    unpaid_fret = db.query(FretInvoice).filter(
+        FretInvoice.odoo_id.isnot(None),
+        FretInvoice.status != 'paid',
+    ).all()
+
+    unpaid_fddq = db.query(FddqInvoice).filter(
+        FddqInvoice.odoo_id.isnot(None),
+        FddqInvoice.status != 'paid',
+    ).all()
+
+    logger.info(f"[PAYMENT] Refresh: found {len(unpaid_fret)} unpaid FRET, {len(unpaid_fddq)} unpaid FDDQ")
+    for inv in unpaid_fret + unpaid_fddq:
+        logger.info(f"[PAYMENT] Refresh: {inv.invoice_number} odoo_id={inv.odoo_id} status={inv.status} odoo_status={inv.odoo_status}")
+
+    all_odoo_ids = [inv.odoo_id for inv in unpaid_fret + unpaid_fddq]
+    if not all_odoo_ids:
+        logger.info("[PAYMENT] Refresh: no unpaid invoices with odoo_ids to check")
+        return {"updated": []}
+
+    # Get Odoo credentials
+    odoo_url = None
+    odoo_username = None
+    odoo_password = None
+
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_url = user.odoo_url
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+        else:
+            raise HTTPException(status_code=401, detail="Authentication required")
+    else:
+        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+        odoo_username = os.getenv("ODOO_USER")
+        odoo_password = os.getenv("ODOO_PASSWORD")
+
+    if not odoo_username or not odoo_password:
+        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+
+    try:
+        client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
+        client.authenticate()
+        statuses = client.check_payment_status(all_odoo_ids)
+    except Exception as e:
+        logger.error(f"[PAYMENT] Failed to check payment status from Odoo: {e}")
+        raise HTTPException(status_code=502, detail="Could not reach Odoo")
+
+    updated = []
+
+    for inv in unpaid_fret:
+        new_status = statuses.get(inv.odoo_id)
+        if new_status and new_status != inv.status:
+            effective = compute_invoice_status(db, 'fret', inv.id, new_status)
+            old = inv.status
+            inv.odoo_status = new_status
+            inv.status = effective
+            updated.append({
+                "type": "fret", "id": inv.id,
+                "invoice_number": inv.invoice_number,
+                "old_status": old, "new_status": effective,
+            })
+
+    for inv in unpaid_fddq:
+        new_status = statuses.get(inv.odoo_id)
+        if new_status and new_status != inv.status:
+            effective = compute_invoice_status(db, 'fddq', inv.id, new_status)
+            old = inv.status
+            inv.odoo_status = new_status
+            inv.status = effective
+            updated.append({
+                "type": "fddq", "id": inv.id,
+                "invoice_number": inv.invoice_number,
+                "old_status": old, "new_status": effective,
+            })
+
+    if updated:
+        db.commit()
+        logger.info(f"[PAYMENT] Refreshed payment status: {len(updated)} invoice(s) updated")
+    else:
+        logger.info(f"[PAYMENT] Refreshed payment status: no changes (checked {len(all_odoo_ids)} invoices)")
+
+    return {"updated": updated}
+
+
+@app.post("/api/payment-return")
+async def handle_payment_return(
+    request: Request,
+    invoice_type: str = Query(...),
+    invoice_id: int = Query(...),
+    db: Session = Depends(get_db)
+):
+    """
+    Handle return from PayZen payment.
+
+    1. Immediately checks Odoo for updated payment status
+    2. Fetches the PayZen transaction details
+    3. Generates a receipt PDF and saves as payment proof
+    4. Returns the updated status
+    """
+    from .odoo_api_client import OdooAPIClient
+
+    logger.info(f"[PAYMENT-RETURN] Processing return for {invoice_type}/{invoice_id}")
+
+    if invoice_type not in ("fret", "fddq"):
+        raise HTTPException(status_code=400, detail="Invalid invoice type")
+
+    # Get invoice from database
+    if invoice_type == "fret":
+        invoice = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
+    else:
+        invoice = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    if not invoice.odoo_id:
+        return {"status": invoice.status or "unpaid", "receipt_saved": False}
+
+    # Get Odoo credentials
+    odoo_url = None
+    odoo_username = None
+    odoo_password = None
+
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_url = user.odoo_url
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+        else:
+            raise HTTPException(status_code=401, detail="Authentication required")
+    else:
+        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+        odoo_username = os.getenv("ODOO_USER")
+        odoo_password = os.getenv("ODOO_PASSWORD")
+
+    if not odoo_username or not odoo_password:
+        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+
+    receipt_saved = False
+    new_status = invoice.status or "unpaid"
+
+    try:
+        client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
+        client.authenticate()
+
+        # 1. Check payment status — retry up to 3 times with delays
+        #    PayZen IPN may not have reached Odoo yet when user is redirected back
+        odoo_status = None
+        for attempt in range(3):
+            statuses = client.check_payment_status([invoice.odoo_id])
+            odoo_status = statuses.get(invoice.odoo_id)
+            if odoo_status and odoo_status not in ('unpaid',):
+                break
+            if attempt < 2:
+                logger.info(f"[PAYMENT-RETURN] Attempt {attempt+1}: status still '{odoo_status}', waiting 2s...")
+                await asyncio.sleep(2)
+
+        if odoo_status and odoo_status != invoice.status:
+            old_status = invoice.status
+            invoice.odoo_status = odoo_status
+            invoice.status = odoo_status
+            new_status = odoo_status
+            db.commit()
+            logger.info(f"[PAYMENT-RETURN] Updated {invoice.invoice_number}: {old_status} -> {new_status}")
+
+        # 2. Fetch transaction details and generate receipt
+        if new_status in ('paid', 'in_payment'):
+            transactions = client.get_payment_transactions(invoice.odoo_id)
+            if transactions:
+                # Check if we already saved a receipt for this invoice
+                existing_proof = db.query(PaymentProof).filter(
+                    PaymentProof.invoice_type == invoice_type,
+                    PaymentProof.invoice_id == invoice_id,
+                    PaymentProof.filename.like('recu_payzen_%'),
+                ).first()
+
+                if not existing_proof:
+                    tx = transactions[-1]  # Latest transaction
+                    tx_ref = tx.get('provider_reference', 'N-A')
+                    receipt_path = None
+
+                    # Try 1: Fetch real receipt from Odoo attachments
+                    try:
+                        attachment = client.get_transaction_attachment(tx['id'])
+                        if attachment and attachment.get('datas'):
+                            import base64
+                            pdf_data = base64.b64decode(attachment['datas'])
+                            att_name = attachment.get('name', f'recu_payzen_{tx_ref}.pdf')
+                            unique_name = f"recu_payzen_{uuid.uuid4().hex[:8]}.pdf"
+                            receipt_path = PROOFS_STORAGE_PATH / unique_name
+                            with open(receipt_path, 'wb') as f:
+                                f.write(pdf_data)
+                            logger.info(f"[PAYMENT-RETURN] Saved Odoo attachment '{att_name}' as receipt")
+                    except Exception as e:
+                        logger.warning(f"[PAYMENT-RETURN] Could not fetch Odoo attachment: {e}")
+
+                    # Try 2: Generate our own receipt PDF as fallback
+                    if not receipt_path:
+                        try:
+                            receipt_path = _generate_payzen_receipt(
+                                invoice=invoice,
+                                invoice_type=invoice_type,
+                                transaction=tx,
+                            )
+                        except Exception as e:
+                            logger.warning(f"[PAYMENT-RETURN] Failed to generate receipt: {e}")
+
+                    if receipt_path:
+                        proof = PaymentProof(
+                            invoice_type=invoice_type,
+                            invoice_id=invoice_id,
+                            filename=f"recu_payzen_{tx_ref}.pdf",
+                            file_type="pdf",
+                            file_path=str(receipt_path),
+                        )
+                        db.add(proof)
+                        db.commit()
+                        receipt_saved = True
+                        logger.info(f"[PAYMENT-RETURN] Saved PayZen receipt for {invoice.invoice_number}")
+                else:
+                    receipt_saved = True  # Already exists
+                    logger.info(f"[PAYMENT-RETURN] Receipt already exists for {invoice.invoice_number}")
+
+    except Exception as e:
+        logger.error(f"[PAYMENT-RETURN] Error processing return: {e}")
+
+    return {
+        "status": new_status,
+        "invoice_number": invoice.invoice_number,
+        "receipt_saved": receipt_saved,
+    }
+
+
+def _generate_payzen_receipt(invoice, invoice_type: str, transaction: dict) -> Optional[Path]:
+    """Generate a PDF receipt from PayZen transaction data."""
+    from fpdf import FPDF
+    import uuid
+
+    tx_ref = transaction.get('provider_reference', 'N/A')
+    odoo_ref = transaction.get('reference', 'N/A')
+    amount = transaction.get('amount', 0)
+    currency = 'EUR'
+    if transaction.get('currency_id'):
+        currency_data = transaction['currency_id']
+        if isinstance(currency_data, (list, tuple)) and len(currency_data) > 1:
+            currency = currency_data[1]  # (id, name) tuple
+    tx_date = transaction.get('date', '')
+    partner_name = ''
+    if transaction.get('partner_name'):
+        partner_name = transaction['partner_name']
+    elif transaction.get('partner_id'):
+        pid = transaction['partner_id']
+        if isinstance(pid, (list, tuple)) and len(pid) > 1:
+            partner_name = pid[1]
+
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_auto_page_break(auto=True, margin=15)
+
+    # Header
+    pdf.set_fill_color(212, 5, 17)  # DHL Red
+    pdf.rect(0, 0, 210, 40, 'F')
+    pdf.set_font('Helvetica', 'B', 22)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_y(10)
+    pdf.cell(0, 12, 'Recu de paiement', align='C', new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font('Helvetica', '', 11)
+    pdf.cell(0, 8, 'DHL - SBH', align='C', new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_y(50)
+    pdf.set_text_color(0, 0, 0)
+
+    # Transaction details
+    pdf.set_font('Helvetica', 'B', 14)
+    pdf.cell(0, 10, 'Details de la transaction', new_x="LMARGIN", new_y="NEXT")
+    pdf.line(10, pdf.get_y(), 200, pdf.get_y())
+    pdf.ln(5)
+
+    def add_row(label, value):
+        pdf.set_font('Helvetica', '', 11)
+        pdf.set_text_color(100, 100, 100)
+        pdf.cell(60, 8, label)
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_font('Helvetica', 'B', 11)
+        pdf.cell(0, 8, str(value), new_x="LMARGIN", new_y="NEXT")
+
+    add_row('Reference PayZen:', tx_ref)
+    add_row('Reference Odoo:', odoo_ref)
+    add_row('Date:', str(tx_date) if tx_date else 'N/A')
+    add_row('Statut:', 'Paye')
+    pdf.ln(3)
+
+    # Invoice details
+    pdf.set_font('Helvetica', 'B', 14)
+    pdf.set_text_color(0, 0, 0)
+    pdf.cell(0, 10, 'Details de la facture', new_x="LMARGIN", new_y="NEXT")
+    pdf.line(10, pdf.get_y(), 200, pdf.get_y())
+    pdf.ln(5)
+
+    add_row('Facture:', invoice.invoice_number)
+    add_row('Type:', 'FRET' if invoice_type == 'fret' else 'DDQ')
+    if partner_name:
+        add_row('Client:', partner_name)
+
+    # Amount box
+    pdf.ln(10)
+    pdf.set_fill_color(240, 253, 244)  # Light green
+    pdf.set_draw_color(34, 197, 94)  # Green border
+    pdf.rect(10, pdf.get_y(), 190, 25, 'DF')
+    pdf.set_y(pdf.get_y() + 3)
+    pdf.set_font('Helvetica', '', 12)
+    pdf.set_text_color(100, 100, 100)
+    pdf.cell(60, 8, '  Montant paye:')
+    pdf.set_font('Helvetica', 'B', 18)
+    pdf.set_text_color(22, 163, 74)  # Green
+    formatted_amount = f"{amount:,.2f} {currency}".replace(',', ' ')
+    pdf.cell(0, 10, formatted_amount, new_x="LMARGIN", new_y="NEXT")
+
+    # Footer
+    pdf.set_y(-30)
+    pdf.set_font('Helvetica', 'I', 8)
+    pdf.set_text_color(150, 150, 150)
+    pdf.cell(0, 5, f'Document genere automatiquement - {tx_date or ""}', align='C', new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 5, 'Ce document atteste du paiement effectue via PayZen', align='C')
+
+    # Save
+    filename = f"recu_payzen_{uuid.uuid4().hex[:8]}.pdf"
+    filepath = PROOFS_STORAGE_PATH / filename
+    pdf.output(str(filepath))
+    return filepath
 
 
 @app.post("/api/invoices/fddq/{invoice_id}/resync-documents")
@@ -3044,12 +3488,12 @@ async def list_shipments(
     if search:
         query = query.filter(
             or_(
-                Shipment.awb_number.contains(search),
-                Shipment.custom_name.contains(search),
-                Shipment.shipper_name.contains(search),
-                Shipment.consignee_name.contains(search),
-                Shipment.origin.contains(search),
-                Shipment.destination.contains(search)
+                icontains(Shipment.awb_number, search),
+                icontains(Shipment.custom_name, search),
+                icontains(Shipment.shipper_name, search),
+                icontains(Shipment.consignee_name, search),
+                icontains(Shipment.origin, search),
+                icontains(Shipment.destination, search)
             )
         )
 
@@ -3185,7 +3629,7 @@ async def list_shipments(
                     "documents": [{
                         "id": d.id,
                         "document_name": d.document_name,
-                        "document_type": d.document_type,
+                        "document_type": (d.document_type or '').lower(),
                         "has_pdf": d.pdf_path is not None
                     } for d in db.query(FddqDocument).filter(
                         FddqDocument.fddq_invoice_id == fddq_inv.id
@@ -3229,9 +3673,9 @@ async def list_outgoing_shipments(
         if search:
             tracked_query = tracked_query.filter(
                 or_(
-                    TrackedShipment.awb_number.contains(search),
-                    TrackedShipment.label.contains(search),
-                    TrackedShipment.counterpart_name.contains(search)
+                    icontains(TrackedShipment.awb_number, search),
+                    icontains(TrackedShipment.label, search),
+                    icontains(TrackedShipment.counterpart_name, search)
                 )
             )
 
@@ -3306,10 +3750,10 @@ async def list_outgoing_shipments(
     if search:
         ship_query = ship_query.filter(
             or_(
-                Shipment.awb_number.contains(search),
-                Shipment.custom_name.contains(search),
-                Shipment.consignee_name.contains(search),
-                Shipment.destination.contains(search)
+                icontains(Shipment.awb_number, search),
+                icontains(Shipment.custom_name, search),
+                icontains(Shipment.consignee_name, search),
+                icontains(Shipment.destination, search)
             )
         )
 
@@ -3620,12 +4064,12 @@ async def list_all_invoices(
             # Search in invoice number, partner name, or AWB numbers (via documents)
             awb_subquery = db.query(FretDocument.fret_invoice_id).join(
                 AwbEntry, AwbEntry.fret_document_id == FretDocument.id
-            ).filter(AwbEntry.awb_number.contains(search)).distinct()
+            ).filter(icontains(AwbEntry.awb_number, search)).distinct()
 
             fret_query = fret_query.filter(
                 or_(
-                    FretInvoice.invoice_number.contains(search),
-                    FretInvoice.partner_name.contains(search),
+                    icontains(FretInvoice.invoice_number, search),
+                    icontains(FretInvoice.partner_name, search),
                     FretInvoice.id.in_(awb_subquery)
                 )
             )
@@ -3696,9 +4140,9 @@ async def list_all_invoices(
         if search:
             fddq_query = fddq_query.filter(
                 or_(
-                    FddqInvoice.invoice_number.contains(search),
-                    FddqInvoice.awb_number.contains(search),
-                    FddqInvoice.partner_name.contains(search)
+                    icontains(FddqInvoice.invoice_number, search),
+                    icontains(FddqInvoice.awb_number, search),
+                    icontains(FddqInvoice.partner_name, search)
                 )
             )
         if status:
@@ -5573,7 +6017,7 @@ class CreateTrackedShipmentRequest(BaseModel):
     shipment_type: str  # 'incoming' or 'outgoing'
     label: Optional[str] = None
     counterpart_name: Optional[str] = None
-    quote_amount_usd: Optional[float] = None  # For outgoing shipments
+    quote_amount_usd: Optional[float] = None
 
 
 class UpdateTrackedShipmentRequest(BaseModel):
@@ -5616,9 +6060,9 @@ async def list_tracked_shipments(
     if search:
         query = query.filter(
             or_(
-                TrackedShipment.awb_number.contains(search),
-                TrackedShipment.label.contains(search),
-                TrackedShipment.counterpart_name.contains(search)
+                icontains(TrackedShipment.awb_number, search),
+                icontains(TrackedShipment.label, search),
+                icontains(TrackedShipment.counterpart_name, search)
             )
         )
 
@@ -5771,7 +6215,7 @@ async def create_tracked_shipment(
         shipment_type=data.shipment_type,
         label=data.label.strip() if data.label else None,
         counterpart_name=data.counterpart_name.strip() if data.counterpart_name else None,
-        quote_amount_usd=data.quote_amount_usd if data.shipment_type == 'outgoing' else None,
+        quote_amount_usd=data.quote_amount_usd,
         tracking_status="pending",
     )
 
@@ -5978,11 +6422,7 @@ async def update_tracked_shipment(
 
     if data.shipment_type is not None and data.shipment_type in ('incoming', 'outgoing'):
         tracked.shipment_type = data.shipment_type
-        # Clear quote if switching to incoming
-        if data.shipment_type == 'incoming':
-            tracked.quote_amount_usd = None
-
-    if data.quote_amount_usd is not None and tracked.shipment_type == 'outgoing':
+    if data.quote_amount_usd is not None:
         tracked.quote_amount_usd = data.quote_amount_usd
 
     if data.is_active is not None:
