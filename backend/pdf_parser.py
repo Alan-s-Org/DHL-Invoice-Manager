@@ -179,7 +179,7 @@ RE_ANTELOPE_INV = re.compile(r"((?:R?DHL)\d{2}-\d{2}-\d+)")  # Matches DHL25-12-
 RE_ANTELOPE_SEQUENCE = re.compile(r"[Nn]um[eé]ro\s+de\s+s[eé]quence\s+DHL\s*[:\s]+([A-Z]{4,5}\d+)")
 RE_ANTELOPE_DATE = re.compile(r"[Dd]ate\s+de\s+la\s+facture\s*[:\s]+(\d{2}/\d{2}/\d{4})")
 RE_ANTELOPE_DUE = re.compile(r"[Dd]ate\s+d['\u2019]?[eé]ch[eé]ance\s*[:\s]+(\d{2}/\d{2}/\d{4})")
-RE_ANTELOPE_RATE = re.compile(r"[Tt]aux\s+EUR/USD\s+(?:de\s+)?([\d,\.]+)")
+RE_ANTELOPE_RATE = re.compile(r"[Tt]aux\s+EUR/USD\s+(?:de\s+)?(\d+[,\.]\d+)")
 # Strict amount pattern: 1-3 digits, optional thousands groups (space-separated), decimal, 2 cents
 # This avoids capturing "2026 251,05" as a single number
 # (?<!\d) = negative lookbehind ensures we don't start from middle of a year like "2025"
@@ -1021,10 +1021,12 @@ class PdfParser:
                 rate_match = RE_ANTELOPE_RATE.search(text)
                 if rate_match:
                     eur_usd_rate = _parse_amount(rate_match.group(1))
-                    if eur_usd_rate is not None and eur_usd_rate > 0:
+                    if eur_usd_rate is not None and 0.5 < eur_usd_rate < 2.0:
                         # Invert to get USD/EUR rate
                         result["exchange_rate"] = round(1 / eur_usd_rate, 6)
                         logger.info(f"[ANTELOPE] EUR/USD rate from PDF: {eur_usd_rate}, converted to USD/EUR: {result['exchange_rate']}")
+                    elif eur_usd_rate is not None:
+                        logger.warning(f"[ANTELOPE] Parsed EUR/USD rate {eur_usd_rate} from '{rate_match.group(0)}' is outside valid range (0.5-2.0), ignoring")
 
                 # Total EUR: Find the invoice total (NOT "Montant dû" which is amount remaining)
                 # The yellow box shows "Total" with the full invoice amount
