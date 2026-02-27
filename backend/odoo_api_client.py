@@ -561,6 +561,10 @@ class OdooAPIClient:
         """
         Check payment_state for specific invoice IDs in Odoo.
 
+        Uses payment_state as primary signal, with amount_residual as fallback
+        (handles cases where PayZen IPN was processed but payment_state wasn't
+        updated yet due to Odoo reconciliation delays).
+
         Args:
             odoo_ids: List of Odoo invoice IDs to check
 
@@ -576,17 +580,56 @@ class OdooAPIClient:
             'account.move',
             'search_read',
             [['id', 'in', odoo_ids]],
-            fields=['id', 'payment_state'],
+            fields=['id', 'payment_state', 'amount_residual', 'amount_total'],
         )
 
         logger.info(f"[ODOO-API] Odoo returned {len(invoices)} invoices")
         result = {}
+        still_unpaid_ids = []
         for inv in invoices:
             raw_state = inv.get('payment_state')
             mapped = self._map_payment_state(raw_state)
+
+            # Fallback: if payment_state says not_paid but amount_residual is 0,
+            # the invoice has been paid (reconciliation may lag behind)
+            amount_residual = float(inv.get('amount_residual', -1))
+            amount_total = float(inv.get('amount_total', 0))
+            if mapped == 'unpaid' and amount_total > 0 and abs(amount_residual) < 0.01:
+                logger.info(f"[ODOO-API] Invoice {inv['id']}: payment_state={raw_state!r} but amount_residual={amount_residual} (fully paid), overriding to 'paid'")
+                mapped = 'paid'
+
             result[inv['id']] = mapped
-            if mapped != 'unpaid':
+            if mapped == 'unpaid':
+                still_unpaid_ids.append(inv['id'])
+            else:
                 logger.info(f"[ODOO-API] Invoice {inv['id']}: payment_state={raw_state!r} -> {mapped}")
+
+        # Secondary check: for still-unpaid invoices, look for completed payment transactions
+        # This catches cases where PayZen processed the payment but Odoo hasn't reconciled yet
+        if still_unpaid_ids:
+            try:
+                transactions = self._execute(
+                    'payment.transaction',
+                    'search_read',
+                    [[
+                        ['invoice_ids', 'in', still_unpaid_ids],
+                        ['state', 'in', ['done', 'authorized']],
+                    ]],
+                    fields=['invoice_ids', 'state', 'reference'],
+                )
+                if transactions:
+                    # Collect all invoice IDs that have a completed transaction
+                    paid_by_tx = set()
+                    for tx in transactions:
+                        for inv_id in tx.get('invoice_ids', []):
+                            if inv_id in still_unpaid_ids:
+                                paid_by_tx.add(inv_id)
+                                logger.info(f"[ODOO-API] Invoice {inv_id}: found completed transaction {tx.get('reference')!r} (state={tx['state']}), overriding to 'paid'")
+
+                    for inv_id in paid_by_tx:
+                        result[inv_id] = 'paid'
+            except Exception as e:
+                logger.warning(f"[ODOO-API] Could not check payment transactions: {e}")
 
         return result
 
