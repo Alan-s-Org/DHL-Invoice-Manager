@@ -2320,17 +2320,19 @@ async def handle_payment_return(
         client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
         client.authenticate()
 
-        # 1. Check payment status — retry up to 3 times with delays
+        # 1. Check payment status — retry up to 5 times with increasing delays
         #    PayZen IPN may not have reached Odoo yet when user is redirected back
         odoo_status = None
-        for attempt in range(3):
+        delays = [2, 3, 4, 5]  # seconds between retries
+        for attempt in range(5):
             statuses = client.check_payment_status([invoice.odoo_id])
             odoo_status = statuses.get(invoice.odoo_id)
             if odoo_status and odoo_status not in ('unpaid',):
                 break
-            if attempt < 2:
-                logger.info(f"[PAYMENT-RETURN] Attempt {attempt+1}: status still '{odoo_status}', waiting 2s...")
-                await asyncio.sleep(2)
+            if attempt < 4:
+                delay = delays[attempt] if attempt < len(delays) else 5
+                logger.info(f"[PAYMENT-RETURN] Attempt {attempt+1}: status still '{odoo_status}', waiting {delay}s...")
+                await asyncio.sleep(delay)
 
         if odoo_status and odoo_status != invoice.status:
             old_status = invoice.status
