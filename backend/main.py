@@ -5343,18 +5343,15 @@ def get_accounting_summary(
     fret_regular_total = sum(float(f.amount or 0) for f in fret_regular)
     fret_credit_notes_total = sum(float(f.amount or 0) for f in fret_credit_notes)
 
-    # Add external FRET amounts from FDDQ invoices to FRET totals
+    # FRET total = regular invoices minus credit notes (no external FRET mixing)
     fddq_all = fddq_query.all()
-    external_fret_total = sum(float(f.external_fret_amount or 0) for f in fddq_all)
 
-    fret_amount_total = fret_regular_total - fret_credit_notes_total + external_fret_total
+    fret_amount_total = fret_regular_total - fret_credit_notes_total
 
     # For paid/unpaid: credit notes that are "paid" = refunds received (reduces net cash out)
     fret_regular_paid = sum(float(f.amount or 0) for f in fret_regular if f.status == "paid")
     fret_credit_notes_paid = sum(float(f.amount or 0) for f in fret_credit_notes if f.status == "paid")
-    # External FRET is considered "paid" when the FDDQ invoice is paid
-    external_fret_paid = sum(float(f.external_fret_amount or 0) for f in fddq_all if f.status == "paid")
-    fret_amount_paid = max(fret_regular_paid - fret_credit_notes_paid + external_fret_paid, 0)
+    fret_amount_paid = max(fret_regular_paid - fret_credit_notes_paid, 0)
 
     fret_amount_unpaid = max(fret_amount_total - fret_amount_paid, 0)
 
@@ -5390,9 +5387,7 @@ def get_accounting_summary(
             "paid_amount": float(fret_amount_paid),
             "unpaid_amount": float(fret_amount_unpaid),
             "credit_notes_count": fret_credit_notes_count,
-            "credit_notes_amount": float(fret_credit_notes_total),
-            "external_fret_amount": float(external_fret_total),
-            "external_fret_paid": float(external_fret_paid)
+            "credit_notes_amount": float(fret_credit_notes_total)
         },
         "fddq": {
             "total_count": fddq_total,
@@ -5467,26 +5462,16 @@ def get_monthly_breakdown(
             fddq_total = sum(float(f.amount or 0) for f in fddq_invoices)
             fddq_paid = sum(float(f.amount or 0) for f in fddq_invoices if f.status == "paid")
 
-            # External FRET from FDDQ invoices (added to FRET totals)
-            external_fret = sum(float(f.external_fret_amount or 0) for f in fddq_invoices)
-            external_fret_paid_amt = sum(float(f.external_fret_amount or 0) for f in fddq_invoices if f.status == "paid")
-
-            # Total FRET includes external FRET
-            fret_total_with_external = fret_total + external_fret
-            fret_paid_with_external = fret_paid + external_fret_paid_amt
-
             months.append({
                 "month": month,
                 "year": yr,
                 "fret": {
                     "count": len(fret_regular),
-                    "total": fret_total_with_external,
-                    "paid": fret_paid_with_external,
-                    "unpaid": max(fret_total_with_external - fret_paid_with_external, 0),
+                    "total": fret_total,
+                    "paid": fret_paid,
+                    "unpaid": max(fret_total - fret_paid, 0),
                     "credit_notes_count": len(fret_credit_notes),
-                    "credit_notes_amount": fret_credit_notes_total,
-                    "external_fret_amount": external_fret,
-                    "external_fret_paid": external_fret_paid_amt
+                    "credit_notes_amount": fret_credit_notes_total
                 },
                 "fddq": {
                     "count": len(fddq_invoices),
@@ -5494,9 +5479,9 @@ def get_monthly_breakdown(
                     "paid": fddq_paid,
                     "unpaid": max(fddq_total - fddq_paid, 0)
                 },
-                "combined_total": fret_total_with_external + fddq_total,
-                "combined_paid": min(fret_paid_with_external + fddq_paid, fret_total_with_external + fddq_total),
-                "fret_total": fret_total_with_external,
+                "combined_total": fret_total + fddq_total,
+                "combined_paid": min(fret_paid + fddq_paid, fret_total + fddq_total),
+                "fret_total": fret_total,
                 "fddq_total": fddq_total
             })
 
@@ -5538,26 +5523,16 @@ def get_monthly_breakdown(
             fddq_total = sum(float(f.amount or 0) for f in fddq_invoices)
             fddq_paid = sum(float(f.amount or 0) for f in fddq_invoices if f.status == "paid")
 
-            # External FRET from FDDQ invoices (added to FRET totals)
-            external_fret = sum(float(f.external_fret_amount or 0) for f in fddq_invoices)
-            external_fret_paid_amt = sum(float(f.external_fret_amount or 0) for f in fddq_invoices if f.status == "paid")
-
-            # Total FRET includes external FRET
-            fret_total_with_external = fret_total + external_fret
-            fret_paid_with_external = fret_paid + external_fret_paid_amt
-
             months.append({
                 "month": month,
                 "year": year,
                 "fret": {
                     "count": len(fret_regular),
-                    "total": fret_total_with_external,
-                    "paid": fret_paid_with_external,
-                    "unpaid": max(fret_total_with_external - fret_paid_with_external, 0),
+                    "total": fret_total,
+                    "paid": fret_paid,
+                    "unpaid": max(fret_total - fret_paid, 0),
                     "credit_notes_count": len(fret_credit_notes),
-                    "credit_notes_amount": fret_credit_notes_total,
-                    "external_fret_amount": external_fret,
-                    "external_fret_paid": external_fret_paid_amt
+                    "credit_notes_amount": fret_credit_notes_total
                 },
                 "fddq": {
                     "count": len(fddq_invoices),
@@ -5565,9 +5540,9 @@ def get_monthly_breakdown(
                     "paid": fddq_paid,
                     "unpaid": max(fddq_total - fddq_paid, 0)
                 },
-                "combined_total": fret_total_with_external + fddq_total,
-                "combined_paid": min(fret_paid_with_external + fddq_paid, fret_total_with_external + fddq_total),
-                "fret_total": fret_total_with_external,
+                "combined_total": fret_total + fddq_total,
+                "combined_paid": min(fret_paid + fddq_paid, fret_total + fddq_total),
+                "fret_total": fret_total,
                 "fddq_total": fddq_total
             })
 
