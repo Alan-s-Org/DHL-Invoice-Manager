@@ -90,7 +90,7 @@ class FretInvoice(Base):
     sequence_number = Column(String(50), index=True)  # ex: SBHR000009080 - links to OB
     invoice_date = Column(Date)
     due_date = Column(Date)
-    amount = Column(Numeric(10, 2))  # Total TTC in EUR (negative for credit notes)
+    amount = Column(Numeric(10, 2))  # Total TTC in EUR (positive, even for credit notes/avoirs RDHL)
     amount_usd = Column(Numeric(10, 2))  # Original amount in USD (from OB)
     amount_untaxed = Column(Numeric(10, 2))  # Total HT
     amount_tax = Column(Numeric(10, 2))  # TVA
