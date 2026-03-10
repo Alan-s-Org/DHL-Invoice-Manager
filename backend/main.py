@@ -5349,14 +5349,13 @@ def get_accounting_summary(
 
     fret_amount_total = fret_regular_total - fret_credit_notes_total + external_fret_total
 
-    # For paid/unpaid: credit notes reduce the total obligation, not the paid amount.
-    # "Paid" = what has actually been paid toward regular invoices + external FRET.
+    # For paid/unpaid: credit notes that are "paid" = refunds received (reduces net cash out)
     fret_regular_paid = sum(float(f.amount or 0) for f in fret_regular if f.status == "paid")
+    fret_credit_notes_paid = sum(float(f.amount or 0) for f in fret_credit_notes if f.status == "paid")
     # External FRET is considered "paid" when the FDDQ invoice is paid
     external_fret_paid = sum(float(f.external_fret_amount or 0) for f in fddq_all if f.status == "paid")
-    fret_amount_paid = fret_regular_paid + external_fret_paid
+    fret_amount_paid = max(fret_regular_paid - fret_credit_notes_paid + external_fret_paid, 0)
 
-    # Unpaid = net obligation minus what's been paid (clamped to 0)
     fret_amount_unpaid = max(fret_amount_total - fret_amount_paid, 0)
 
     # FDDQ totals (using fddq_all already fetched above)
@@ -5365,7 +5364,7 @@ def get_accounting_summary(
     fddq_unpaid = len([f for f in fddq_all if f.status != "paid"])
     fddq_amount_total = sum(float(f.amount or 0) for f in fddq_all)
     fddq_amount_paid = sum(float(f.amount or 0) for f in fddq_all if f.status == "paid")
-    fddq_amount_unpaid = float(fddq_amount_total) - float(fddq_amount_paid)
+    fddq_amount_unpaid = max(float(fddq_amount_total) - float(fddq_amount_paid), 0)
 
     # Overdue invoices (due date passed, not paid) - exclude credit notes
     today = datetime.now().date()
@@ -5455,9 +5454,9 @@ def get_monthly_breakdown(
             fret_credit_notes_total = sum(float(f.amount or 0) for f in fret_credit_notes)
             fret_total = fret_regular_total - fret_credit_notes_total
 
-            # Credit notes reduce the total, not the paid amount
             fret_regular_paid = sum(float(f.amount or 0) for f in fret_regular if f.status == "paid")
-            fret_paid = fret_regular_paid
+            fret_credit_notes_paid = sum(float(f.amount or 0) for f in fret_credit_notes if f.status == "paid")
+            fret_paid = max(fret_regular_paid - fret_credit_notes_paid, 0)
 
             # FDDQ for this month
             fddq_invoices = db.query(FddqInvoice).filter(
@@ -5526,9 +5525,9 @@ def get_monthly_breakdown(
             fret_credit_notes_total = sum(float(f.amount or 0) for f in fret_credit_notes)
             fret_total = fret_regular_total - fret_credit_notes_total
 
-            # Credit notes reduce the total, not the paid amount
             fret_regular_paid = sum(float(f.amount or 0) for f in fret_regular if f.status == "paid")
-            fret_paid = fret_regular_paid
+            fret_credit_notes_paid = sum(float(f.amount or 0) for f in fret_credit_notes if f.status == "paid")
+            fret_paid = max(fret_regular_paid - fret_credit_notes_paid, 0)
 
             # FDDQ for this month
             fddq_invoices = db.query(FddqInvoice).filter(
