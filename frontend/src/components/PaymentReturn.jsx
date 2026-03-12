@@ -43,10 +43,23 @@ function PaymentReturn() {
 
         if (data.status === 'paid') {
           setStatus('success')
+          invalidateAll()
+          // Redirect after showing success message
+          setTimeout(() => {
+            navigate(`/${invoiceType}/${invoiceId}`)
+          }, 3000)
         } else {
-          // Status not yet 'paid' — try a separate payment refresh after a short delay
+          // Status not yet 'paid' — retry payment refresh with increasing delays
+          // Odoo reconciliation can be delayed, so we retry multiple times
           setStatus('pending')
-          setTimeout(async () => {
+          invalidateAll()
+
+          const retryDelays = [5000, 8000, 12000] // 5s, 8s, 12s (~25s total)
+          let resolved = false
+
+          for (let i = 0; i < retryDelays.length; i++) {
+            if (resolved) break
+            await new Promise(r => setTimeout(r, retryDelays[i]))
             try {
               const res = await refreshPaymentStatus()
               if (res.updated?.length > 0) {
@@ -56,19 +69,18 @@ function PaymentReturn() {
                 if (updated && updated.new_status === 'paid') {
                   setStatus('success')
                   setResult(prev => ({ ...prev, status: 'paid' }))
+                  resolved = true
                 }
                 invalidateAll()
               }
             } catch {}
-          }, 3000)
+          }
+
+          // Redirect after retries complete (or immediately if resolved)
+          setTimeout(() => {
+            navigate(`/${invoiceType}/${invoiceId}`)
+          }, resolved ? 2000 : 3000)
         }
-
-        invalidateAll()
-
-        // Auto-redirect to invoice detail after 5 seconds (gives time for retry)
-        setTimeout(() => {
-          navigate(`/${invoiceType}/${invoiceId}`)
-        }, 5000)
       } catch (e) {
         console.error('[PaymentReturn] Error:', e)
         setStatus('error')
