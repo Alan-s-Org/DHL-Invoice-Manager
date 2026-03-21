@@ -730,6 +730,45 @@ function Tracking() {
             </div>
           )}
 
+          {/* Delivery Date Change Log */}
+          {expandedDetail.delivery_date_logs?.length > 1 && (
+            <div className="bg-white p-4 rounded border border-amber-200 bg-amber-50/30">
+              <h4 className="font-medium text-sm mb-3">
+                Historique des dates de livraison estimees
+                {expandedDetail.delivery_date_logs.length > 1 && (
+                  <span className="ml-2 text-xs font-normal text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">
+                    {expandedDetail.delivery_date_logs.length - 1} report{expandedDetail.delivery_date_logs.length > 2 ? 's' : ''}
+                  </span>
+                )}
+              </h4>
+              <div className="space-y-2">
+                {expandedDetail.delivery_date_logs.map((log, idx) => {
+                  const isDelay = log.previous_date && log.new_date > log.previous_date
+                  const isFirst = idx === 0
+                  return (
+                    <div key={log.id} className={`flex items-center gap-3 text-sm p-2 rounded ${isFirst ? 'bg-white' : isDelay ? 'bg-red-50' : 'bg-green-50'}`}>
+                      <span className="text-xs text-gray-400 w-28 shrink-0">
+                        {formatDateTime(log.recorded_at)}
+                      </span>
+                      {isFirst ? (
+                        <span className="text-gray-700">
+                          Date initiale: <span className="font-medium">{formatDate(log.new_date)}</span>
+                          <span className="text-xs text-gray-400 ml-1">({log.source === 'receipt_pdf' ? 'recu PDF' : log.source})</span>
+                        </span>
+                      ) : (
+                        <span className={isDelay ? 'text-red-700' : 'text-green-700'}>
+                          {formatDate(log.previous_date)} {' \u2192 '} <span className="font-medium">{formatDate(log.new_date)}</span>
+                          {isDelay && ' (retard)'}
+                          <span className="text-xs text-gray-400 ml-1">({log.source === 'dhl_api' ? 'DHL API' : log.source === 'ship24_api' ? 'Ship24' : log.source})</span>
+                        </span>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Tracking Events */}
           {expandedDetail.events?.length > 0 && (
             <div className="bg-white p-4 rounded border">

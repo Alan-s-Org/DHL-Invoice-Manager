@@ -6337,6 +6337,18 @@ async def get_tracked_shipment(request: Request, tracking_id: int, db: Session =
             "status": tracked.fret_invoice.status,
         }
 
+    # Delivery date change log
+    date_logs = [
+        {
+            "id": log.id,
+            "previous_date": log.previous_date.isoformat() if log.previous_date else None,
+            "new_date": log.new_date.isoformat() if log.new_date else None,
+            "source": log.source,
+            "recorded_at": log.recorded_at.isoformat() if log.recorded_at else None,
+        }
+        for log in tracked.delivery_date_logs
+    ]
+
     return {
         "id": tracked.id,
         "awb_number": tracked.awb_number,
@@ -6369,6 +6381,7 @@ async def get_tracked_shipment(request: Request, tracking_id: int, db: Session =
         "created_at": tracked.created_at.isoformat() if tracked.created_at else None,
         "receipt_pdf_path": tracked.receipt_pdf_path,
         "events": events,
+        "delivery_date_logs": date_logs,
     }
 
 
@@ -6717,6 +6730,18 @@ async def import_tracking_from_receipt(
         db.add(tracked)
         db.commit()
         db.refresh(tracked)
+
+        # Log the initial estimated delivery date from receipt
+        if tracked.estimated_delivery:
+            from .models import DeliveryDateLog
+            date_log = DeliveryDateLog(
+                tracked_shipment_id=tracked.id,
+                previous_date=None,
+                new_date=tracked.estimated_delivery,
+                source='receipt_pdf',
+            )
+            db.add(date_log)
+            db.commit()
 
         # Create corresponding Shipment record for outgoing
         existing_shipment = db.query(Shipment).filter(
