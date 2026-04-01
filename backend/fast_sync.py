@@ -267,8 +267,16 @@ async def fast_sync_fret(
         existing = query.first()
 
         if existing:
+            # Backfill odoo_id if missing
+            if not existing.odoo_id and inv_data.get("odoo_id"):
+                existing.odoo_id = inv_data["odoo_id"]
             # Update status from Odoo
             existing.odoo_status = inv_data.get("status")
+            odoo_mapped_status = inv_data.get("status") or "unpaid"
+            if odoo_mapped_status == 'paid':
+                existing.status = 'paid'
+            elif existing.status != 'paid':
+                existing.status = odoo_mapped_status
             if inv_data.get("invoice_date"):
                 existing.invoice_date = inv_data.get("invoice_date")
             if inv_data.get("due_date"):
@@ -552,8 +560,16 @@ async def fast_sync_fddq(
         existing = query.first()
 
         if existing:
+            # Backfill odoo_id if missing
+            if not existing.odoo_id and inv_data.get("odoo_id"):
+                existing.odoo_id = inv_data["odoo_id"]
             # Update status from Odoo
             existing.odoo_status = inv_data.get("status")
+            odoo_mapped_status = inv_data.get("status") or "unpaid"
+            if odoo_mapped_status == 'paid':
+                existing.status = 'paid'
+            elif existing.status != 'paid':
+                existing.status = odoo_mapped_status
             if inv_data.get("invoice_date"):
                 existing.invoice_date = inv_data.get("invoice_date")
             if inv_data.get("due_date"):

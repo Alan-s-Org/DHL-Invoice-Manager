@@ -109,7 +109,12 @@ class OdooAPIClient:
             List of invoice dictionaries
         """
         # Build domain filter
-        domain = []
+        domain = [
+            # Only posted (confirmed) invoices — exclude drafts and cancelled
+            ['state', '=', 'posted'],
+            # Only customer invoices and credit notes — exclude vendor bills, journal entries
+            ['move_type', 'in', ['out_invoice', 'out_refund']],
+        ]
 
         # Filter by invoice type based on name pattern
         if invoice_type == "fret":
@@ -161,6 +166,49 @@ class OdooAPIClient:
                 'odoo_status': inv.get('payment_state'),
             })
 
+        return result
+
+    def lookup_invoices_by_name(self, invoice_numbers: List[str]) -> Dict[str, Dict]:
+        """
+        Look up invoices in Odoo by their name (invoice number).
+        Used to backfill odoo_id for invoices that were imported from PDFs.
+
+        Args:
+            invoice_numbers: List of invoice number strings (e.g. ['DHL25-01-001', 'FDDQ-123'])
+
+        Returns:
+            Dict mapping invoice_number -> {'odoo_id': int, 'status': str, 'odoo_status': str}
+        """
+        if not invoice_numbers:
+            return {}
+
+        # Build OR domain: name = X OR name = Y OR ...
+        domain = [
+            ['state', '=', 'posted'],
+            ['move_type', 'in', ['out_invoice', 'out_refund']],
+        ]
+        if len(invoice_numbers) == 1:
+            domain.append(['name', '=', invoice_numbers[0]])
+        else:
+            or_parts = ['|'] * (len(invoice_numbers) - 1)
+            for name in invoice_numbers:
+                or_parts.append(['name', '=', name])
+            domain = domain + or_parts
+
+        invoices = self._execute(
+            'account.move', 'search_read', domain,
+            fields=['id', 'name', 'payment_state'],
+        )
+
+        result = {}
+        for inv in invoices:
+            result[inv['name']] = {
+                'odoo_id': inv['id'],
+                'status': self._map_payment_state(inv.get('payment_state')),
+                'odoo_status': inv.get('payment_state'),
+            }
+
+        logger.info(f"[ODOO-API] Looked up {len(invoice_numbers)} invoice names, found {len(result)} in Odoo")
         return result
 
     def get_invoice_attachments(self, invoice_id: int) -> List[Dict[str, Any]]:
@@ -526,32 +574,11 @@ class OdooAPIClient:
             redirect_form_html = result.get('redirect_form_html')
 
             if redirect_form_html:
-                # CRITICAL: Ensure the PayZen form's return URLs go through Odoo,
-                # not directly to our app.  If Odoo used our landing_route as
-                # vads_url_return, PayZen would redirect the user directly to our
-                # app, bypassing Odoo's payment processing — Odoo would never
-                # learn the payment succeeded (only IPN, which can be delayed/fail).
-                #
-                # Fix: for any vads_url_* fields that point to our app, replace with
-                # Odoo's payment return controller so the flow is:
-                #   PayZen → Odoo (processes payment) → our app (landing_route).
-                if app_return_url:
-                    import html as html_mod
-                    odoo_return_url = f"{self.url}/payment/payzen/return"
-                    # Check both raw and HTML-escaped versions of the app URL
-                    escaped_app_url = html_mod.escape(app_return_url)
-                    for vads_field in ['vads_url_return', 'vads_url_success', 'vads_url_refused', 'vads_url_cancel', 'vads_url_error']:
-                        for url_variant in [app_return_url, escaped_app_url]:
-                            # Match: name="vads_url_return" value="https://our-app/..."
-                            old = f'name="{vads_field}" value="{url_variant}"'
-                            new = f'name="{vads_field}" value="{odoo_return_url}"'
-                            if old in redirect_form_html:
-                                redirect_form_html = redirect_form_html.replace(old, new)
-                                logger.info(f"[ODOO-API] Fixed {vads_field}: app URL -> {odoo_return_url}")
-                    # Also log what the form contains for debugging
-                    vads_return_match = re.search(r'name="vads_url_return"\s*value="([^"]*)"', redirect_form_html)
-                    if vads_return_match:
-                        logger.info(f"[ODOO-API] PayZen vads_url_return = {vads_return_match.group(1)}")
+                # Log the vads_url_return for debugging (Odoo handles PayZen return
+                # processing via its own controller, then redirects to our landing_route)
+                vads_return_match = re.search(r'name="vads_url_return"\s*value="([^"]*)"', redirect_form_html)
+                if vads_return_match:
+                    logger.info(f"[ODOO-API] PayZen vads_url_return = {vads_return_match.group(1)}")
 
                 logger.info(f"[ODOO-API] Got PayZen redirect form ({len(redirect_form_html)} chars)")
                 return {'redirect_form_html': redirect_form_html}
@@ -907,4 +934,10 @@ class AsyncOdooAPIClient:
         return await self._loop.run_in_executor(
             None,
             lambda: self._client.check_payment_status(odoo_ids)
+        )
+
+    async def lookup_invoices_by_name(self, invoice_numbers: List[str]) -> Dict[str, Dict]:
+        return await self._loop.run_in_executor(
+            None,
+            lambda: self._client.lookup_invoices_by_name(invoice_numbers)
         )
