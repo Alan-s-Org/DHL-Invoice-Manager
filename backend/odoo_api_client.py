@@ -526,6 +526,33 @@ class OdooAPIClient:
             redirect_form_html = result.get('redirect_form_html')
 
             if redirect_form_html:
+                # CRITICAL: Ensure the PayZen form's return URLs go through Odoo,
+                # not directly to our app.  If Odoo used our landing_route as
+                # vads_url_return, PayZen would redirect the user directly to our
+                # app, bypassing Odoo's payment processing — Odoo would never
+                # learn the payment succeeded (only IPN, which can be delayed/fail).
+                #
+                # Fix: for any vads_url_* fields that point to our app, replace with
+                # Odoo's payment return controller so the flow is:
+                #   PayZen → Odoo (processes payment) → our app (landing_route).
+                if app_return_url:
+                    import html as html_mod
+                    odoo_return_url = f"{self.url}/payment/payzen/return"
+                    # Check both raw and HTML-escaped versions of the app URL
+                    escaped_app_url = html_mod.escape(app_return_url)
+                    for vads_field in ['vads_url_return', 'vads_url_success', 'vads_url_refused', 'vads_url_cancel', 'vads_url_error']:
+                        for url_variant in [app_return_url, escaped_app_url]:
+                            # Match: name="vads_url_return" value="https://our-app/..."
+                            old = f'name="{vads_field}" value="{url_variant}"'
+                            new = f'name="{vads_field}" value="{odoo_return_url}"'
+                            if old in redirect_form_html:
+                                redirect_form_html = redirect_form_html.replace(old, new)
+                                logger.info(f"[ODOO-API] Fixed {vads_field}: app URL -> {odoo_return_url}")
+                    # Also log what the form contains for debugging
+                    vads_return_match = re.search(r'name="vads_url_return"\s*value="([^"]*)"', redirect_form_html)
+                    if vads_return_match:
+                        logger.info(f"[ODOO-API] PayZen vads_url_return = {vads_return_match.group(1)}")
+
                 logger.info(f"[ODOO-API] Got PayZen redirect form ({len(redirect_form_html)} chars)")
                 return {'redirect_form_html': redirect_form_html}
 

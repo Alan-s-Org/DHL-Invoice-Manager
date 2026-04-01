@@ -142,6 +142,10 @@ async def api_sync_invoices(
                     existing = query.first()
 
                     if existing:
+                        # Ensure odoo_id is set (may be missing from older imports)
+                        if not existing.odoo_id and inv_data.get("odoo_id"):
+                            existing.odoo_id = inv_data["odoo_id"]
+
                         # Update status from Odoo
                         existing.odoo_status = inv_data.get("odoo_status")
                         # Recompute effective status (payment proof overrides Odoo)
@@ -289,6 +293,10 @@ async def api_sync_invoices(
                     existing = query.first()
 
                     if existing:
+                        # Ensure odoo_id is set (may be missing from older imports)
+                        if not existing.odoo_id and inv_data.get("odoo_id"):
+                            existing.odoo_id = inv_data["odoo_id"]
+
                         # Update status from Odoo
                         existing.odoo_status = inv_data.get("odoo_status")
                         # Recompute effective status (payment proof overrides Odoo)
