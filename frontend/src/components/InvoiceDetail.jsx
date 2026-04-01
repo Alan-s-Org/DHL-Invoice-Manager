@@ -34,11 +34,12 @@ function InvoiceDetail() {
   })
 
   // Refresh payment status from Odoo on mount and when window regains focus
+  // Uses per-invoice check (fast, includes transaction fallback + odoo_id backfill)
   useEffect(() => {
     const doRefresh = () => {
-      refreshPaymentStatus()
+      checkInvoiceOdooStatus('fret', id)
         .then((res) => {
-          if (res.updated?.length > 0) {
+          if (res.updated || res.new_status === 'paid') {
             queryClient.invalidateQueries({ queryKey: ['fret-invoice', id] })
             queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
           }
