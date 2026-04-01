@@ -760,7 +760,7 @@ class OdooAPIClient:
         return result
 
     @staticmethod
-    def _map_payment_state(state: str) -> str:
+    def _map_payment_state(state) -> str:
         """Map Odoo payment state to our status."""
         mapping = {
             'paid': 'paid',
@@ -769,7 +769,11 @@ class OdooAPIClient:
             'partial': 'partial',
             'reversed': 'reversed',
         }
-        return mapping.get(state, 'unpaid')
+        result = mapping.get(state)
+        if result is None:
+            logger.warning(f"[ODOO-API] Unmapped payment_state: {state!r} — defaulting to 'unpaid'")
+            return 'unpaid'
+        return result
 
     def get_payment_transactions(self, invoice_id: int) -> List[Dict]:
         """

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { refreshPaymentStatus } from '../api'
+import { refreshPaymentStatus, checkInvoiceOdooStatus } from '../api'
 
 const API_BASE = '/api'
 
@@ -44,39 +44,40 @@ function PaymentReturn() {
         if (data.status === 'paid') {
           setStatus('success')
           invalidateAll()
-          // Redirect after showing success message
           setTimeout(() => {
             navigate(`/${invoiceType}/${invoiceId}`)
           }, 3000)
         } else {
-          // Status not yet 'paid' — retry payment refresh with increasing delays
-          // Odoo reconciliation can be delayed, so we retry multiple times
+          // Status not yet 'paid' — use per-invoice check (backfills odoo_id + checks Odoo directly)
           setStatus('pending')
           invalidateAll()
 
-          const retryDelays = [5000, 8000, 12000] // 5s, 8s, 12s (~25s total)
+          const retryDelays = [3000, 5000, 8000]
           let resolved = false
 
           for (let i = 0; i < retryDelays.length; i++) {
             if (resolved) break
             await new Promise(r => setTimeout(r, retryDelays[i]))
             try {
-              const res = await refreshPaymentStatus()
-              if (res.updated?.length > 0) {
-                const updated = res.updated.find(
-                  u => u.type === invoiceType && String(u.id) === String(invoiceId)
-                )
-                if (updated && updated.new_status === 'paid') {
-                  setStatus('success')
-                  setResult(prev => ({ ...prev, status: 'paid' }))
-                  resolved = true
-                }
+              // Direct per-invoice check — more reliable than global refresh
+              const res = await checkInvoiceOdooStatus(invoiceType, invoiceId)
+              if (res.new_status === 'paid' || res.updated) {
+                setStatus('success')
+                setResult(prev => ({ ...prev, status: 'paid' }))
+                resolved = true
                 invalidateAll()
               }
             } catch {}
           }
 
-          // Redirect after retries complete (or immediately if resolved)
+          // Last resort: try global refresh
+          if (!resolved) {
+            try {
+              await refreshPaymentStatus()
+              invalidateAll()
+            } catch {}
+          }
+
           setTimeout(() => {
             navigate(`/${invoiceType}/${invoiceId}`)
           }, resolved ? 2000 : 3000)

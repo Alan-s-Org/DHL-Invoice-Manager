@@ -2257,6 +2257,152 @@ async def refresh_payment_status(
     return {"updated": updated}
 
 
+@app.post("/api/invoices/{invoice_type}/{invoice_id}/check-odoo-status")
+async def check_invoice_odoo_status(
+    invoice_type: str,
+    invoice_id: int,
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    Check and update the payment status of a single invoice directly from Odoo.
+    Returns full diagnostic info about what Odoo returns.
+    Also backfills odoo_id if missing (by looking up invoice number in Odoo).
+    """
+    from .odoo_api_client import OdooAPIClient
+
+    if invoice_type not in ("fret", "fddq"):
+        raise HTTPException(status_code=400, detail="Invalid invoice type")
+
+    if invoice_type == "fret":
+        invoice = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
+    else:
+        invoice = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    # Get Odoo credentials
+    odoo_url = None
+    odoo_username = None
+    odoo_password = None
+
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_url = user.odoo_url
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+        else:
+            raise HTTPException(status_code=401, detail="Authentication required")
+    else:
+        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+        odoo_username = os.getenv("ODOO_USER")
+        odoo_password = os.getenv("ODOO_PASSWORD")
+
+    if not odoo_username or not odoo_password:
+        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+
+    try:
+        client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
+        client.authenticate()
+    except Exception as e:
+        logger.error(f"[CHECK-STATUS] Odoo auth failed: {e}")
+        raise HTTPException(status_code=502, detail="Could not connect to Odoo")
+
+    result = {
+        "invoice_number": invoice.invoice_number,
+        "db_status": invoice.status,
+        "db_odoo_status": invoice.odoo_status,
+        "db_odoo_id": invoice.odoo_id,
+        "odoo_response": None,
+        "mapped_status": None,
+        "updated": False,
+    }
+
+    # Backfill odoo_id if missing
+    if not invoice.odoo_id:
+        logger.info(f"[CHECK-STATUS] {invoice.invoice_number}: no odoo_id, looking up by name...")
+        try:
+            lookup = client.lookup_invoices_by_name([invoice.invoice_number])
+            odoo_data = lookup.get(invoice.invoice_number)
+            if odoo_data:
+                invoice.odoo_id = odoo_data['odoo_id']
+                invoice.odoo_status = odoo_data.get('odoo_status')
+                db.commit()
+                result["db_odoo_id"] = invoice.odoo_id
+                logger.info(f"[CHECK-STATUS] {invoice.invoice_number}: backfilled odoo_id={invoice.odoo_id}")
+            else:
+                logger.warning(f"[CHECK-STATUS] {invoice.invoice_number}: not found in Odoo by name")
+                result["error"] = "Invoice not found in Odoo (by name lookup)"
+                return result
+        except Exception as e:
+            logger.error(f"[CHECK-STATUS] Lookup failed: {e}")
+            result["error"] = f"Odoo lookup failed: {str(e)}"
+            return result
+
+    # Query Odoo for full invoice details
+    try:
+        invoices = client._execute(
+            'account.move', 'search_read',
+            [['id', '=', invoice.odoo_id]],
+            fields=['id', 'name', 'payment_state', 'state', 'amount_residual',
+                    'amount_total', 'amount_untaxed', 'amount_tax'],
+        )
+
+        if not invoices:
+            logger.warning(f"[CHECK-STATUS] odoo_id={invoice.odoo_id} not found in Odoo")
+            result["error"] = f"odoo_id={invoice.odoo_id} not found in Odoo"
+            return result
+
+        odoo_inv = invoices[0]
+        raw_state = odoo_inv.get('payment_state')
+        mapped = client._map_payment_state(raw_state)
+
+        logger.info(f"[CHECK-STATUS] {invoice.invoice_number} (odoo_id={invoice.odoo_id}): "
+                     f"payment_state={raw_state!r}, state={odoo_inv.get('state')!r}, "
+                     f"amount_residual={odoo_inv.get('amount_residual')}, "
+                     f"amount_total={odoo_inv.get('amount_total')} -> mapped={mapped!r}")
+
+        result["odoo_response"] = {
+            "payment_state": raw_state,
+            "state": odoo_inv.get('state'),
+            "amount_residual": odoo_inv.get('amount_residual'),
+            "amount_total": odoo_inv.get('amount_total'),
+            "amount_untaxed": odoo_inv.get('amount_untaxed'),
+            "amount_tax": odoo_inv.get('amount_tax'),
+            "name": odoo_inv.get('name'),
+        }
+        result["mapped_status"] = mapped
+
+        # Also use check_payment_status for full fallback logic
+        full_check = client.check_payment_status([invoice.odoo_id])
+        full_status = full_check.get(invoice.odoo_id)
+        result["full_check_status"] = full_status
+
+        # Use the most authoritative status (full check has fallback logic)
+        effective_status = full_status or mapped
+
+        # Update DB if status changed
+        old_status = invoice.status
+        if effective_status and effective_status != old_status:
+            invoice.odoo_status = raw_state
+            invoice.status = effective_status
+            db.commit()
+            result["updated"] = True
+            result["new_status"] = effective_status
+            logger.info(f"[CHECK-STATUS] Updated {invoice.invoice_number}: {old_status} -> {effective_status}")
+        else:
+            result["new_status"] = old_status
+
+    except Exception as e:
+        logger.error(f"[CHECK-STATUS] Error checking Odoo: {e}")
+        result["error"] = str(e)
+
+    return result
+
+
 @app.post("/api/payment-return")
 async def handle_payment_return(
     request: Request,
@@ -2288,9 +2434,6 @@ async def handle_payment_return(
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    if not invoice.odoo_id:
-        return {"status": invoice.status or "unpaid", "receipt_saved": False}
-
     # Get Odoo credentials
     odoo_url = None
     odoo_username = None
@@ -2315,6 +2458,29 @@ async def handle_payment_return(
 
     receipt_saved = False
     new_status = invoice.status or "unpaid"
+
+    # Backfill odoo_id if missing — look up by invoice number in Odoo
+    if not invoice.odoo_id:
+        logger.info(f"[PAYMENT-RETURN] {invoice.invoice_number}: no odoo_id, attempting lookup by name...")
+        try:
+            client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
+            client.authenticate()
+            lookup = client.lookup_invoices_by_name([invoice.invoice_number])
+            odoo_data = lookup.get(invoice.invoice_number)
+            if odoo_data:
+                invoice.odoo_id = odoo_data['odoo_id']
+                invoice.odoo_status = odoo_data.get('odoo_status')
+                if odoo_data.get('status') == 'paid':
+                    invoice.status = 'paid'
+                    new_status = 'paid'
+                db.commit()
+                logger.info(f"[PAYMENT-RETURN] {invoice.invoice_number}: backfilled odoo_id={invoice.odoo_id}, status={odoo_data.get('status')}")
+            else:
+                logger.warning(f"[PAYMENT-RETURN] {invoice.invoice_number}: not found in Odoo by name")
+                return {"status": new_status, "receipt_saved": False}
+        except Exception as e:
+            logger.error(f"[PAYMENT-RETURN] odoo_id backfill failed: {e}")
+            return {"status": new_status, "receipt_saved": False}
 
     try:
         client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
