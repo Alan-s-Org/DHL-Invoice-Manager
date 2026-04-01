@@ -681,10 +681,10 @@ class OdooAPIClient:
                 transactions = self._execute(
                     'payment.transaction',
                     'search_read',
-                    [[
+                    [
                         ['invoice_ids', 'in', still_unpaid_ids],
                         ['state', 'in', ['done', 'authorized']],
-                    ]],
+                    ],
                     fields=['invoice_ids', 'state', 'reference'],
                 )
                 logger.info(f"[ODOO-API] payment.transaction search by invoice_ids: found {len(transactions)} transaction(s)")
@@ -715,7 +715,7 @@ class OdooAPIClient:
                     ref_transactions = self._execute(
                         'payment.transaction',
                         'search_read',
-                        [ref_domain],
+                        ref_domain,
                         fields=['invoice_ids', 'state', 'reference', 'amount'],
                     )
                     logger.info(f"[ODOO-API] payment.transaction search by reference: found {len(ref_transactions)} transaction(s)")
@@ -736,10 +736,10 @@ class OdooAPIClient:
                     payments = self._execute(
                         'account.payment',
                         'search_read',
-                        [[
+                        [
                             ['reconciled_invoice_ids', 'in', remaining_unpaid],
                             ['state', 'in', ['posted', 'sent', 'reconciled']],
-                        ]],
+                        ],
                         fields=['reconciled_invoice_ids', 'state', 'amount'],
                     )
                     logger.info(f"[ODOO-API] account.payment search: found {len(payments)} payment(s)")
@@ -787,10 +787,10 @@ class OdooAPIClient:
             transactions = self._execute(
                 'payment.transaction',
                 'search_read',
-                [[
+                [
                     ['invoice_ids', 'in', [invoice_id]],
                     ['state', 'in', ['done', 'authorized']],
-                ]],
+                ],
                 fields=[
                     'reference', 'provider_reference', 'amount',
                     'currency_id', 'state', 'date', 'provider_id',
@@ -820,11 +820,11 @@ class OdooAPIClient:
             attachments = self._execute(
                 'ir.attachment',
                 'search_read',
-                [[
+                [
                     ['res_model', '=', 'payment.transaction'],
                     ['res_id', '=', transaction_id],
                     ['mimetype', 'like', 'pdf'],
-                ]],
+                ],
                 fields=['name', 'datas', 'mimetype'],
             )
 
@@ -843,11 +843,11 @@ class OdooAPIClient:
                 pay_attachments = self._execute(
                     'ir.attachment',
                     'search_read',
-                    [[
+                    [
                         ['res_model', '=', 'account.payment'],
                         ['res_id', '=', payment['id']],
                         ['mimetype', 'like', 'pdf'],
-                    ]],
+                    ],
                     fields=['name', 'datas', 'mimetype'],
                 )
                 if pay_attachments:
@@ -858,11 +858,11 @@ class OdooAPIClient:
             messages = self._execute(
                 'mail.message',
                 'search_read',
-                [[
+                [
                     ['model', '=', 'payment.transaction'],
                     ['res_id', '=', transaction_id],
                     ['attachment_ids', '!=', False],
-                ]],
+                ],
                 fields=['attachment_ids'],
             )
             for msg in messages:
