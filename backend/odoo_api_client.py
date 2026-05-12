@@ -730,6 +730,9 @@ class OdooAPIClient:
                     logger.warning(f"[ODOO-API] payment.transaction search by reference failed: {e}")
 
             # Method 3: Check account.payment records linked to the invoices
+            # In Odoo 17/18, a "group payment" from the account.payment.register wizard
+            # still creates a single account.payment with reconciled_invoice_ids containing
+            # all paid invoices — so this query handles native group payments transparently.
             remaining_unpaid = [oid for oid in still_unpaid_ids if oid not in paid_by_tx]
             if remaining_unpaid:
                 try:
@@ -738,7 +741,7 @@ class OdooAPIClient:
                         'search_read',
                         [
                             ['reconciled_invoice_ids', 'in', remaining_unpaid],
-                            ['state', 'in', ['posted', 'sent', 'reconciled']],
+                            ['state', 'in', ['posted', 'sent', 'reconciled', 'paid', 'in_process']],
                         ],
                         fields=['reconciled_invoice_ids', 'state', 'amount'],
                     )
@@ -751,6 +754,50 @@ class OdooAPIClient:
                 except Exception as e:
                     logger.warning(f"[ODOO-API] account.payment search failed: {e}")
 
+            # Method 4: Check account.payment.group (OCA module / newer Odoo localizations)
+            # Antelope's Odoo now uses group payments — a single account.payment.group
+            # aggregates multiple account.payment lines and pays multiple invoices at once.
+            # The group's matched_move_line_ids / to_pay_move_line_ids point to the
+            # journal items being paid; their move_id is the invoice (account.move).
+            remaining_unpaid = [oid for oid in still_unpaid_ids if oid not in paid_by_tx]
+            if remaining_unpaid:
+                try:
+                    groups = self._execute(
+                        'account.payment.group',
+                        'search_read',
+                        [
+                            ['to_pay_move_line_ids.move_id', 'in', remaining_unpaid],
+                            ['state', 'in', ['posted', 'confirmed', 'paid']],
+                        ],
+                        fields=['id', 'name', 'state', 'to_pay_move_line_ids', 'matched_move_line_ids'],
+                    )
+                    logger.info(f"[ODOO-API] account.payment.group search: found {len(groups)} group(s)")
+                    line_ids = []
+                    for grp in groups:
+                        line_ids.extend(grp.get('matched_move_line_ids') or grp.get('to_pay_move_line_ids') or [])
+                    if line_ids:
+                        lines = self._execute(
+                            'account.move.line',
+                            'read',
+                            list(set(line_ids)),
+                            fields=['move_id'],
+                        )
+                        for line in lines:
+                            move_id = line.get('move_id')
+                            if isinstance(move_id, (list, tuple)) and move_id:
+                                move_id = move_id[0]
+                            if move_id in remaining_unpaid and move_id not in paid_by_tx:
+                                paid_by_tx.add(move_id)
+                                logger.info(f"[ODOO-API] Invoice {move_id}: found in confirmed payment group")
+                except xmlrpc.client.Fault as e:
+                    msg = str(e).lower()
+                    if 'account.payment.group' in msg and ('does not exist' in msg or 'unknown' in msg or 'no such' in msg or 'invalidmodel' in msg):
+                        logger.debug("[ODOO-API] account.payment.group not available in this Odoo instance, skipping")
+                    else:
+                        logger.warning(f"[ODOO-API] account.payment.group search failed: {e}")
+                except Exception as e:
+                    logger.warning(f"[ODOO-API] account.payment.group search failed: {e}")
+
             for inv_id in paid_by_tx:
                 result[inv_id] = 'paid'
 
@@ -761,13 +808,21 @@ class OdooAPIClient:
 
     @staticmethod
     def _map_payment_state(state) -> str:
-        """Map Odoo payment state to our status."""
+        """Map Odoo payment state to our status.
+
+        Covers payment_state values across Odoo 14–18:
+        - paid, in_payment, not_paid, partial, reversed (all versions)
+        - invoicing_legacy (legacy data migrated from older Odoo)
+        - blocked (Odoo 18: invoice manually marked as not collectable)
+        """
         mapping = {
             'paid': 'paid',
             'in_payment': 'paid',      # Odoo portal treats in_payment as paid
             'not_paid': 'unpaid',
             'partial': 'partial',
             'reversed': 'reversed',
+            'blocked': 'unpaid',       # Odoo 18: invoice flagged uncollectable
+            'invoicing_legacy': 'unpaid',
         }
         result = mapping.get(state)
         if result is None:
@@ -832,13 +887,24 @@ class OdooAPIClient:
                 logger.info(f"[ODOO-API] Found {len(attachments)} PDF attachment(s) on payment.transaction {transaction_id}")
                 return attachments[0]
 
-            # Try on account.payment linked to this transaction
-            payments = self._execute(
-                'account.payment',
-                'search_read',
-                [[['payment_transaction_id', '=', transaction_id]]],
-                fields=['id'],
-            )
+            # Try on account.payment linked to this transaction.
+            # payment_group_id only exists if the account_payment_group module is installed,
+            # so read it optionally and fall back to id-only on field-not-found errors.
+            try:
+                payments = self._execute(
+                    'account.payment',
+                    'search_read',
+                    [['payment_transaction_id', '=', transaction_id]],
+                    fields=['id', 'payment_group_id'],
+                )
+            except xmlrpc.client.Fault:
+                payments = self._execute(
+                    'account.payment',
+                    'search_read',
+                    [['payment_transaction_id', '=', transaction_id]],
+                    fields=['id'],
+                )
+            payment_group_ids = set()
             for payment in payments:
                 pay_attachments = self._execute(
                     'ir.attachment',
@@ -853,6 +919,30 @@ class OdooAPIClient:
                 if pay_attachments:
                     logger.info(f"[ODOO-API] Found PDF attachment on account.payment {payment['id']}")
                     return pay_attachments[0]
+                # Track parent payment group for group-payment receipts
+                grp = payment.get('payment_group_id')
+                if isinstance(grp, (list, tuple)) and grp:
+                    payment_group_ids.add(grp[0])
+
+            # Try on account.payment.group (group payments — receipt is often attached
+            # to the parent group rather than the individual payment)
+            for grp_id in payment_group_ids:
+                try:
+                    grp_attachments = self._execute(
+                        'ir.attachment',
+                        'search_read',
+                        [
+                            ['res_model', '=', 'account.payment.group'],
+                            ['res_id', '=', grp_id],
+                            ['mimetype', 'like', 'pdf'],
+                        ],
+                        fields=['name', 'datas', 'mimetype'],
+                    )
+                    if grp_attachments:
+                        logger.info(f"[ODOO-API] Found PDF attachment on account.payment.group {grp_id}")
+                        return grp_attachments[0]
+                except Exception as e:
+                    logger.debug(f"[ODOO-API] account.payment.group attachment lookup failed: {e}")
 
             # Try mail.message attachments on the transaction
             messages = self._execute(
