@@ -67,7 +67,7 @@ class UserSession(Base):
     __tablename__ = "user_sessions"
 
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)  # NULL for legacy single-user sessions
     token = Column(String(100), unique=True, nullable=False, index=True)
     expires_at = Column(DateTime, nullable=False)
     user_agent = Column(String(500))
@@ -90,7 +90,7 @@ class FretInvoice(Base):
     sequence_number = Column(String(50), index=True)  # ex: SBHR000009080 - links to OB
     invoice_date = Column(Date)
     due_date = Column(Date)
-    amount = Column(Numeric(10, 2))  # Total TTC in EUR (negative for credit notes)
+    amount = Column(Numeric(10, 2))  # Total TTC in EUR (positive, even for credit notes/avoirs RDHL)
     amount_usd = Column(Numeric(10, 2))  # Original amount in USD (from OB)
     amount_untaxed = Column(Numeric(10, 2))  # Total HT
     amount_tax = Column(Numeric(10, 2))  # TVA
@@ -644,6 +644,7 @@ class TrackedShipment(Base):
     # Relationships
     user = relationship("User", back_populates="tracked_shipments")
     events = relationship("TrackingEvent", back_populates="tracked_shipment", cascade="all, delete-orphan", order_by="TrackingEvent.event_timestamp.desc()")
+    delivery_date_logs = relationship("DeliveryDateLog", back_populates="tracked_shipment", cascade="all, delete-orphan", order_by="DeliveryDateLog.recorded_at.asc()")
     fddq_invoice = relationship("FddqInvoice", foreign_keys=[fddq_invoice_id])
     fret_invoice = relationship("FretInvoice", foreign_keys=[fret_invoice_id])
     shipment = relationship("Shipment", foreign_keys=[shipment_id])
@@ -684,6 +685,24 @@ class TrackingEvent(Base):
 
     def __repr__(self):
         return f"<TrackingEvent {self.event_timestamp}: {self.status}>"
+
+
+class DeliveryDateLog(Base):
+    """Log of estimated delivery date changes — proof that DHL keeps pushing dates."""
+    __tablename__ = "delivery_date_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tracked_shipment_id = Column(Integer, ForeignKey("tracked_shipments.id"), nullable=False)
+
+    previous_date = Column(Date, nullable=True)   # NULL for the first recorded date
+    new_date = Column(Date, nullable=False)
+    source = Column(String(50))  # 'dhl_api', 'ship24_api', 'receipt_pdf', 'manual'
+    recorded_at = Column(DateTime, default=utc_now, nullable=False)
+
+    tracked_shipment = relationship("TrackedShipment", back_populates="delivery_date_logs")
+
+    def __repr__(self):
+        return f"<DeliveryDateLog {self.previous_date} -> {self.new_date}>"
 
 
 # ============== PUSH NOTIFICATION MODELS ==============

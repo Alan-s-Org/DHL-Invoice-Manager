@@ -7,6 +7,7 @@ Supports two modes:
 import os
 import secrets
 import hmac
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from functools import wraps
@@ -18,16 +19,19 @@ from dotenv import load_dotenv
 
 from .database import SessionLocal
 from .odoo_auth import OdooAuthService
-from .models import User
+from .models import User, UserSession
 
 load_dotenv()
+
+logger = logging.getLogger("auth")
 
 # Configuration
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")  # If set, use legacy single-user mode
 SESSION_DURATION_HOURS = int(os.getenv("SESSION_DURATION_HOURS", "720"))  # 30 days default
 
-# In-memory session store for legacy mode
-_legacy_sessions: dict[str, datetime] = {}
+# Sentinel user_id for legacy (single-user) sessions stored in DB.
+# Legacy mode has no User rows, so we use 0 as a convention.
+LEGACY_SESSION_USER_ID = None
 
 
 def is_multi_tenant_mode() -> bool:
@@ -52,41 +56,99 @@ def verify_legacy_password(password: str) -> bool:
 
 
 def create_legacy_session() -> str:
-    """Create a new session token (legacy mode)."""
+    """Create a new session token (legacy mode). Persisted in database."""
     token = secrets.token_urlsafe(32)
-    _legacy_sessions[token] = datetime.now(timezone.utc) + timedelta(hours=SESSION_DURATION_HOURS)
-    _cleanup_legacy_sessions()
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=SESSION_DURATION_HOURS)
+
+    db = SessionLocal()
+    try:
+        session = UserSession(
+            user_id=LEGACY_SESSION_USER_ID,
+            token=token,
+            expires_at=expires_at,
+            created_at=datetime.now(timezone.utc),
+        )
+        db.add(session)
+        db.commit()
+        _cleanup_legacy_sessions(db)
+    except Exception as e:
+        logger.warning(f"[AUTH] Failed to persist legacy session: {e}")
+        db.rollback()
+    finally:
+        db.close()
+
     return token
 
 
 def validate_legacy_session(token: str) -> bool:
-    """Validate a session token (legacy mode)."""
+    """Validate a session token (legacy mode). Reads from database."""
     if not token:
         return False
-    expiry = _legacy_sessions.get(token)
-    if not expiry:
+
+    db = SessionLocal()
+    try:
+        session = db.query(UserSession).filter(
+            UserSession.token == token,
+            UserSession.user_id.is_(LEGACY_SESSION_USER_ID),
+        ).first()
+
+        if not session:
+            return False
+
+        # Handle timezone-naive datetimes from database
+        expires_at = session.expires_at
+        now = datetime.now(timezone.utc)
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+        if now > expires_at:
+            db.delete(session)
+            db.commit()
+            return False
+
+        # Refresh session if less than 15 days remaining
+        days_remaining = (expires_at - now).days
+        if days_remaining < 15:
+            session.expires_at = datetime.now(timezone.utc) + timedelta(hours=SESSION_DURATION_HOURS)
+            db.commit()
+
+        return True
+    except Exception as e:
+        logger.warning(f"[AUTH] Error validating legacy session: {e}")
         return False
-    if datetime.now(timezone.utc) > expiry:
-        del _legacy_sessions[token]
-        return False
-    # Refresh session if less than 15 days remaining
-    days_remaining = (expiry - datetime.now(timezone.utc)).days
-    if days_remaining < 15:
-        _legacy_sessions[token] = datetime.now(timezone.utc) + timedelta(hours=SESSION_DURATION_HOURS)
-    return True
+    finally:
+        db.close()
 
 
 def invalidate_legacy_session(token: str):
     """Invalidate a session (legacy mode)."""
-    _legacy_sessions.pop(token, None)
+    if not token:
+        return
+    db = SessionLocal()
+    try:
+        session = db.query(UserSession).filter(
+            UserSession.token == token,
+            UserSession.user_id.is_(LEGACY_SESSION_USER_ID),
+        ).first()
+        if session:
+            db.delete(session)
+            db.commit()
+    except Exception as e:
+        logger.warning(f"[AUTH] Error invalidating legacy session: {e}")
+    finally:
+        db.close()
 
 
-def _cleanup_legacy_sessions():
-    """Remove expired sessions (legacy mode)."""
-    now = datetime.now(timezone.utc)
-    expired = [t for t, exp in _legacy_sessions.items() if now > exp]
-    for t in expired:
-        del _legacy_sessions[t]
+def _cleanup_legacy_sessions(db: Session):
+    """Remove expired legacy sessions from the database."""
+    try:
+        db.query(UserSession).filter(
+            UserSession.user_id.is_(LEGACY_SESSION_USER_ID),
+            UserSession.expires_at < datetime.now(timezone.utc),
+        ).delete()
+        db.commit()
+    except Exception:
+        db.rollback()
 
 
 # ============== COMMON FUNCTIONS ==============

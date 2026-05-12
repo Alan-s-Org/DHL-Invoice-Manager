@@ -147,6 +147,10 @@ export const getPaymentUrl = (invoiceType, invoiceId) =>
 export const refreshPaymentStatus = () =>
   fetchApi('/invoices/refresh-payment-status', { method: 'POST' })
 
+// Check Odoo status for a single invoice (with backfill + full diagnostics)
+export const checkInvoiceOdooStatus = (invoiceType, invoiceId) =>
+  fetchApi(`/invoices/${invoiceType}/${invoiceId}/check-odoo-status`, { method: 'POST' })
+
 // AWB Search
 export const searchAwb = (awbNumber) => fetchApi(`/awb/${awbNumber}`)
 

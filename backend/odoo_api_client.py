@@ -109,7 +109,12 @@ class OdooAPIClient:
             List of invoice dictionaries
         """
         # Build domain filter
-        domain = []
+        domain = [
+            # Only posted (confirmed) invoices — exclude drafts and cancelled
+            ['state', '=', 'posted'],
+            # Only customer invoices and credit notes — exclude vendor bills, journal entries
+            ['move_type', 'in', ['out_invoice', 'out_refund']],
+        ]
 
         # Filter by invoice type based on name pattern
         if invoice_type == "fret":
@@ -161,6 +166,49 @@ class OdooAPIClient:
                 'odoo_status': inv.get('payment_state'),
             })
 
+        return result
+
+    def lookup_invoices_by_name(self, invoice_numbers: List[str]) -> Dict[str, Dict]:
+        """
+        Look up invoices in Odoo by their name (invoice number).
+        Used to backfill odoo_id for invoices that were imported from PDFs.
+
+        Args:
+            invoice_numbers: List of invoice number strings (e.g. ['DHL25-01-001', 'FDDQ-123'])
+
+        Returns:
+            Dict mapping invoice_number -> {'odoo_id': int, 'status': str, 'odoo_status': str}
+        """
+        if not invoice_numbers:
+            return {}
+
+        # Build OR domain: name = X OR name = Y OR ...
+        domain = [
+            ['state', '=', 'posted'],
+            ['move_type', 'in', ['out_invoice', 'out_refund']],
+        ]
+        if len(invoice_numbers) == 1:
+            domain.append(['name', '=', invoice_numbers[0]])
+        else:
+            or_parts = ['|'] * (len(invoice_numbers) - 1)
+            for name in invoice_numbers:
+                or_parts.append(['name', '=', name])
+            domain = domain + or_parts
+
+        invoices = self._execute(
+            'account.move', 'search_read', domain,
+            fields=['id', 'name', 'payment_state'],
+        )
+
+        result = {}
+        for inv in invoices:
+            result[inv['name']] = {
+                'odoo_id': inv['id'],
+                'status': self._map_payment_state(inv.get('payment_state')),
+                'odoo_status': inv.get('payment_state'),
+            }
+
+        logger.info(f"[ODOO-API] Looked up {len(invoice_numbers)} invoice names, found {len(result)} in Odoo")
         return result
 
     def get_invoice_attachments(self, invoice_id: int) -> List[Dict[str, Any]]:
@@ -526,6 +574,12 @@ class OdooAPIClient:
             redirect_form_html = result.get('redirect_form_html')
 
             if redirect_form_html:
+                # Log the vads_url_return for debugging (Odoo handles PayZen return
+                # processing via its own controller, then redirects to our landing_route)
+                vads_return_match = re.search(r'name="vads_url_return"\s*value="([^"]*)"', redirect_form_html)
+                if vads_return_match:
+                    logger.info(f"[ODOO-API] PayZen vads_url_return = {vads_return_match.group(1)}")
+
                 logger.info(f"[ODOO-API] Got PayZen redirect form ({len(redirect_form_html)} chars)")
                 return {'redirect_form_html': redirect_form_html}
 
@@ -565,6 +619,10 @@ class OdooAPIClient:
         (handles cases where PayZen IPN was processed but payment_state wasn't
         updated yet due to Odoo reconciliation delays).
 
+        Also checks payment.transaction records as a final fallback — this catches
+        cases where PayZen processed the payment but Odoo hasn't reconciled yet
+        (reconciliation may be deferred to a cron job).
+
         Args:
             odoo_ids: List of Odoo invoice IDs to check
 
@@ -580,12 +638,13 @@ class OdooAPIClient:
             'account.move',
             'search_read',
             [['id', 'in', odoo_ids]],
-            fields=['id', 'payment_state', 'amount_residual', 'amount_total'],
+            fields=['id', 'name', 'payment_state', 'amount_residual', 'amount_total'],
         )
 
         logger.info(f"[ODOO-API] Odoo returned {len(invoices)} invoices")
         result = {}
         still_unpaid_ids = []
+        still_unpaid_names = {}  # odoo_id -> invoice name (for fallback search)
         for inv in invoices:
             raw_state = inv.get('payment_state')
             mapped = self._map_payment_state(raw_state)
@@ -594,47 +653,114 @@ class OdooAPIClient:
             # the invoice has been paid (reconciliation may lag behind)
             amount_residual = float(inv.get('amount_residual', -1))
             amount_total = float(inv.get('amount_total', 0))
+
+            logger.info(f"[ODOO-API] Invoice {inv['id']} ({inv.get('name', '?')}): "
+                        f"payment_state={raw_state!r}, amount_residual={amount_residual}, "
+                        f"amount_total={amount_total} -> mapped={mapped!r}")
+
             if mapped == 'unpaid' and amount_total > 0 and abs(amount_residual) < 0.01:
-                logger.info(f"[ODOO-API] Invoice {inv['id']}: payment_state={raw_state!r} but amount_residual={amount_residual} (fully paid), overriding to 'paid'")
+                logger.info(f"[ODOO-API] Invoice {inv['id']}: amount_residual~0, overriding to 'paid'")
                 mapped = 'paid'
 
             result[inv['id']] = mapped
             if mapped == 'unpaid':
                 still_unpaid_ids.append(inv['id'])
+                inv_name = inv.get('name')
+                if inv_name:
+                    still_unpaid_names[inv['id']] = inv_name
             else:
-                logger.info(f"[ODOO-API] Invoice {inv['id']}: payment_state={raw_state!r} -> {mapped}")
+                logger.info(f"[ODOO-API] Invoice {inv['id']}: final status -> {mapped}")
 
         # Secondary check: for still-unpaid invoices, look for completed payment transactions
         # This catches cases where PayZen processed the payment but Odoo hasn't reconciled yet
         if still_unpaid_ids:
+            paid_by_tx = set()
+
+            # Method 1: Search by invoice_ids Many2many link
             try:
                 transactions = self._execute(
                     'payment.transaction',
                     'search_read',
-                    [[
+                    [
                         ['invoice_ids', 'in', still_unpaid_ids],
                         ['state', 'in', ['done', 'authorized']],
-                    ]],
+                    ],
                     fields=['invoice_ids', 'state', 'reference'],
                 )
-                if transactions:
-                    # Collect all invoice IDs that have a completed transaction
-                    paid_by_tx = set()
-                    for tx in transactions:
-                        for inv_id in tx.get('invoice_ids', []):
-                            if inv_id in still_unpaid_ids:
-                                paid_by_tx.add(inv_id)
-                                logger.info(f"[ODOO-API] Invoice {inv_id}: found completed transaction {tx.get('reference')!r} (state={tx['state']}), overriding to 'paid'")
-
-                    for inv_id in paid_by_tx:
-                        result[inv_id] = 'paid'
+                logger.info(f"[ODOO-API] payment.transaction search by invoice_ids: found {len(transactions)} transaction(s)")
+                for tx in transactions:
+                    for inv_id in tx.get('invoice_ids', []):
+                        if inv_id in still_unpaid_ids:
+                            paid_by_tx.add(inv_id)
+                            logger.info(f"[ODOO-API] Invoice {inv_id}: found completed transaction {tx.get('reference')!r} (state={tx['state']})")
             except Exception as e:
-                logger.warning(f"[ODOO-API] Could not check payment transactions: {e}")
+                logger.warning(f"[ODOO-API] payment.transaction search by invoice_ids failed: {e}")
+
+            # Method 2: If Method 1 found nothing, try searching by reference pattern
+            # In Odoo, transaction references often start with the invoice name (e.g. "INV/2024/0001-1")
+            remaining_unpaid = [oid for oid in still_unpaid_ids if oid not in paid_by_tx]
+            names_to_search = {oid: still_unpaid_names[oid] for oid in remaining_unpaid if oid in still_unpaid_names}
+            if names_to_search:
+                try:
+                    # Build OR domain for reference matching, AND with state filter
+                    name_list = list(names_to_search.values())
+                    or_parts = []
+                    if len(name_list) > 1:
+                        or_parts = ['|'] * (len(name_list) - 1)
+                    for name in name_list:
+                        or_parts.append(['reference', 'like', name])
+                    # Combine: (ref like A OR ref like B ...) AND state in [done, authorized]
+                    ref_domain = or_parts + [['state', 'in', ['done', 'authorized']]]
+
+                    ref_transactions = self._execute(
+                        'payment.transaction',
+                        'search_read',
+                        ref_domain,
+                        fields=['invoice_ids', 'state', 'reference', 'amount'],
+                    )
+                    logger.info(f"[ODOO-API] payment.transaction search by reference: found {len(ref_transactions)} transaction(s)")
+                    for tx in ref_transactions:
+                        ref = tx.get('reference', '')
+                        # Match transaction to invoice by reference prefix
+                        for oid, name in names_to_search.items():
+                            if name in ref and oid not in paid_by_tx:
+                                paid_by_tx.add(oid)
+                                logger.info(f"[ODOO-API] Invoice {oid} ({name}): found transaction by reference {ref!r} (state={tx['state']})")
+                except Exception as e:
+                    logger.warning(f"[ODOO-API] payment.transaction search by reference failed: {e}")
+
+            # Method 3: Check account.payment records linked to the invoices
+            remaining_unpaid = [oid for oid in still_unpaid_ids if oid not in paid_by_tx]
+            if remaining_unpaid:
+                try:
+                    payments = self._execute(
+                        'account.payment',
+                        'search_read',
+                        [
+                            ['reconciled_invoice_ids', 'in', remaining_unpaid],
+                            ['state', 'in', ['posted', 'sent', 'reconciled']],
+                        ],
+                        fields=['reconciled_invoice_ids', 'state', 'amount'],
+                    )
+                    logger.info(f"[ODOO-API] account.payment search: found {len(payments)} payment(s)")
+                    for pmt in payments:
+                        for inv_id in pmt.get('reconciled_invoice_ids', []):
+                            if inv_id in remaining_unpaid and inv_id not in paid_by_tx:
+                                paid_by_tx.add(inv_id)
+                                logger.info(f"[ODOO-API] Invoice {inv_id}: found posted payment (amount={pmt.get('amount')})")
+                except Exception as e:
+                    logger.warning(f"[ODOO-API] account.payment search failed: {e}")
+
+            for inv_id in paid_by_tx:
+                result[inv_id] = 'paid'
+
+            if paid_by_tx:
+                logger.info(f"[ODOO-API] Transaction/payment fallback resolved {len(paid_by_tx)} invoice(s) as paid")
 
         return result
 
     @staticmethod
-    def _map_payment_state(state: str) -> str:
+    def _map_payment_state(state) -> str:
         """Map Odoo payment state to our status."""
         mapping = {
             'paid': 'paid',
@@ -643,7 +769,11 @@ class OdooAPIClient:
             'partial': 'partial',
             'reversed': 'reversed',
         }
-        return mapping.get(state, 'unpaid')
+        result = mapping.get(state)
+        if result is None:
+            logger.warning(f"[ODOO-API] Unmapped payment_state: {state!r} — defaulting to 'unpaid'")
+            return 'unpaid'
+        return result
 
     def get_payment_transactions(self, invoice_id: int) -> List[Dict]:
         """
@@ -657,10 +787,10 @@ class OdooAPIClient:
             transactions = self._execute(
                 'payment.transaction',
                 'search_read',
-                [[
+                [
                     ['invoice_ids', 'in', [invoice_id]],
                     ['state', 'in', ['done', 'authorized']],
-                ]],
+                ],
                 fields=[
                     'reference', 'provider_reference', 'amount',
                     'currency_id', 'state', 'date', 'provider_id',
@@ -690,11 +820,11 @@ class OdooAPIClient:
             attachments = self._execute(
                 'ir.attachment',
                 'search_read',
-                [[
+                [
                     ['res_model', '=', 'payment.transaction'],
                     ['res_id', '=', transaction_id],
                     ['mimetype', 'like', 'pdf'],
-                ]],
+                ],
                 fields=['name', 'datas', 'mimetype'],
             )
 
@@ -713,11 +843,11 @@ class OdooAPIClient:
                 pay_attachments = self._execute(
                     'ir.attachment',
                     'search_read',
-                    [[
+                    [
                         ['res_model', '=', 'account.payment'],
                         ['res_id', '=', payment['id']],
                         ['mimetype', 'like', 'pdf'],
-                    ]],
+                    ],
                     fields=['name', 'datas', 'mimetype'],
                 )
                 if pay_attachments:
@@ -728,11 +858,11 @@ class OdooAPIClient:
             messages = self._execute(
                 'mail.message',
                 'search_read',
-                [[
+                [
                     ['model', '=', 'payment.transaction'],
                     ['res_id', '=', transaction_id],
                     ['attachment_ids', '!=', False],
-                ]],
+                ],
                 fields=['attachment_ids'],
             )
             for msg in messages:
@@ -808,4 +938,10 @@ class AsyncOdooAPIClient:
         return await self._loop.run_in_executor(
             None,
             lambda: self._client.check_payment_status(odoo_ids)
+        )
+
+    async def lookup_invoices_by_name(self, invoice_numbers: List[str]) -> Dict[str, Dict]:
+        return await self._loop.run_in_executor(
+            None,
+            lambda: self._client.lookup_invoices_by_name(invoice_numbers)
         )

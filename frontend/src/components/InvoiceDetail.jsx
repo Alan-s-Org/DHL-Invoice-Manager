@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link } from 'react-router-dom'
-import { fetchFretInvoice, fetchFretShipments, getFretPdfUrl, getDocumentPdfUrl, getFddqPdfUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, getPaymentUrl, refreshPaymentStatus } from '../api'
+import { fetchFretInvoice, fetchFretShipments, getFretPdfUrl, getDocumentPdfUrl, getFddqPdfUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, getPaymentUrl, refreshPaymentStatus, checkInvoiceOdooStatus } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
 import InvoiceLink from './InvoiceLink'
@@ -19,6 +19,7 @@ function InvoiceDetail() {
 
   // Payment state
   const [paymentLoading, setPaymentLoading] = useState(false)
+  const [statusRefreshing, setStatusRefreshing] = useState(false)
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['fret-invoice', id],
@@ -33,11 +34,12 @@ function InvoiceDetail() {
   })
 
   // Refresh payment status from Odoo on mount and when window regains focus
+  // Uses per-invoice check (fast, includes transaction fallback + odoo_id backfill)
   useEffect(() => {
     const doRefresh = () => {
-      refreshPaymentStatus()
+      checkInvoiceOdooStatus('fret', id)
         .then((res) => {
-          if (res.updated?.length > 0) {
+          if (res.updated || res.new_status === 'paid') {
             queryClient.invalidateQueries({ queryKey: ['fret-invoice', id] })
             queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
           }
@@ -243,9 +245,43 @@ function InvoiceDetail() {
             </div>
             <div>
               <p className="text-sm text-gray-500">Statut</p>
-              <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
-                {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
+                  {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
+                </span>
+                {invoice.status !== 'paid' && (
+                  <button
+                    onClick={async () => {
+                      setStatusRefreshing(true)
+                      try {
+                        const res = await checkInvoiceOdooStatus('fret', id)
+                        if (res.updated || res.new_status === 'paid') {
+                          queryClient.invalidateQueries({ queryKey: ['fret-invoice', id] })
+                          queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+                        }
+                      } catch {}
+                      setStatusRefreshing(false)
+                    }}
+                    disabled={statusRefreshing}
+                    className="text-xs text-blue-600 hover:text-blue-800 disabled:text-gray-400 no-print"
+                    title="Verifier le statut sur Odoo"
+                  >
+                    {statusRefreshing ? (
+                      <span className="flex items-center gap-1">
+                        <div className="w-3 h-3 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
+                        Verification...
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-1">
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                        </svg>
+                        Rafraichir
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
             <div>
               <p className="text-sm text-gray-500">DDQ associees</p>

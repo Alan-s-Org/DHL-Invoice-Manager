@@ -148,6 +148,25 @@ def _run_migrations():
     with engine.connect() as conn:
         inspector = inspect(engine)
 
+        # Make user_sessions.user_id nullable (needed for legacy single-user sessions)
+        if 'user_sessions' in inspector.get_table_names():
+            user_session_columns = {c['name']: c for c in inspector.get_columns('user_sessions')}
+            if 'user_id' in user_session_columns:
+                col = user_session_columns['user_id']
+                if col.get('nullable') is False:
+                    print("[MIGRATION] Making user_sessions.user_id nullable for legacy session persistence...")
+                    try:
+                        if is_postgresql:
+                            conn.execute(text("ALTER TABLE user_sessions ALTER COLUMN user_id DROP NOT NULL"))
+                        elif is_sqlite:
+                            pass  # SQLite doesn't enforce NOT NULL on ALTER, and new table creation handles it
+                        else:
+                            conn.execute(text("ALTER TABLE user_sessions MODIFY COLUMN user_id INTEGER NULL"))
+                        conn.commit()
+                        print("[MIGRATION] Done")
+                    except Exception as e:
+                        print(f"[MIGRATION] Warning: Could not make user_id nullable: {e}")
+
         # Check and add access_token to fret_invoices
         fret_columns = [c['name'] for c in inspector.get_columns('fret_invoices')]
         if 'access_token' not in fret_columns:
@@ -276,7 +295,7 @@ def _fix_postgresql_sequences():
         "awb_entries", "fddq_invoices", "fddq_documents", "invoice_matches",
         "sync_logs", "payment_proofs", "invoice_notes", "shipments",
         "shipment_costs", "shipment_notes", "sync_tasks", "app_settings",
-        "parsing_errors", "tracked_shipments", "tracking_events", "push_subscriptions",
+        "parsing_errors", "tracked_shipments", "tracking_events", "delivery_date_logs", "push_subscriptions",
     ]
 
     print("[SEQUENCE-FIX] Checking PostgreSQL sequences...")

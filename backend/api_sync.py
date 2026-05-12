@@ -142,14 +142,27 @@ async def api_sync_invoices(
                     existing = query.first()
 
                     if existing:
+                        # Ensure odoo_id is set (may be missing from older imports)
+                        if not existing.odoo_id and inv_data.get("odoo_id"):
+                            existing.odoo_id = inv_data["odoo_id"]
+
                         # Update status from Odoo
                         existing.odoo_status = inv_data.get("odoo_status")
+                        odoo_mapped_status = inv_data.get("status") or "unpaid"
                         # Recompute effective status (payment proof overrides Odoo)
                         has_proof = db.query(PaymentProof).filter(
                             PaymentProof.invoice_type == 'fret',
                             PaymentProof.invoice_id == existing.id
                         ).first() is not None
-                        existing.status = 'paid' if has_proof else (inv_data.get("status") or "unpaid")
+                        if has_proof:
+                            existing.status = 'paid'
+                        elif odoo_mapped_status == 'paid':
+                            # Odoo confirms it's paid — always trust that
+                            existing.status = 'paid'
+                        elif existing.status != 'paid':
+                            # Only set to unpaid if not already paid
+                            # (avoids race condition where sync data was fetched before payment)
+                            existing.status = odoo_mapped_status
 
                         if inv_data.get("invoice_date"):
                             existing.invoice_date = inv_data["invoice_date"]
@@ -289,14 +302,24 @@ async def api_sync_invoices(
                     existing = query.first()
 
                     if existing:
+                        # Ensure odoo_id is set (may be missing from older imports)
+                        if not existing.odoo_id and inv_data.get("odoo_id"):
+                            existing.odoo_id = inv_data["odoo_id"]
+
                         # Update status from Odoo
                         existing.odoo_status = inv_data.get("odoo_status")
+                        odoo_mapped_status = inv_data.get("status") or "unpaid"
                         # Recompute effective status (payment proof overrides Odoo)
                         has_proof = db.query(PaymentProof).filter(
                             PaymentProof.invoice_type == 'fddq',
                             PaymentProof.invoice_id == existing.id
                         ).first() is not None
-                        existing.status = 'paid' if has_proof else (inv_data.get("status") or "unpaid")
+                        if has_proof:
+                            existing.status = 'paid'
+                        elif odoo_mapped_status == 'paid':
+                            existing.status = 'paid'
+                        elif existing.status != 'paid':
+                            existing.status = odoo_mapped_status
 
                         if inv_data.get("invoice_date"):
                             existing.invoice_date = inv_data["invoice_date"]
@@ -419,10 +442,53 @@ async def api_sync_invoices(
 
                     db.commit()
 
+            # Backfill odoo_id for invoices imported from PDFs that don't have one yet.
+            # Without an odoo_id, we can't check payment status in Odoo.
+            phase = "backfill_odoo_ids"
+            await notify("Mise à jour des identifiants Odoo...", 85)
+            missing_fret = db.query(FretInvoice).filter(
+                FretInvoice.odoo_id.is_(None),
+            )
+            if user_id is not None:
+                missing_fret = missing_fret.filter(FretInvoice.user_id == user_id)
+            missing_fret = missing_fret.all()
+
+            missing_fddq = db.query(FddqInvoice).filter(
+                FddqInvoice.odoo_id.is_(None),
+            )
+            if user_id is not None:
+                missing_fddq = missing_fddq.filter(FddqInvoice.user_id == user_id)
+            missing_fddq = missing_fddq.all()
+
+            all_missing = missing_fret + missing_fddq
+            if all_missing:
+                missing_names = [inv.invoice_number for inv in all_missing if inv.invoice_number]
+                logger.info(f"[API-SYNC] Backfilling odoo_id for {len(missing_names)} invoices without Odoo IDs")
+                try:
+                    # Look up all missing invoice numbers in Odoo in one batch
+                    odoo_lookup = await client.lookup_invoices_by_name(missing_names)
+                    backfilled = 0
+                    for inv in all_missing:
+                        odoo_data = odoo_lookup.get(inv.invoice_number)
+                        if odoo_data:
+                            inv.odoo_id = odoo_data['odoo_id']
+                            inv.odoo_status = odoo_data.get('odoo_status')
+                            # Also update status if Odoo says it's paid
+                            odoo_status = odoo_data.get('status', 'unpaid')
+                            if odoo_status == 'paid':
+                                inv.status = 'paid'
+                            backfilled += 1
+                    if backfilled:
+                        db.commit()
+                        logger.info(f"[API-SYNC] Backfilled odoo_id for {backfilled} invoices")
+                    stats["odoo_id_backfilled"] = backfilled
+                except Exception as e:
+                    logger.warning(f"[API-SYNC] odoo_id backfill failed: {e}")
+
             # Refresh payment status for ALL unpaid invoices (not just recently-synced ones)
             # The incremental sync only fetches recent invoices by date, so older invoices
             # that get paid in Odoo would never have their status updated without this step.
-            phase = "matching"
+            phase = "payment_status"
             await notify("Vérification statuts de paiement...", 90)
             unpaid_fret = db.query(FretInvoice).filter(
                 FretInvoice.odoo_id.isnot(None),

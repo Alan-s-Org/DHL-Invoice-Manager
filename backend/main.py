@@ -2257,6 +2257,152 @@ async def refresh_payment_status(
     return {"updated": updated}
 
 
+@app.post("/api/invoices/{invoice_type}/{invoice_id}/check-odoo-status")
+async def check_invoice_odoo_status(
+    invoice_type: str,
+    invoice_id: int,
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    Check and update the payment status of a single invoice directly from Odoo.
+    Returns full diagnostic info about what Odoo returns.
+    Also backfills odoo_id if missing (by looking up invoice number in Odoo).
+    """
+    from .odoo_api_client import OdooAPIClient
+
+    if invoice_type not in ("fret", "fddq"):
+        raise HTTPException(status_code=400, detail="Invalid invoice type")
+
+    if invoice_type == "fret":
+        invoice = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
+    else:
+        invoice = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
+
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    # Get Odoo credentials
+    odoo_url = None
+    odoo_username = None
+    odoo_password = None
+
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_url = user.odoo_url
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+        else:
+            raise HTTPException(status_code=401, detail="Authentication required")
+    else:
+        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+        odoo_username = os.getenv("ODOO_USER")
+        odoo_password = os.getenv("ODOO_PASSWORD")
+
+    if not odoo_username or not odoo_password:
+        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+
+    try:
+        client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
+        client.authenticate()
+    except Exception as e:
+        logger.error(f"[CHECK-STATUS] Odoo auth failed: {e}")
+        raise HTTPException(status_code=502, detail="Could not connect to Odoo")
+
+    result = {
+        "invoice_number": invoice.invoice_number,
+        "db_status": invoice.status,
+        "db_odoo_status": invoice.odoo_status,
+        "db_odoo_id": invoice.odoo_id,
+        "odoo_response": None,
+        "mapped_status": None,
+        "updated": False,
+    }
+
+    # Backfill odoo_id if missing
+    if not invoice.odoo_id:
+        logger.info(f"[CHECK-STATUS] {invoice.invoice_number}: no odoo_id, looking up by name...")
+        try:
+            lookup = client.lookup_invoices_by_name([invoice.invoice_number])
+            odoo_data = lookup.get(invoice.invoice_number)
+            if odoo_data:
+                invoice.odoo_id = odoo_data['odoo_id']
+                invoice.odoo_status = odoo_data.get('odoo_status')
+                db.commit()
+                result["db_odoo_id"] = invoice.odoo_id
+                logger.info(f"[CHECK-STATUS] {invoice.invoice_number}: backfilled odoo_id={invoice.odoo_id}")
+            else:
+                logger.warning(f"[CHECK-STATUS] {invoice.invoice_number}: not found in Odoo by name")
+                result["error"] = "Invoice not found in Odoo (by name lookup)"
+                return result
+        except Exception as e:
+            logger.error(f"[CHECK-STATUS] Lookup failed: {e}")
+            result["error"] = f"Odoo lookup failed: {str(e)}"
+            return result
+
+    # Query Odoo for full invoice details
+    try:
+        invoices = client._execute(
+            'account.move', 'search_read',
+            [['id', '=', invoice.odoo_id]],
+            fields=['id', 'name', 'payment_state', 'state', 'amount_residual',
+                    'amount_total', 'amount_untaxed', 'amount_tax'],
+        )
+
+        if not invoices:
+            logger.warning(f"[CHECK-STATUS] odoo_id={invoice.odoo_id} not found in Odoo")
+            result["error"] = f"odoo_id={invoice.odoo_id} not found in Odoo"
+            return result
+
+        odoo_inv = invoices[0]
+        raw_state = odoo_inv.get('payment_state')
+        mapped = client._map_payment_state(raw_state)
+
+        logger.info(f"[CHECK-STATUS] {invoice.invoice_number} (odoo_id={invoice.odoo_id}): "
+                     f"payment_state={raw_state!r}, state={odoo_inv.get('state')!r}, "
+                     f"amount_residual={odoo_inv.get('amount_residual')}, "
+                     f"amount_total={odoo_inv.get('amount_total')} -> mapped={mapped!r}")
+
+        result["odoo_response"] = {
+            "payment_state": raw_state,
+            "state": odoo_inv.get('state'),
+            "amount_residual": odoo_inv.get('amount_residual'),
+            "amount_total": odoo_inv.get('amount_total'),
+            "amount_untaxed": odoo_inv.get('amount_untaxed'),
+            "amount_tax": odoo_inv.get('amount_tax'),
+            "name": odoo_inv.get('name'),
+        }
+        result["mapped_status"] = mapped
+
+        # Also use check_payment_status for full fallback logic
+        full_check = client.check_payment_status([invoice.odoo_id])
+        full_status = full_check.get(invoice.odoo_id)
+        result["full_check_status"] = full_status
+
+        # Use the most authoritative status (full check has fallback logic)
+        effective_status = full_status or mapped
+
+        # Update DB if status changed
+        old_status = invoice.status
+        if effective_status and effective_status != old_status:
+            invoice.odoo_status = raw_state
+            invoice.status = effective_status
+            db.commit()
+            result["updated"] = True
+            result["new_status"] = effective_status
+            logger.info(f"[CHECK-STATUS] Updated {invoice.invoice_number}: {old_status} -> {effective_status}")
+        else:
+            result["new_status"] = old_status
+
+    except Exception as e:
+        logger.error(f"[CHECK-STATUS] Error checking Odoo: {e}")
+        result["error"] = str(e)
+
+    return result
+
+
 @app.post("/api/payment-return")
 async def handle_payment_return(
     request: Request,
@@ -2288,9 +2434,6 @@ async def handle_payment_return(
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    if not invoice.odoo_id:
-        return {"status": invoice.status or "unpaid", "receipt_saved": False}
-
     # Get Odoo credentials
     odoo_url = None
     odoo_username = None
@@ -2316,21 +2459,46 @@ async def handle_payment_return(
     receipt_saved = False
     new_status = invoice.status or "unpaid"
 
+    # Backfill odoo_id if missing — look up by invoice number in Odoo
+    if not invoice.odoo_id:
+        logger.info(f"[PAYMENT-RETURN] {invoice.invoice_number}: no odoo_id, attempting lookup by name...")
+        try:
+            client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
+            client.authenticate()
+            lookup = client.lookup_invoices_by_name([invoice.invoice_number])
+            odoo_data = lookup.get(invoice.invoice_number)
+            if odoo_data:
+                invoice.odoo_id = odoo_data['odoo_id']
+                invoice.odoo_status = odoo_data.get('odoo_status')
+                if odoo_data.get('status') == 'paid':
+                    invoice.status = 'paid'
+                    new_status = 'paid'
+                db.commit()
+                logger.info(f"[PAYMENT-RETURN] {invoice.invoice_number}: backfilled odoo_id={invoice.odoo_id}, status={odoo_data.get('status')}")
+            else:
+                logger.warning(f"[PAYMENT-RETURN] {invoice.invoice_number}: not found in Odoo by name")
+                return {"status": new_status, "receipt_saved": False}
+        except Exception as e:
+            logger.error(f"[PAYMENT-RETURN] odoo_id backfill failed: {e}")
+            return {"status": new_status, "receipt_saved": False}
+
     try:
         client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
         client.authenticate()
 
-        # 1. Check payment status — retry up to 5 times with increasing delays
-        #    PayZen IPN may not have reached Odoo yet when user is redirected back
+        # 1. Check payment status — retry up to 8 times with increasing delays
+        #    PayZen IPN may not have reached Odoo yet when user is redirected back.
+        #    Odoo reconciliation can also be deferred (cron), so we need a longer window.
         odoo_status = None
-        delays = [2, 3, 4, 5]  # seconds between retries
-        for attempt in range(5):
+        delays = [2, 3, 4, 5, 5, 8, 8]  # seconds between retries (~35s total)
+        for attempt in range(8):
             statuses = client.check_payment_status([invoice.odoo_id])
             odoo_status = statuses.get(invoice.odoo_id)
             if odoo_status and odoo_status not in ('unpaid',):
+                logger.info(f"[PAYMENT-RETURN] Attempt {attempt+1}: got status '{odoo_status}'")
                 break
-            if attempt < 4:
-                delay = delays[attempt] if attempt < len(delays) else 5
+            if attempt < 7:
+                delay = delays[attempt] if attempt < len(delays) else 8
                 logger.info(f"[PAYMENT-RETURN] Attempt {attempt+1}: status still '{odoo_status}', waiting {delay}s...")
                 await asyncio.sleep(delay)
 
@@ -5343,20 +5511,17 @@ def get_accounting_summary(
     fret_regular_total = sum(float(f.amount or 0) for f in fret_regular)
     fret_credit_notes_total = sum(float(f.amount or 0) for f in fret_credit_notes)
 
-    # Add external FRET amounts from FDDQ invoices to FRET totals
+    # FRET total = regular invoices minus credit notes (no external FRET mixing)
     fddq_all = fddq_query.all()
-    external_fret_total = sum(float(f.external_fret_amount or 0) for f in fddq_all)
 
-    fret_amount_total = fret_regular_total - fret_credit_notes_total + external_fret_total
+    fret_amount_total = fret_regular_total - fret_credit_notes_total
 
-    # For paid/unpaid: credit notes that are "paid" = refunds received
+    # For paid/unpaid: credit notes that are "paid" = refunds received (reduces net cash out)
     fret_regular_paid = sum(float(f.amount or 0) for f in fret_regular if f.status == "paid")
     fret_credit_notes_paid = sum(float(f.amount or 0) for f in fret_credit_notes if f.status == "paid")
-    # External FRET is considered "paid" when the FDDQ invoice is paid
-    external_fret_paid = sum(float(f.external_fret_amount or 0) for f in fddq_all if f.status == "paid")
-    fret_amount_paid = fret_regular_paid - fret_credit_notes_paid + external_fret_paid
+    fret_amount_paid = max(fret_regular_paid - fret_credit_notes_paid, 0)
 
-    fret_amount_unpaid = fret_amount_total - fret_amount_paid
+    fret_amount_unpaid = max(fret_amount_total - fret_amount_paid, 0)
 
     # FDDQ totals (using fddq_all already fetched above)
     fddq_total = len(fddq_all)
@@ -5364,7 +5529,7 @@ def get_accounting_summary(
     fddq_unpaid = len([f for f in fddq_all if f.status != "paid"])
     fddq_amount_total = sum(float(f.amount or 0) for f in fddq_all)
     fddq_amount_paid = sum(float(f.amount or 0) for f in fddq_all if f.status == "paid")
-    fddq_amount_unpaid = float(fddq_amount_total) - float(fddq_amount_paid)
+    fddq_amount_unpaid = max(float(fddq_amount_total) - float(fddq_amount_paid), 0)
 
     # Overdue invoices (due date passed, not paid) - exclude credit notes
     today = datetime.now().date()
@@ -5390,9 +5555,7 @@ def get_accounting_summary(
             "paid_amount": float(fret_amount_paid),
             "unpaid_amount": float(fret_amount_unpaid),
             "credit_notes_count": fret_credit_notes_count,
-            "credit_notes_amount": float(fret_credit_notes_total),
-            "external_fret_amount": float(external_fret_total),
-            "external_fret_paid": float(external_fret_paid)
+            "credit_notes_amount": float(fret_credit_notes_total)
         },
         "fddq": {
             "total_count": fddq_total,
@@ -5405,8 +5568,8 @@ def get_accounting_summary(
         },
         "combined": {
             "total_amount": float(fret_amount_total) + float(fddq_amount_total),
-            "paid_amount": float(fret_amount_paid) + float(fddq_amount_paid),
-            "unpaid_amount": float(fret_amount_unpaid) + float(fddq_amount_unpaid),
+            "paid_amount": min(float(fret_amount_paid) + float(fddq_amount_paid), float(fret_amount_total) + float(fddq_amount_total)),
+            "unpaid_amount": max(float(fret_amount_unpaid) + float(fddq_amount_unpaid), 0),
             "overdue_count": fret_overdue + fddq_overdue
         }
     }
@@ -5456,7 +5619,7 @@ def get_monthly_breakdown(
 
             fret_regular_paid = sum(float(f.amount or 0) for f in fret_regular if f.status == "paid")
             fret_credit_notes_paid = sum(float(f.amount or 0) for f in fret_credit_notes if f.status == "paid")
-            fret_paid = fret_regular_paid - fret_credit_notes_paid
+            fret_paid = max(fret_regular_paid - fret_credit_notes_paid, 0)
 
             # FDDQ for this month
             fddq_invoices = db.query(FddqInvoice).filter(
@@ -5467,36 +5630,26 @@ def get_monthly_breakdown(
             fddq_total = sum(float(f.amount or 0) for f in fddq_invoices)
             fddq_paid = sum(float(f.amount or 0) for f in fddq_invoices if f.status == "paid")
 
-            # External FRET from FDDQ invoices (added to FRET totals)
-            external_fret = sum(float(f.external_fret_amount or 0) for f in fddq_invoices)
-            external_fret_paid_amt = sum(float(f.external_fret_amount or 0) for f in fddq_invoices if f.status == "paid")
-
-            # Total FRET includes external FRET
-            fret_total_with_external = fret_total + external_fret
-            fret_paid_with_external = fret_paid + external_fret_paid_amt
-
             months.append({
                 "month": month,
                 "year": yr,
                 "fret": {
                     "count": len(fret_regular),
-                    "total": fret_total_with_external,
-                    "paid": fret_paid_with_external,
-                    "unpaid": fret_total_with_external - fret_paid_with_external,
+                    "total": fret_total,
+                    "paid": fret_paid,
+                    "unpaid": max(fret_total - fret_paid, 0),
                     "credit_notes_count": len(fret_credit_notes),
-                    "credit_notes_amount": fret_credit_notes_total,
-                    "external_fret_amount": external_fret,
-                    "external_fret_paid": external_fret_paid_amt
+                    "credit_notes_amount": fret_credit_notes_total
                 },
                 "fddq": {
                     "count": len(fddq_invoices),
                     "total": fddq_total,
                     "paid": fddq_paid,
-                    "unpaid": fddq_total - fddq_paid
+                    "unpaid": max(fddq_total - fddq_paid, 0)
                 },
-                "combined_total": fret_total_with_external + fddq_total,
-                "combined_paid": fret_paid_with_external + fddq_paid,
-                "fret_total": fret_total_with_external,
+                "combined_total": fret_total + fddq_total,
+                "combined_paid": min(fret_paid + fddq_paid, fret_total + fddq_total),
+                "fret_total": fret_total,
                 "fddq_total": fddq_total
             })
 
@@ -5527,7 +5680,7 @@ def get_monthly_breakdown(
 
             fret_regular_paid = sum(float(f.amount or 0) for f in fret_regular if f.status == "paid")
             fret_credit_notes_paid = sum(float(f.amount or 0) for f in fret_credit_notes if f.status == "paid")
-            fret_paid = fret_regular_paid - fret_credit_notes_paid
+            fret_paid = max(fret_regular_paid - fret_credit_notes_paid, 0)
 
             # FDDQ for this month
             fddq_invoices = db.query(FddqInvoice).filter(
@@ -5538,36 +5691,26 @@ def get_monthly_breakdown(
             fddq_total = sum(float(f.amount or 0) for f in fddq_invoices)
             fddq_paid = sum(float(f.amount or 0) for f in fddq_invoices if f.status == "paid")
 
-            # External FRET from FDDQ invoices (added to FRET totals)
-            external_fret = sum(float(f.external_fret_amount or 0) for f in fddq_invoices)
-            external_fret_paid_amt = sum(float(f.external_fret_amount or 0) for f in fddq_invoices if f.status == "paid")
-
-            # Total FRET includes external FRET
-            fret_total_with_external = fret_total + external_fret
-            fret_paid_with_external = fret_paid + external_fret_paid_amt
-
             months.append({
                 "month": month,
                 "year": year,
                 "fret": {
                     "count": len(fret_regular),
-                    "total": fret_total_with_external,
-                    "paid": fret_paid_with_external,
-                    "unpaid": fret_total_with_external - fret_paid_with_external,
+                    "total": fret_total,
+                    "paid": fret_paid,
+                    "unpaid": max(fret_total - fret_paid, 0),
                     "credit_notes_count": len(fret_credit_notes),
-                    "credit_notes_amount": fret_credit_notes_total,
-                    "external_fret_amount": external_fret,
-                    "external_fret_paid": external_fret_paid_amt
+                    "credit_notes_amount": fret_credit_notes_total
                 },
                 "fddq": {
                     "count": len(fddq_invoices),
                     "total": fddq_total,
                     "paid": fddq_paid,
-                    "unpaid": fddq_total - fddq_paid
+                    "unpaid": max(fddq_total - fddq_paid, 0)
                 },
-                "combined_total": fret_total_with_external + fddq_total,
-                "combined_paid": fret_paid_with_external + fddq_paid,
-                "fret_total": fret_total_with_external,
+                "combined_total": fret_total + fddq_total,
+                "combined_paid": min(fret_paid + fddq_paid, fret_total + fddq_total),
+                "fret_total": fret_total,
                 "fddq_total": fddq_total
             })
 
@@ -6360,6 +6503,18 @@ async def get_tracked_shipment(request: Request, tracking_id: int, db: Session =
             "status": tracked.fret_invoice.status,
         }
 
+    # Delivery date change log
+    date_logs = [
+        {
+            "id": log.id,
+            "previous_date": log.previous_date.isoformat() if log.previous_date else None,
+            "new_date": log.new_date.isoformat() if log.new_date else None,
+            "source": log.source,
+            "recorded_at": log.recorded_at.isoformat() if log.recorded_at else None,
+        }
+        for log in tracked.delivery_date_logs
+    ]
+
     return {
         "id": tracked.id,
         "awb_number": tracked.awb_number,
@@ -6392,6 +6547,7 @@ async def get_tracked_shipment(request: Request, tracking_id: int, db: Session =
         "created_at": tracked.created_at.isoformat() if tracked.created_at else None,
         "receipt_pdf_path": tracked.receipt_pdf_path,
         "events": events,
+        "delivery_date_logs": date_logs,
     }
 
 
@@ -6740,6 +6896,18 @@ async def import_tracking_from_receipt(
         db.add(tracked)
         db.commit()
         db.refresh(tracked)
+
+        # Log the initial estimated delivery date from receipt
+        if tracked.estimated_delivery:
+            from .models import DeliveryDateLog
+            date_log = DeliveryDateLog(
+                tracked_shipment_id=tracked.id,
+                previous_date=None,
+                new_date=tracked.estimated_delivery,
+                source='receipt_pdf',
+            )
+            db.add(date_log)
+            db.commit()
 
         # Create corresponding Shipment record for outgoing
         existing_shipment = db.query(Shipment).filter(

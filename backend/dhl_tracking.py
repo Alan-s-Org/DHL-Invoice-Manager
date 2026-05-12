@@ -1014,7 +1014,7 @@ class TrackingService:
         Returns:
             Updated tracking data
         """
-        from .models import TrackingEvent
+        from .models import TrackingEvent, DeliveryDateLog
         from .push_notification import push_service
 
         # Check daily limit BEFORE making the API call (DB is source of truth)
@@ -1025,8 +1025,9 @@ class TrackingService:
                 f"Try again tomorrow."
             )
 
-        # Capture old status for comparison
+        # Capture old status and estimated delivery for comparison
         old_status = tracked_shipment.tracking_status
+        old_estimated_delivery = tracked_shipment.estimated_delivery
 
         try:
             # Increment counter BEFORE the call — DHL counts it regardless of outcome
@@ -1075,14 +1076,28 @@ class TrackingService:
                 tracked_shipment.destination = destination.get("code")
                 tracked_shipment.destination_city = destination.get("city")
 
-            # Update delivery dates
+            # Update delivery dates and log changes
             if result.get("estimated_delivery"):
                 try:
                     est_date = datetime.fromisoformat(
                         result["estimated_delivery"].replace("Z", "+00:00")
                     ).date()
+                    # Log the change if the date is different
+                    if est_date != old_estimated_delivery:
+                        log_entry = DeliveryDateLog(
+                            tracked_shipment_id=tracked_shipment.id,
+                            previous_date=old_estimated_delivery,
+                            new_date=est_date,
+                            source='ship24_api' if isinstance(self.client, Ship24TrackingClient) else 'dhl_api',
+                        )
+                        db.add(log_entry)
+                        if old_estimated_delivery:
+                            logger.info(
+                                f"[TRACKING] AWB {tracked_shipment.awb_number}: "
+                                f"estimated delivery changed {old_estimated_delivery} -> {est_date}"
+                            )
                     tracked_shipment.estimated_delivery = est_date
-                except:
+                except Exception:
                     pass
 
             # Check if delivered
