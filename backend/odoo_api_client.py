@@ -639,6 +639,18 @@ class OdooAPIClient:
             if page_response.status_code != 200:
                 logger.warning(f"[ODOO-API] Portal page fetch returned HTTP {page_response.status_code}")
 
+            # Odoo 19 routes default to csrf=True — extract the per-session csrf_token
+            # from the page's `var odoo = { csrf_token: "..." }` script so we can
+            # include it in the JSON-RPC body, matching what the browser does.
+            csrf_token = None
+            if page_html:
+                m = re.search(r'csrf_token\s*:\s*["\']([^"\']+)["\']', page_html)
+                if m:
+                    csrf_token = m.group(1)
+                    logger.info(f"[ODOO-API] Extracted csrf_token={csrf_token[:12]}...")
+                else:
+                    logger.warning("[ODOO-API] csrf_token not found in portal HTML")
+
             if page_html:
                 # Odoo 17+ emits data-provider-id; Odoo ≤16 used data-payment-option-id.
                 m = re.search(r'data-provider-id=["\'](\d+)["\']', page_html)
@@ -649,14 +661,21 @@ class OdooAPIClient:
                     if m:
                         provider_id = int(m.group(1))
 
-                # Try several attribute names — Odoo has used data-payment-method-id,
-                # data-pm-id and the underscore variants depending on version/theme.
+                # Try every attribute scheme Odoo 16–19 has shipped for the method id.
+                # The Odoo 19 portal radio template may render the id encoded into a
+                # DOM id (e.g. id="o_payment_method_75") rather than a data- attribute.
                 for pattern in (
                     r'data-payment-method-id=["\'](\d+)["\']',
                     r'data-payment_method_id=["\'](\d+)["\']',
                     r'data-pm-id=["\'](\d+)["\']',
+                    r'data-payment-method=["\'](\d+)["\']',
+                    r'data-method-id=["\'](\d+)["\']',
+                    r'id=["\']o_payment_method_(\d+)["\']',
+                    r'id=["\']payment_method_(\d+)["\']',
                     r'name=["\']payment_method_id["\'][^>]*value=["\'](\d+)["\']',
                     r'value=["\'](\d+)["\'][^>]*name=["\']payment_method_id["\']',
+                    r'"payment_method_id"\s*:\s*(\d+)',
+                    r"'payment_method_id'\s*:\s*(\d+)",
                 ):
                     m = re.search(pattern, page_html)
                     if m:
@@ -744,30 +763,34 @@ class OdooAPIClient:
             # uses payment_option_id + currency_id.
             if new_api:
                 if not payment_method_id:
-                    # Attempt the POST anyway so Odoo tells us what it actually
-                    # expects. The portal page in some Odoo 19 themes doesn't
-                    # render data-payment-method-id, and we may be able to rely
-                    # on Odoo picking the provider's primary method by default.
                     logger.warning(
                         "[ODOO-API] No payment_method_id in HTML; posting with "
                         "provider_id only — Odoo's response will reveal whether "
                         "the method is required."
                     )
+                # Match the browser's payload exactly. Captured from DevTools on
+                # Antelope's Odoo 19 instance:
+                #   {provider_id, payment_method_id, token_id=None, amount, flow,
+                #    tokenization_requested, landing_route, is_validation,
+                #    access_token, csrf_token}
                 tx_params = {
                     'provider_id': provider_id,
-                    'token_id': False,
+                    'payment_method_id': payment_method_id,
+                    'token_id': None,
                     'amount': amount,
                     'flow': 'redirect',
                     'tokenization_requested': False,
                     'landing_route': landing_route,
+                    'is_validation': False,
                     'access_token': access_token,
                 }
-                if payment_method_id is not None:
-                    tx_params['payment_method_id'] = payment_method_id
+                if csrf_token:
+                    tx_params['csrf_token'] = csrf_token
                 logger.info(
                     f"[ODOO-API] Odoo {odoo_version} payment params: "
                     f"provider_id={provider_id}, payment_method_id={payment_method_id}, "
-                    f"amount={amount}, route={transaction_route}"
+                    f"amount={amount}, csrf_token={'set' if csrf_token else 'MISSING'}, "
+                    f"route={transaction_route}"
                 )
             else:
                 tx_params = {
