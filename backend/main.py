@@ -2139,11 +2139,9 @@ async def get_payment_url(
                 "payment_url": result['redirect_url'],
             }
 
-        # Fallback: portal URL
-        fallback_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
-        access_token = getattr(invoice, 'access_token', None)
-        if access_token:
-            fallback_url += f"?access_token={access_token}"
+        # Fallback: portal URL. Refresh the access_token from Odoo when our DB
+        # doesn't have one — otherwise the user lands on the Odoo login page.
+        fallback_url = _build_portal_fallback_url(client, odoo_url, invoice)
         logger.warning(f"[PAYMENT] Could not create payment transaction, falling back to portal URL")
         return {"payment_url": fallback_url}
 
@@ -2151,12 +2149,29 @@ async def get_payment_url(
         raise
     except Exception as e:
         logger.error(f"[PAYMENT] Error creating payment transaction: {e}")
-        fallback_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
-        access_token = getattr(invoice, 'access_token', None)
-        if access_token:
-            fallback_url += f"?access_token={access_token}"
+        try:
+            fallback_url = _build_portal_fallback_url(client, odoo_url, invoice)
+        except Exception:
+            fallback_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
         logger.warning(f"[PAYMENT] Falling back to portal URL: {fallback_url}")
         return {"payment_url": fallback_url}
+
+
+def _build_portal_fallback_url(client, odoo_url: str, invoice) -> str:
+    """Build /my/invoices/<id>?access_token=..., refreshing the token from Odoo
+    when our local DB doesn't have one — without it the user is redirected to
+    the Odoo login page."""
+    access_token = getattr(invoice, 'access_token', None)
+    if not access_token and getattr(invoice, 'odoo_id', None):
+        try:
+            access_token = client.ensure_invoice_access_token(invoice.odoo_id)
+        except Exception as e:
+            logger.warning(f"[PAYMENT] Could not refresh access_token: {e}")
+            access_token = None
+    fallback_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
+    if access_token:
+        fallback_url += f"?access_token={access_token}"
+    return fallback_url
 
 
 @app.post("/api/invoices/refresh-payment-status")

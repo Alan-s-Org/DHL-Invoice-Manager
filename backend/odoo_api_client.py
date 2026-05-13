@@ -46,10 +46,30 @@ class OdooAPIClient:
         self.username = username
         self.password = password
         self.uid = None
+        self._odoo_version = None  # cached major version (lazy-loaded)
 
         # XML-RPC endpoints
         self.common = xmlrpc.client.ServerProxy(f'{self.url}/xmlrpc/2/common')
         self.models = xmlrpc.client.ServerProxy(f'{self.url}/xmlrpc/2/object')
+
+    def get_server_version(self) -> int:
+        """Return the Odoo major version (e.g. 16, 17, 18, 19). 0 if unknown.
+
+        Cached on first call.
+        """
+        if self._odoo_version is not None:
+            return self._odoo_version
+        try:
+            info = self.common.version()
+            serie = info.get('server_serie') or info.get('server_version') or ''
+            major = int(serie.split('.')[0])
+            self._odoo_version = major
+            logger.info(f"[ODOO-API] Detected Odoo version: {serie}")
+            return major
+        except Exception as e:
+            logger.warning(f"[ODOO-API] Could not detect Odoo version: {e}")
+            self._odoo_version = 0
+            return 0
 
     def authenticate(self) -> int:
         """
@@ -395,18 +415,129 @@ class OdooAPIClient:
 
         return result
 
+    def ensure_invoice_access_token(self, invoice_id: int) -> Optional[str]:
+        """Read or generate an access_token for an account.move."""
+        try:
+            invoices = self._execute(
+                'account.move', 'read', [invoice_id],
+                fields=['access_token'],
+            )
+            token = invoices[0].get('access_token') if invoices else None
+            if token:
+                return token
+            self._execute('account.move', '_portal_ensure_token', [[invoice_id]])
+            invoices = self._execute(
+                'account.move', 'read', [invoice_id],
+                fields=['access_token'],
+            )
+            return invoices[0].get('access_token') if invoices else None
+        except Exception as e:
+            logger.warning(f"[ODOO-API] Could not get/generate access_token for invoice {invoice_id}: {e}")
+            return None
+
+    def _discover_payment_config(self, invoice_id: int) -> Optional[Dict[str, Any]]:
+        """Look up provider_id, payment_method_id, amount and currency for an
+        invoice via XML-RPC instead of scraping the portal HTML.
+
+        Needed on Odoo 17+, where the payment form is rendered client-side by
+        OWL and the legacy data-payment-option-id attribute isn't in the
+        initial HTML response.
+        """
+        try:
+            invoices = self._execute(
+                'account.move', 'read', [invoice_id],
+                fields=['amount_residual', 'currency_id', 'company_id', 'name'],
+            )
+        except Exception as e:
+            logger.error(f"[ODOO-API] Could not read invoice {invoice_id}: {e}")
+            return None
+        if not invoices:
+            return None
+        inv = invoices[0]
+
+        amount = float(inv.get('amount_residual') or 0)
+        currency = inv.get('currency_id')
+        currency_id = currency[0] if isinstance(currency, (list, tuple)) and currency else None
+        company = inv.get('company_id')
+        company_id = company[0] if isinstance(company, (list, tuple)) and company else None
+
+        if amount <= 0:
+            logger.warning(f"[ODOO-API] Invoice {invoice_id} has amount_residual={amount} — nothing to pay")
+            return None
+
+        provider_domain = [['state', 'in', ['enabled', 'test']]]
+        if company_id:
+            provider_domain.append(['company_id', '=', company_id])
+        try:
+            providers = self._execute(
+                'payment.provider', 'search_read', provider_domain,
+                fields=['id', 'code', 'name', 'state'],
+            )
+        except Exception as e:
+            logger.error(f"[ODOO-API] payment.provider search failed: {e}")
+            return None
+        if not providers:
+            logger.error(f"[ODOO-API] No enabled payment.provider for invoice {invoice_id}")
+            return None
+
+        # Prefer PayZen (legacy code 'payzen' or 'authorize_payzen'); fall back to first enabled
+        def is_payzen(p):
+            code = (p.get('code') or '').lower()
+            name = (p.get('name') or '').lower()
+            return 'payzen' in code or 'payzen' in name or 'lyra' in code or 'lyra' in name
+        provider = next((p for p in providers if is_payzen(p)), providers[0])
+        provider_id = provider['id']
+        logger.info(
+            f"[ODOO-API] Selected payment provider id={provider_id} "
+            f"code={provider.get('code')!r} name={provider.get('name')!r}"
+        )
+
+        try:
+            methods = self._execute(
+                'payment.method', 'search_read',
+                [
+                    ['provider_ids', 'in', [provider_id]],
+                    ['active', '=', True],
+                ],
+                fields=['id', 'name', 'code'],
+            )
+        except Exception as e:
+            logger.error(f"[ODOO-API] payment.method search failed: {e}")
+            return None
+        if not methods:
+            logger.error(f"[ODOO-API] No active payment.method for provider {provider_id}")
+            return None
+
+        def is_card(m):
+            code = (m.get('code') or '').lower()
+            name = (m.get('name') or '').lower()
+            return code in ('card', 'unknown') or 'card' in name or 'carte' in name
+        method = next((m for m in methods if is_card(m)), methods[0])
+        payment_method_id = method['id']
+        logger.info(
+            f"[ODOO-API] Selected payment method id={payment_method_id} "
+            f"code={method.get('code')!r} name={method.get('name')!r}"
+        )
+
+        return {
+            'provider_id': provider_id,
+            'payment_method_id': payment_method_id,
+            'amount': amount,
+            'currency_id': currency_id,
+            'invoice_name': inv.get('name'),
+        }
+
     def get_payment_link(self, invoice_id: int, app_return_url: str = None) -> Optional[Dict[str, Any]]:
         """
         Create a payment transaction in Odoo and get the PayZen redirect form.
 
         Replicates what the browser does when clicking "Payer" on the Odoo portal:
         1. Get invoice access_token via XML-RPC
-        2. Fetch the public portal page to extract provider_id / payment_method_id
+        2. Discover provider_id / payment_method_id (XML-RPC on Odoo 17+,
+           HTML scrape on Odoo ≤16)
         3. Authenticate to Odoo web session via HTTP
-        4. POST to /my/invoices/{id}/transaction to create the transaction
+        4. POST to /invoice/transaction/{id} to create the transaction
         5. Return the redirect_form_html for the frontend to auto-submit
-
-        All payment provider info comes from the public portal page (no admin rights needed).
 
         Args:
             invoice_id: Odoo invoice ID (account.move)
@@ -419,36 +550,14 @@ class OdooAPIClient:
         import re
 
         try:
-            # Step 1: Get invoice access_token via XML-RPC
-            invoices = self._execute(
-                'account.move',
-                'read',
-                [invoice_id],
-                fields=['access_token', 'name'],
-            )
-            if not invoices:
-                logger.error(f"[ODOO-API] Invoice {invoice_id} not found in Odoo")
-                return None
+            odoo_version = self.get_server_version()
+            new_api = odoo_version >= 17  # provider_id + payment_method_id, strict kwargs
 
-            inv = invoices[0]
-            access_token = inv.get('access_token')
-
-            if not access_token:
-                # Try to generate access token
-                try:
-                    self._execute('account.move', '_portal_ensure_token', [[invoice_id]])
-                    invoices = self._execute(
-                        'account.move', 'read', [invoice_id],
-                        fields=['access_token'],
-                    )
-                    access_token = invoices[0].get('access_token') if invoices else None
-                except Exception as e:
-                    logger.warning(f"[ODOO-API] Could not generate access_token: {e}")
-
+            # Step 1: Get / generate invoice access_token via XML-RPC
+            access_token = self.ensure_invoice_access_token(invoice_id)
             if not access_token:
                 logger.error(f"[ODOO-API] No access_token for invoice {invoice_id}")
                 return None
-
             logger.info(f"[ODOO-API] Got access_token={access_token[:8]}... for invoice {invoice_id}")
 
             # Step 2: Authenticate to Odoo web session
@@ -479,110 +588,90 @@ class OdooAPIClient:
 
             logger.info(f"[ODOO-API] Odoo web session authenticated")
 
-            # Step 3: Fetch the portal invoice page to extract provider/method IDs
-            portal_url = f"{self.url}/my/invoices/{invoice_id}?access_token={access_token}"
-            page_response = session.get(portal_url, timeout=30)
+            # Step 3: Discover provider_id / payment_method_id / amount / currency.
+            # Odoo 17+ renders the payment form client-side via OWL, so the portal HTML
+            # doesn't contain the data attributes — fetch the config via XML-RPC instead.
+            # Odoo ≤16 still renders server-side, so we keep HTML scraping as a fallback.
+            landing_route = f"/my/invoices/{invoice_id}?access_token={access_token}"
+            transaction_route = f"/invoice/transaction/{invoice_id}"
 
-            if page_response.status_code != 200:
-                logger.error(f"[ODOO-API] Portal page fetch failed: HTTP {page_response.status_code}")
-                return None
+            if new_api:
+                config = self._discover_payment_config(invoice_id)
+                if not config:
+                    return None
+                tx_params = {
+                    'provider_id': config['provider_id'],
+                    'payment_method_id': config['payment_method_id'],
+                    'token_id': False,
+                    'amount': config['amount'],
+                    'flow': 'redirect',
+                    'tokenization_requested': False,
+                    'landing_route': landing_route,
+                    'access_token': access_token,
+                }
+                logger.info(
+                    f"[ODOO-API] Odoo {odoo_version} payment params: "
+                    f"provider_id={config['provider_id']}, "
+                    f"payment_method_id={config['payment_method_id']}, "
+                    f"amount={config['amount']}, route={transaction_route}"
+                )
+            else:
+                # Legacy Odoo ≤16: extract from portal HTML
+                portal_url = f"{self.url}/my/invoices/{invoice_id}?access_token={access_token}"
+                page_response = session.get(portal_url, timeout=30)
+                if page_response.status_code != 200:
+                    logger.error(f"[ODOO-API] Portal page fetch failed: HTTP {page_response.status_code}")
+                    return None
+                page_html = page_response.text
 
-            page_html = page_response.text
+                payment_option_id = None
+                m = re.search(r'data-payment-option-id=["\'](\d+)["\']', page_html)
+                if m:
+                    payment_option_id = int(m.group(1))
 
-            # Extract payment info from the portal page HTML.
-            # The o_payment_form has: data-amount, data-currency-id,
-            # data-transaction-route, data-landing-route.
-            # The o_payment_radio input has: data-payment-option-id (== provider_id),
-            # data-payment-method-id (NEW in Odoo 17+, REQUIRED), data-payment-option-type.
+                amount = None
+                m = re.search(r'data-amount=["\']([0-9.]+)["\']', page_html)
+                if m:
+                    amount = float(m.group(1))
 
-            # provider id — Odoo kept the legacy attribute name data-payment-option-id
-            # through Odoo 18, but some templates also emit data-provider-id. Accept either.
-            payment_option_id = None
-            option_match = re.search(r'data-payment-option-id=["\'](\d+)["\']', page_html)
-            if option_match:
-                payment_option_id = int(option_match.group(1))
-            if not payment_option_id:
-                provider_match = re.search(r'data-provider-id=["\'](\d+)["\']', page_html)
-                if provider_match:
-                    payment_option_id = int(provider_match.group(1))
+                currency_id = None
+                m = re.search(r'data-currency-id=["\'](\d+)["\']', page_html)
+                if m:
+                    currency_id = int(m.group(1))
 
-            # payment method id — required by Odoo 17+. The old Odoo 14–16 portal didn't
-            # render this attribute, so we treat it as optional and only include it in
-            # the POST body when present.
-            payment_method_id = None
-            method_match = re.search(r'data-payment-method-id=["\'](\d+)["\']', page_html)
-            if method_match:
-                payment_method_id = int(method_match.group(1))
+                m = re.search(r'data-transaction-route=["\']([^"\']+)["\']', page_html)
+                if m:
+                    transaction_route = m.group(1)
 
-            # Extract amount and currency_id from the payment form
-            amount = None
-            amount_match = re.search(r'data-amount=["\']([0-9.]+)["\']', page_html)
-            if amount_match:
-                amount = float(amount_match.group(1))
+                m = re.search(r'data-landing-route=["\']([^"\']+)["\']', page_html)
+                if m:
+                    landing_route = m.group(1)
 
-            currency_id = None
-            currency_match = re.search(r'data-currency-id=["\'](\d+)["\']', page_html)
-            if currency_match:
-                currency_id = int(currency_match.group(1))
+                if not payment_option_id or amount is None or currency_id is None:
+                    logger.error(
+                        f"[ODOO-API] Could not extract legacy payment form data: "
+                        f"payment_option_id={payment_option_id}, amount={amount}, "
+                        f"currency_id={currency_id}"
+                    )
+                    return None
 
-            # Extract the transaction route from the form
-            transaction_route = None
-            route_match = re.search(r'data-transaction-route=["\']([^"\']+)["\']', page_html)
-            if route_match:
-                transaction_route = route_match.group(1)
+                tx_params = {
+                    'payment_option_id': payment_option_id,
+                    'amount': amount,
+                    'currency_id': currency_id,
+                    'token_id': False,
+                    'flow': 'redirect',
+                    'tokenization_requested': False,
+                    'landing_route': landing_route,
+                    'access_token': access_token,
+                }
 
-            # Extract landing route from the form
-            landing_route_match = re.search(r'data-landing-route=["\']([^"\']+)["\']', page_html)
-            landing_route = landing_route_match.group(1) if landing_route_match else f"/my/invoices/{invoice_id}?access_token={access_token}"
-
-            # Override landing_route to redirect back to our app after payment
+            # Override landing_route to bring the user back into our app after payment
             if app_return_url:
-                landing_route = app_return_url
+                tx_params['landing_route'] = app_return_url
                 logger.info(f"[ODOO-API] Overriding landing_route to: {app_return_url}")
 
-            if not payment_option_id or amount is None or currency_id is None:
-                logger.error(
-                    f"[ODOO-API] Could not extract payment form data: "
-                    f"payment_option_id={payment_option_id}, amount={amount}, "
-                    f"currency_id={currency_id}, payment_method_id={payment_method_id}"
-                )
-                form_tag = re.search(r'<form[^>]*o_payment_form[^>]*>', page_html)
-                if form_tag:
-                    logger.error(f"[ODOO-API] o_payment_form tag: {form_tag.group(0)[:500]}")
-                else:
-                    logger.error(
-                        f"[ODOO-API] o_payment_form not found in portal HTML "
-                        f"(page length={len(page_html)} chars) — Odoo may be rendering "
-                        f"the payment form via OWL after page load"
-                    )
-                return None
-
-            if not transaction_route:
-                # Odoo 14–18 invoice payment endpoint. Trailing slash works on both.
-                transaction_route = f"/invoice/transaction/{invoice_id}"
-
-            logger.info(
-                f"[ODOO-API] Extracted from portal: payment_option_id={payment_option_id}, "
-                f"payment_method_id={payment_method_id}, amount={amount}, "
-                f"currency_id={currency_id}, route={transaction_route}"
-            )
-
-            # Step 4: Create payment transaction (same as clicking "Payer" in portal).
-            # Odoo 17+ requires payment_method_id alongside payment_option_id; older
-            # Odoo versions ignore the extra key, so always include it when extracted.
-            tx_params = {
-                'payment_option_id': payment_option_id,
-                'amount': amount,
-                'currency_id': currency_id,
-                'token_id': False,
-                'flow': 'redirect',
-                'tokenization_requested': False,
-                'landing_route': landing_route,
-                'access_token': access_token,
-            }
-            if payment_method_id is not None:
-                tx_params['payment_method_id'] = payment_method_id
-
+            # Step 4: Create the payment transaction (JSON-RPC, same as clicking "Payer")
             tx_response = session.post(
                 f'{self.url}{transaction_route}',
                 json={
