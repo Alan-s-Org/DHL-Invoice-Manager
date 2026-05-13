@@ -489,15 +489,30 @@ class OdooAPIClient:
 
             page_html = page_response.text
 
-            # Extract payment info from the portal page HTML
-            # The o_payment_form has: data-amount, data-currency-id, data-transaction-route, data-landing-route
-            # The o_payment_radio input has: data-payment-option-id, data-payment-option-type
+            # Extract payment info from the portal page HTML.
+            # The o_payment_form has: data-amount, data-currency-id,
+            # data-transaction-route, data-landing-route.
+            # The o_payment_radio input has: data-payment-option-id (== provider_id),
+            # data-payment-method-id (NEW in Odoo 17+, REQUIRED), data-payment-option-type.
 
-            # Extract payment_option_id (provider) from radio input
+            # provider id — Odoo kept the legacy attribute name data-payment-option-id
+            # through Odoo 18, but some templates also emit data-provider-id. Accept either.
             payment_option_id = None
             option_match = re.search(r'data-payment-option-id=["\'](\d+)["\']', page_html)
             if option_match:
                 payment_option_id = int(option_match.group(1))
+            if not payment_option_id:
+                provider_match = re.search(r'data-provider-id=["\'](\d+)["\']', page_html)
+                if provider_match:
+                    payment_option_id = int(provider_match.group(1))
+
+            # payment method id — required by Odoo 17+. The old Odoo 14–16 portal didn't
+            # render this attribute, so we treat it as optional and only include it in
+            # the POST body when present.
+            payment_method_id = None
+            method_match = re.search(r'data-payment-method-id=["\'](\d+)["\']', page_html)
+            if method_match:
+                payment_method_id = int(method_match.group(1))
 
             # Extract amount and currency_id from the payment form
             amount = None
@@ -526,17 +541,35 @@ class OdooAPIClient:
                 logger.info(f"[ODOO-API] Overriding landing_route to: {app_return_url}")
 
             if not payment_option_id or amount is None or currency_id is None:
-                logger.error(f"[ODOO-API] Could not extract payment form data: "
-                             f"payment_option_id={payment_option_id}, amount={amount}, currency_id={currency_id}")
+                logger.error(
+                    f"[ODOO-API] Could not extract payment form data: "
+                    f"payment_option_id={payment_option_id}, amount={amount}, "
+                    f"currency_id={currency_id}, payment_method_id={payment_method_id}"
+                )
+                form_tag = re.search(r'<form[^>]*o_payment_form[^>]*>', page_html)
+                if form_tag:
+                    logger.error(f"[ODOO-API] o_payment_form tag: {form_tag.group(0)[:500]}")
+                else:
+                    logger.error(
+                        f"[ODOO-API] o_payment_form not found in portal HTML "
+                        f"(page length={len(page_html)} chars) — Odoo may be rendering "
+                        f"the payment form via OWL after page load"
+                    )
                 return None
 
             if not transaction_route:
-                transaction_route = f"/invoice/transaction/{invoice_id}/"
+                # Odoo 14–18 invoice payment endpoint. Trailing slash works on both.
+                transaction_route = f"/invoice/transaction/{invoice_id}"
 
-            logger.info(f"[ODOO-API] Extracted from portal: payment_option_id={payment_option_id}, "
-                         f"amount={amount}, currency_id={currency_id}, route={transaction_route}")
+            logger.info(
+                f"[ODOO-API] Extracted from portal: payment_option_id={payment_option_id}, "
+                f"payment_method_id={payment_method_id}, amount={amount}, "
+                f"currency_id={currency_id}, route={transaction_route}"
+            )
 
-            # Step 4: Create payment transaction (same as clicking "Payer" in portal)
+            # Step 4: Create payment transaction (same as clicking "Payer" in portal).
+            # Odoo 17+ requires payment_method_id alongside payment_option_id; older
+            # Odoo versions ignore the extra key, so always include it when extracted.
             tx_params = {
                 'payment_option_id': payment_option_id,
                 'amount': amount,
@@ -547,6 +580,8 @@ class OdooAPIClient:
                 'landing_route': landing_route,
                 'access_token': access_token,
             }
+            if payment_method_id is not None:
+                tx_params['payment_method_id'] = payment_method_id
 
             tx_response = session.post(
                 f'{self.url}{transaction_route}',
@@ -560,14 +595,21 @@ class OdooAPIClient:
             )
 
             if tx_response.status_code != 200:
-                logger.error(f"[ODOO-API] Transaction creation failed: HTTP {tx_response.status_code}")
+                logger.error(
+                    f"[ODOO-API] Transaction creation failed: HTTP {tx_response.status_code}, "
+                    f"body: {tx_response.text[:500]}"
+                )
                 return None
 
             tx_data = tx_response.json()
 
             if tx_data.get('error'):
-                error_msg = tx_data['error'].get('data', {}).get('message', str(tx_data['error']))
+                error_data = tx_data['error'].get('data', {}) or {}
+                error_msg = error_data.get('message') or str(tx_data['error'])
+                error_debug = error_data.get('debug', '')[:500] if error_data.get('debug') else ''
                 logger.error(f"[ODOO-API] Transaction error: {error_msg}")
+                if error_debug:
+                    logger.error(f"[ODOO-API] Transaction error debug: {error_debug}")
                 return None
 
             result = tx_data.get('result', {})
@@ -730,6 +772,9 @@ class OdooAPIClient:
                     logger.warning(f"[ODOO-API] payment.transaction search by reference failed: {e}")
 
             # Method 3: Check account.payment records linked to the invoices
+            # In Odoo 17/18, a "group payment" from the account.payment.register wizard
+            # still creates a single account.payment with reconciled_invoice_ids containing
+            # all paid invoices — so this query handles native group payments transparently.
             remaining_unpaid = [oid for oid in still_unpaid_ids if oid not in paid_by_tx]
             if remaining_unpaid:
                 try:
@@ -738,7 +783,7 @@ class OdooAPIClient:
                         'search_read',
                         [
                             ['reconciled_invoice_ids', 'in', remaining_unpaid],
-                            ['state', 'in', ['posted', 'sent', 'reconciled']],
+                            ['state', 'in', ['posted', 'sent', 'reconciled', 'paid', 'in_process']],
                         ],
                         fields=['reconciled_invoice_ids', 'state', 'amount'],
                     )
@@ -751,6 +796,50 @@ class OdooAPIClient:
                 except Exception as e:
                     logger.warning(f"[ODOO-API] account.payment search failed: {e}")
 
+            # Method 4: Check account.payment.group (OCA module / newer Odoo localizations)
+            # Antelope's Odoo now uses group payments — a single account.payment.group
+            # aggregates multiple account.payment lines and pays multiple invoices at once.
+            # The group's matched_move_line_ids / to_pay_move_line_ids point to the
+            # journal items being paid; their move_id is the invoice (account.move).
+            remaining_unpaid = [oid for oid in still_unpaid_ids if oid not in paid_by_tx]
+            if remaining_unpaid:
+                try:
+                    groups = self._execute(
+                        'account.payment.group',
+                        'search_read',
+                        [
+                            ['to_pay_move_line_ids.move_id', 'in', remaining_unpaid],
+                            ['state', 'in', ['posted', 'confirmed', 'paid']],
+                        ],
+                        fields=['id', 'name', 'state', 'to_pay_move_line_ids', 'matched_move_line_ids'],
+                    )
+                    logger.info(f"[ODOO-API] account.payment.group search: found {len(groups)} group(s)")
+                    line_ids = []
+                    for grp in groups:
+                        line_ids.extend(grp.get('matched_move_line_ids') or grp.get('to_pay_move_line_ids') or [])
+                    if line_ids:
+                        lines = self._execute(
+                            'account.move.line',
+                            'read',
+                            list(set(line_ids)),
+                            fields=['move_id'],
+                        )
+                        for line in lines:
+                            move_id = line.get('move_id')
+                            if isinstance(move_id, (list, tuple)) and move_id:
+                                move_id = move_id[0]
+                            if move_id in remaining_unpaid and move_id not in paid_by_tx:
+                                paid_by_tx.add(move_id)
+                                logger.info(f"[ODOO-API] Invoice {move_id}: found in confirmed payment group")
+                except xmlrpc.client.Fault as e:
+                    msg = str(e).lower()
+                    if 'account.payment.group' in msg and ('does not exist' in msg or 'unknown' in msg or 'no such' in msg or 'invalidmodel' in msg):
+                        logger.debug("[ODOO-API] account.payment.group not available in this Odoo instance, skipping")
+                    else:
+                        logger.warning(f"[ODOO-API] account.payment.group search failed: {e}")
+                except Exception as e:
+                    logger.warning(f"[ODOO-API] account.payment.group search failed: {e}")
+
             for inv_id in paid_by_tx:
                 result[inv_id] = 'paid'
 
@@ -761,13 +850,21 @@ class OdooAPIClient:
 
     @staticmethod
     def _map_payment_state(state) -> str:
-        """Map Odoo payment state to our status."""
+        """Map Odoo payment state to our status.
+
+        Covers payment_state values across Odoo 14–18:
+        - paid, in_payment, not_paid, partial, reversed (all versions)
+        - invoicing_legacy (legacy data migrated from older Odoo)
+        - blocked (Odoo 18: invoice manually marked as not collectable)
+        """
         mapping = {
             'paid': 'paid',
             'in_payment': 'paid',      # Odoo portal treats in_payment as paid
             'not_paid': 'unpaid',
             'partial': 'partial',
             'reversed': 'reversed',
+            'blocked': 'unpaid',       # Odoo 18: invoice flagged uncollectable
+            'invoicing_legacy': 'unpaid',
         }
         result = mapping.get(state)
         if result is None:
@@ -832,13 +929,24 @@ class OdooAPIClient:
                 logger.info(f"[ODOO-API] Found {len(attachments)} PDF attachment(s) on payment.transaction {transaction_id}")
                 return attachments[0]
 
-            # Try on account.payment linked to this transaction
-            payments = self._execute(
-                'account.payment',
-                'search_read',
-                [[['payment_transaction_id', '=', transaction_id]]],
-                fields=['id'],
-            )
+            # Try on account.payment linked to this transaction.
+            # payment_group_id only exists if the account_payment_group module is installed,
+            # so read it optionally and fall back to id-only on field-not-found errors.
+            try:
+                payments = self._execute(
+                    'account.payment',
+                    'search_read',
+                    [['payment_transaction_id', '=', transaction_id]],
+                    fields=['id', 'payment_group_id'],
+                )
+            except xmlrpc.client.Fault:
+                payments = self._execute(
+                    'account.payment',
+                    'search_read',
+                    [['payment_transaction_id', '=', transaction_id]],
+                    fields=['id'],
+                )
+            payment_group_ids = set()
             for payment in payments:
                 pay_attachments = self._execute(
                     'ir.attachment',
@@ -853,6 +961,30 @@ class OdooAPIClient:
                 if pay_attachments:
                     logger.info(f"[ODOO-API] Found PDF attachment on account.payment {payment['id']}")
                     return pay_attachments[0]
+                # Track parent payment group for group-payment receipts
+                grp = payment.get('payment_group_id')
+                if isinstance(grp, (list, tuple)) and grp:
+                    payment_group_ids.add(grp[0])
+
+            # Try on account.payment.group (group payments — receipt is often attached
+            # to the parent group rather than the individual payment)
+            for grp_id in payment_group_ids:
+                try:
+                    grp_attachments = self._execute(
+                        'ir.attachment',
+                        'search_read',
+                        [
+                            ['res_model', '=', 'account.payment.group'],
+                            ['res_id', '=', grp_id],
+                            ['mimetype', 'like', 'pdf'],
+                        ],
+                        fields=['name', 'datas', 'mimetype'],
+                    )
+                    if grp_attachments:
+                        logger.info(f"[ODOO-API] Found PDF attachment on account.payment.group {grp_id}")
+                        return grp_attachments[0]
+                except Exception as e:
+                    logger.debug(f"[ODOO-API] account.payment.group attachment lookup failed: {e}")
 
             # Try mail.message attachments on the transaction
             messages = self._execute(
