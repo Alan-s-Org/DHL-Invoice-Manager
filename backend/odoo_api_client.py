@@ -435,6 +435,36 @@ class OdooAPIClient:
             logger.warning(f"[ODOO-API] Could not get/generate access_token for invoice {invoice_id}: {e}")
             return None
 
+    def _log_payment_html_diagnostics(self, page_html: str, invoice_id: int) -> None:
+        """Dump structured info about the o_payment_form contents so we can
+        identify which attribute Odoo 19 actually uses for payment_method_id."""
+        import re
+        form_open = re.search(r'<form[^>]*o_payment_form[^>]*>', page_html)
+        if not form_open:
+            logger.error(f"[ODOO-API] No o_payment_form in portal HTML (length={len(page_html)})")
+            return
+        start = form_open.start()
+        # Grab up to ~5kb of the form body for inspection
+        snippet = page_html[start:start + 5000]
+        # Walk the snippet to the matching </form> if we can find one nearby
+        end_match = re.search(r'</form>', snippet)
+        if end_match:
+            snippet = snippet[:end_match.end()]
+        logger.error(f"[ODOO-API] o_payment_form contents (truncated to {len(snippet)} chars):\n{snippet}")
+
+        # Highlight any element that looks like it carries the method id
+        method_hints = re.findall(
+            r'<(?:input|label|div|span|button)[^>]*(?:method[_-]?id|payment[_-]?method|provider[_-]?code)[^>]*>',
+            snippet, re.IGNORECASE,
+        )
+        for hint in method_hints[:20]:
+            logger.error(f"[ODOO-API] method-related element: {hint[:300]}")
+
+        # Anything with 'payzen' / 'lyra' to confirm provider rendering
+        provider_hits = re.findall(r'(?i)(?:payzen|lyra)[^"\'<>]{0,80}', snippet)
+        for hit in provider_hits[:5]:
+            logger.error(f"[ODOO-API] provider hit: {hit[:200]}")
+
     def _discover_payment_config(self, invoice_id: int) -> Optional[Dict[str, Any]]:
         """Look up provider_id, payment_method_id, amount and currency for an
         invoice via XML-RPC instead of scraping the portal HTML.
@@ -619,9 +649,19 @@ class OdooAPIClient:
                     if m:
                         provider_id = int(m.group(1))
 
-                m = re.search(r'data-payment-method-id=["\'](\d+)["\']', page_html)
-                if m:
-                    payment_method_id = int(m.group(1))
+                # Try several attribute names — Odoo has used data-payment-method-id,
+                # data-pm-id and the underscore variants depending on version/theme.
+                for pattern in (
+                    r'data-payment-method-id=["\'](\d+)["\']',
+                    r'data-payment_method_id=["\'](\d+)["\']',
+                    r'data-pm-id=["\'](\d+)["\']',
+                    r'name=["\']payment_method_id["\'][^>]*value=["\'](\d+)["\']',
+                    r'value=["\'](\d+)["\'][^>]*name=["\']payment_method_id["\']',
+                ):
+                    m = re.search(pattern, page_html)
+                    if m:
+                        payment_method_id = int(m.group(1))
+                        break
 
                 m = re.search(r'data-amount=["\']([0-9.]+)["\']', page_html)
                 if m:
@@ -644,6 +684,11 @@ class OdooAPIClient:
                     f"payment_method_id={payment_method_id}, amount={amount}, "
                     f"currency_id={currency_id}, route={transaction_route}"
                 )
+
+                # If anything is missing, log structured diagnostics about what the
+                # portal HTML actually contains so we can identify the new template.
+                if not provider_id or amount is None or (new_api and not payment_method_id):
+                    self._log_payment_html_diagnostics(page_html, invoice_id)
 
             # If HTML scrape couldn't find what we need, try XML-RPC discovery.
             # This only works for users with payment.provider read access (admins);
@@ -699,14 +744,17 @@ class OdooAPIClient:
             # uses payment_option_id + currency_id.
             if new_api:
                 if not payment_method_id:
-                    logger.error(
-                        "[ODOO-API] Odoo 17+ requires payment_method_id but none "
-                        "could be determined — aborting"
+                    # Attempt the POST anyway so Odoo tells us what it actually
+                    # expects. The portal page in some Odoo 19 themes doesn't
+                    # render data-payment-method-id, and we may be able to rely
+                    # on Odoo picking the provider's primary method by default.
+                    logger.warning(
+                        "[ODOO-API] No payment_method_id in HTML; posting with "
+                        "provider_id only — Odoo's response will reveal whether "
+                        "the method is required."
                     )
-                    return None
                 tx_params = {
                     'provider_id': provider_id,
-                    'payment_method_id': payment_method_id,
                     'token_id': False,
                     'amount': amount,
                     'flow': 'redirect',
@@ -714,6 +762,8 @@ class OdooAPIClient:
                     'landing_route': landing_route,
                     'access_token': access_token,
                 }
+                if payment_method_id is not None:
+                    tx_params['payment_method_id'] = payment_method_id
                 logger.info(
                     f"[ODOO-API] Odoo {odoo_version} payment params: "
                     f"provider_id={provider_id}, payment_method_id={payment_method_id}, "
