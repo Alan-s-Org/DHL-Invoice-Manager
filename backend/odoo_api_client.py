@@ -489,15 +489,30 @@ class OdooAPIClient:
 
             page_html = page_response.text
 
-            # Extract payment info from the portal page HTML
-            # The o_payment_form has: data-amount, data-currency-id, data-transaction-route, data-landing-route
-            # The o_payment_radio input has: data-payment-option-id, data-payment-option-type
+            # Extract payment info from the portal page HTML.
+            # The o_payment_form has: data-amount, data-currency-id,
+            # data-transaction-route, data-landing-route.
+            # The o_payment_radio input has: data-payment-option-id (== provider_id),
+            # data-payment-method-id (NEW in Odoo 17+, REQUIRED), data-payment-option-type.
 
-            # Extract payment_option_id (provider) from radio input
+            # provider id — Odoo kept the legacy attribute name data-payment-option-id
+            # through Odoo 18, but some templates also emit data-provider-id. Accept either.
             payment_option_id = None
             option_match = re.search(r'data-payment-option-id=["\'](\d+)["\']', page_html)
             if option_match:
                 payment_option_id = int(option_match.group(1))
+            if not payment_option_id:
+                provider_match = re.search(r'data-provider-id=["\'](\d+)["\']', page_html)
+                if provider_match:
+                    payment_option_id = int(provider_match.group(1))
+
+            # payment method id — required by Odoo 17+. The old Odoo 14–16 portal didn't
+            # render this attribute, so we treat it as optional and only include it in
+            # the POST body when present.
+            payment_method_id = None
+            method_match = re.search(r'data-payment-method-id=["\'](\d+)["\']', page_html)
+            if method_match:
+                payment_method_id = int(method_match.group(1))
 
             # Extract amount and currency_id from the payment form
             amount = None
@@ -526,17 +541,35 @@ class OdooAPIClient:
                 logger.info(f"[ODOO-API] Overriding landing_route to: {app_return_url}")
 
             if not payment_option_id or amount is None or currency_id is None:
-                logger.error(f"[ODOO-API] Could not extract payment form data: "
-                             f"payment_option_id={payment_option_id}, amount={amount}, currency_id={currency_id}")
+                logger.error(
+                    f"[ODOO-API] Could not extract payment form data: "
+                    f"payment_option_id={payment_option_id}, amount={amount}, "
+                    f"currency_id={currency_id}, payment_method_id={payment_method_id}"
+                )
+                form_tag = re.search(r'<form[^>]*o_payment_form[^>]*>', page_html)
+                if form_tag:
+                    logger.error(f"[ODOO-API] o_payment_form tag: {form_tag.group(0)[:500]}")
+                else:
+                    logger.error(
+                        f"[ODOO-API] o_payment_form not found in portal HTML "
+                        f"(page length={len(page_html)} chars) — Odoo may be rendering "
+                        f"the payment form via OWL after page load"
+                    )
                 return None
 
             if not transaction_route:
-                transaction_route = f"/invoice/transaction/{invoice_id}/"
+                # Odoo 14–18 invoice payment endpoint. Trailing slash works on both.
+                transaction_route = f"/invoice/transaction/{invoice_id}"
 
-            logger.info(f"[ODOO-API] Extracted from portal: payment_option_id={payment_option_id}, "
-                         f"amount={amount}, currency_id={currency_id}, route={transaction_route}")
+            logger.info(
+                f"[ODOO-API] Extracted from portal: payment_option_id={payment_option_id}, "
+                f"payment_method_id={payment_method_id}, amount={amount}, "
+                f"currency_id={currency_id}, route={transaction_route}"
+            )
 
-            # Step 4: Create payment transaction (same as clicking "Payer" in portal)
+            # Step 4: Create payment transaction (same as clicking "Payer" in portal).
+            # Odoo 17+ requires payment_method_id alongside payment_option_id; older
+            # Odoo versions ignore the extra key, so always include it when extracted.
             tx_params = {
                 'payment_option_id': payment_option_id,
                 'amount': amount,
@@ -547,6 +580,8 @@ class OdooAPIClient:
                 'landing_route': landing_route,
                 'access_token': access_token,
             }
+            if payment_method_id is not None:
+                tx_params['payment_method_id'] = payment_method_id
 
             tx_response = session.post(
                 f'{self.url}{transaction_route}',
@@ -560,14 +595,21 @@ class OdooAPIClient:
             )
 
             if tx_response.status_code != 200:
-                logger.error(f"[ODOO-API] Transaction creation failed: HTTP {tx_response.status_code}")
+                logger.error(
+                    f"[ODOO-API] Transaction creation failed: HTTP {tx_response.status_code}, "
+                    f"body: {tx_response.text[:500]}"
+                )
                 return None
 
             tx_data = tx_response.json()
 
             if tx_data.get('error'):
-                error_msg = tx_data['error'].get('data', {}).get('message', str(tx_data['error']))
+                error_data = tx_data['error'].get('data', {}) or {}
+                error_msg = error_data.get('message') or str(tx_data['error'])
+                error_debug = error_data.get('debug', '')[:500] if error_data.get('debug') else ''
                 logger.error(f"[ODOO-API] Transaction error: {error_msg}")
+                if error_debug:
+                    logger.error(f"[ODOO-API] Transaction error debug: {error_debug}")
                 return None
 
             result = tx_data.get('result', {})
