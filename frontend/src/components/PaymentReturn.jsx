@@ -12,12 +12,13 @@ function PaymentReturn() {
 
   const invoiceType = searchParams.get('type')
   const invoiceId = searchParams.get('id')
+  const isOverdueGroup = invoiceType === 'overdue'
 
   const [status, setStatus] = useState('processing') // processing, success, error
   const [result, setResult] = useState(null)
 
   useEffect(() => {
-    if (!invoiceType || !invoiceId) {
+    if (!isOverdueGroup && (!invoiceType || !invoiceId)) {
       setStatus('error')
       return
     }
@@ -26,10 +27,37 @@ function PaymentReturn() {
       queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
       queryClient.invalidateQueries({ queryKey: ['fret-invoices'] })
       queryClient.invalidateQueries({ queryKey: ['fddq-invoices'] })
-      queryClient.invalidateQueries({ queryKey: [`${invoiceType}-invoice`, invoiceId] })
+      if (!isOverdueGroup) {
+        queryClient.invalidateQueries({ queryKey: [`${invoiceType}-invoice`, invoiceId] })
+      }
+    }
+
+    const processGroupReturn = async () => {
+      // Group payment covers many invoices — we don't know which were paid
+      // until Odoo reconciles them, so just poll the global refresh a few
+      // times and route the user back to the invoice list.
+      setStatus('pending')
+      setResult({ invoice_number: 'Paiement groupé' })
+      const retryDelays = [2000, 4000, 6000]
+      for (const delay of retryDelays) {
+        await new Promise(r => setTimeout(r, delay))
+        try {
+          const res = await refreshPaymentStatus()
+          invalidateAll()
+          if (res.updated?.length > 0) {
+            setStatus('success')
+            setResult({ invoice_number: `${res.updated.length} facture(s) confirmée(s)` })
+            break
+          }
+        } catch {}
+      }
+      setTimeout(() => navigate('/invoices'), 2500)
     }
 
     const processReturn = async () => {
+      if (isOverdueGroup) {
+        return processGroupReturn()
+      }
       try {
         const response = await fetch(
           `${API_BASE}/payment-return?invoice_type=${invoiceType}&invoice_id=${invoiceId}`,
@@ -93,7 +121,7 @@ function PaymentReturn() {
     }
 
     processReturn()
-  }, [invoiceType, invoiceId, navigate, queryClient])
+  }, [invoiceType, invoiceId, isOverdueGroup, navigate, queryClient])
 
   return (
     <div className="min-h-[60vh] flex items-center justify-center">
@@ -161,14 +189,21 @@ function PaymentReturn() {
         )}
 
         {/* Manual link to go back */}
-        {invoiceType && invoiceId && (
+        {isOverdueGroup ? (
+          <button
+            onClick={() => navigate('/invoices')}
+            className="mt-4 text-dhl-red hover:underline text-sm"
+          >
+            Voir les factures
+          </button>
+        ) : invoiceType && invoiceId ? (
           <button
             onClick={() => navigate(`/${invoiceType}/${invoiceId}`)}
             className="mt-4 text-dhl-red hover:underline text-sm"
           >
             Voir la facture
           </button>
-        )}
+        ) : null}
       </div>
     </div>
   )

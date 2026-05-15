@@ -2174,6 +2174,91 @@ def _build_portal_fallback_url(client, odoo_url: str, invoice) -> str:
     return fallback_url
 
 
+@app.post("/api/invoices/overdue/payment-url")
+async def get_overdue_group_payment_url(
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """Create a PayZen group payment for every overdue invoice on the
+    logged-in partner's Odoo account.
+
+    Mirrors clicking "Payer" on /my/invoices/overdue: Odoo aggregates the
+    partner's overdue residuals into an account.payment.group server-side and
+    returns a PayZen redirect form. The frontend auto-submits the form, exactly
+    like single-invoice pay.
+    """
+    from .odoo_api_client import OdooAPIClient
+
+    logger.info(f"[PAYMENT] Group pay: getting overdue payment URL")
+
+    odoo_url = None
+    odoo_username = None
+    odoo_password = None
+
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_url = user.odoo_url
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+        else:
+            raise HTTPException(status_code=401, detail="Authentication required")
+    else:
+        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+        odoo_username = os.getenv("ODOO_USER")
+        odoo_password = os.getenv("ODOO_PASSWORD")
+
+    if not odoo_username or not odoo_password:
+        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+
+    origin = request.headers.get('origin') or request.headers.get('referer', '')
+    if origin:
+        from urllib.parse import urlparse
+        parsed = urlparse(origin)
+        app_base = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme else origin.split('/')[0]
+    else:
+        app_base = ''
+    app_return_url = f"{app_base}/payment-return?type=overdue" if app_base else None
+
+    try:
+        client = OdooAPIClient(
+            url=odoo_url,
+            username=odoo_username,
+            password=odoo_password,
+        )
+        client.authenticate()
+
+        result = client.get_overdue_payment_link(app_return_url=app_return_url)
+
+        if result and result.get('redirect_form_html'):
+            logger.info(f"[PAYMENT] Group pay: got PayZen redirect form for {result.get('payment_reference')}")
+            return {
+                "redirect_form_html": result['redirect_form_html'],
+                "payment_reference": result.get('payment_reference'),
+                "amount": result.get('amount'),
+            }
+
+        if result and result.get('redirect_url'):
+            return {
+                "payment_url": result['redirect_url'],
+                "payment_reference": result.get('payment_reference'),
+            }
+
+        # No PayZen form back — usually means no overdue invoices, or Odoo
+        # didn't render the o_payment_form for this partner.
+        raise HTTPException(
+            status_code=404,
+            detail="Aucune facture en retard à payer sur Odoo",
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[PAYMENT] Group pay failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Erreur paiement groupé: {e}")
+
+
 @app.post("/api/invoices/refresh-payment-status")
 async def refresh_payment_status(
     request: Request,
