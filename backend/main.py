@@ -2038,6 +2038,28 @@ def update_fddq_invoice(invoice_id: int, data: FddqUpdateRequest, db: Session = 
     }
 
 
+def _build_app_return_url(request: Request, query: str) -> Optional[str]:
+    """Build the absolute URL PayZen → Odoo → our app should redirect to.
+
+    Prefers APP_BASE_URL env var (deterministic, works when there's no
+    Referer — e.g. mobile webview), falling back to the request's Origin /
+    Referer. Returns None when neither is available, in which case Odoo
+    keeps its default landing_route.
+    """
+    env_base = os.getenv("APP_BASE_URL", "").strip().rstrip("/")
+    if env_base:
+        return f"{env_base}/payment-return?{query}"
+
+    origin = request.headers.get('origin') or request.headers.get('referer', '')
+    if origin:
+        from urllib.parse import urlparse
+        parsed = urlparse(origin)
+        if parsed.scheme and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}/payment-return?{query}"
+
+    return None
+
+
 @app.post("/api/invoices/{invoice_type}/{invoice_id}/payment-url")
 async def get_payment_url(
     invoice_type: str,
@@ -2105,16 +2127,13 @@ async def get_payment_url(
     if not odoo_username or not odoo_password:
         raise HTTPException(status_code=500, detail="Odoo credentials not configured")
 
-    # Build return URL so PayZen redirects back to our app
-    origin = request.headers.get('origin') or request.headers.get('referer', '')
-    if origin:
-        # Strip path from referer to get base URL
-        from urllib.parse import urlparse
-        parsed = urlparse(origin)
-        app_base = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme else origin.split('/')[0]
+    # Build return URL so PayZen → Odoo redirects back to our app's
+    # payment-return page, which polls Odoo for the new status and confirms.
+    app_return_url = _build_app_return_url(request, f"type={invoice_type}&id={invoice_id}")
+    if app_return_url:
+        logger.info(f"[PAYMENT] Will request landing_route={app_return_url}")
     else:
-        app_base = ''
-    app_return_url = f"{app_base}/payment-return?type={invoice_type}&id={invoice_id}" if app_base else None
+        logger.warning(f"[PAYMENT] No APP_BASE_URL nor Referer — falling back to Odoo's default landing")
 
     # Connect to Odoo and create payment transaction
     try:
@@ -2212,14 +2231,9 @@ async def get_overdue_group_payment_url(
     if not odoo_username or not odoo_password:
         raise HTTPException(status_code=500, detail="Odoo credentials not configured")
 
-    origin = request.headers.get('origin') or request.headers.get('referer', '')
-    if origin:
-        from urllib.parse import urlparse
-        parsed = urlparse(origin)
-        app_base = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme else origin.split('/')[0]
-    else:
-        app_base = ''
-    app_return_url = f"{app_base}/payment-return?type=overdue" if app_base else None
+    app_return_url = _build_app_return_url(request, "type=overdue")
+    if app_return_url:
+        logger.info(f"[PAYMENT] Group pay will request landing_route={app_return_url}")
 
     try:
         client = OdooAPIClient(

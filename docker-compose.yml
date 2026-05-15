@@ -31,6 +31,10 @@ services:
       - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
       # Legacy single-user auth (deprecated in multi-tenant mode)
       - APP_PASSWORD=${APP_PASSWORD:-}
+      # Public base URL of this app (e.g. https://dhl.strok.fr). Used to build
+      # the PayZen → Odoo → app redirect after payment. Falls back to the
+      # request's Referer when unset.
+      - APP_BASE_URL=${APP_BASE_URL:-}
     depends_on:
       postgresql:
         condition: service_healthy
