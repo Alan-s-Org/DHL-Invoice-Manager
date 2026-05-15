@@ -330,33 +330,26 @@ class OdooAPIClient:
         attachments = self.get_invoice_attachments(invoice_id)
         pdf_atts = [a for a in attachments if a.get('mimetype') == 'application/pdf']
 
-        # Find the main invoice PDF — Odoo upgrades can change the auto-generated
-        # attachment name (e.g. drop the dashes), so fall back through several
-        # matching strategies before picking the first PDF.
+        # Match the main invoice PDF strictly. Picking "any PDF" silently grabs
+        # supplementary docs (customs declarations, AWBs) and serves them as the
+        # invoice — see the Antelope FDDQ bug. If no attachment clearly matches,
+        # the caller should fall back to portal report rendering instead.
         inv_lower = invoice_number.lower()
         inv_normalized = inv_lower.replace('-', '').replace('_', '').replace(' ', '')
+
+        def _normalize(s: str) -> str:
+            return s.lower().replace('-', '').replace('_', '').replace(' ', '')
 
         invoice_pdf = next((a for a in pdf_atts if inv_lower in a['name'].lower()), None)
 
         if not invoice_pdf:
             invoice_pdf = next(
-                (a for a in pdf_atts
-                 if inv_normalized in a['name'].lower().replace('-', '').replace('_', '').replace(' ', '')),
+                (a for a in pdf_atts if inv_normalized in _normalize(a['name'])),
                 None,
             )
 
         if not invoice_pdf:
-            invoice_pdf = next(
-                (a for a in pdf_atts
-                 if any(kw in a['name'].lower() for kw in ('antelope', 'facture', 'invoice'))),
-                None,
-            )
-
-        if not invoice_pdf and pdf_atts:
-            invoice_pdf = pdf_atts[0]
-
-        if not invoice_pdf:
-            logger.warning(f"[ODOO-API] No PDF found for invoice {invoice_number}")
+            logger.warning(f"[ODOO-API] No PDF attachment matched invoice {invoice_number}")
             return None
 
         # Download content
@@ -443,6 +436,59 @@ class OdooAPIClient:
         except Exception as e:
             logger.warning(f"[ODOO-API] Could not get/generate access_token for invoice {invoice_id}: {e}")
             return None
+
+    def render_portal_invoice_pdf(
+        self,
+        invoice_id: int,
+        invoice_number: str,
+        subfolder: str = None,
+    ) -> Optional[str]:
+        """Render the main Antelope invoice PDF via the Odoo portal.
+
+        The portal route /my/invoices/<id>?report_type=pdf is the source of
+        truth for the main invoice — it's what the user sees when clicking
+        "Imprimer" on the Odoo portal. Unlike `download_invoice_pdf`, this
+        does not rely on the right attachment being present on account.move,
+        which Antelope's Odoo upgrade broke for many invoices.
+        """
+        import requests as http_requests
+
+        access_token = self.ensure_invoice_access_token(invoice_id)
+        if not access_token:
+            logger.warning(f"[ODOO-API] No access_token for invoice {invoice_id}, cannot render portal PDF")
+            return None
+
+        url = f"{self.url}/my/invoices/{invoice_id}"
+        params = {
+            'access_token': access_token,
+            'report_type': 'pdf',
+            'download': 'true',
+        }
+
+        try:
+            response = http_requests.get(url, params=params, timeout=60, allow_redirects=True)
+        except Exception as e:
+            logger.warning(f"[ODOO-API] Portal PDF request failed for invoice {invoice_id}: {e}")
+            return None
+
+        if response.status_code != 200:
+            logger.warning(f"[ODOO-API] Portal PDF returned HTTP {response.status_code} for invoice {invoice_id}")
+            return None
+
+        content_type = response.headers.get('Content-Type', '').lower()
+        if 'pdf' not in content_type:
+            logger.warning(f"[ODOO-API] Portal PDF returned non-PDF content-type='{content_type}' for invoice {invoice_id}")
+            return None
+
+        if subfolder:
+            save_dir = PDF_DIR / subfolder / invoice_number
+        else:
+            save_dir = PDF_DIR / invoice_number
+        save_dir.mkdir(parents=True, exist_ok=True)
+        save_path = save_dir / f"{invoice_number}.pdf"
+        save_path.write_bytes(response.content)
+        logger.info(f"[ODOO-API] Rendered portal PDF for {invoice_number} ({len(response.content)} bytes)")
+        return str(save_path)
 
     def _log_payment_html_diagnostics(self, page_html: str, invoice_id: int) -> None:
         """Dump structured info about the o_payment_form contents so we can
@@ -1288,6 +1334,12 @@ class AsyncOdooAPIClient:
         return await self._loop.run_in_executor(
             None,
             lambda: self._client.download_invoice_pdf(*args, **kwargs)
+        )
+
+    async def render_portal_invoice_pdf(self, *args, **kwargs) -> Optional[str]:
+        return await self._loop.run_in_executor(
+            None,
+            lambda: self._client.render_portal_invoice_pdf(*args, **kwargs)
         )
 
     async def download_all_attachments(self, *args, **kwargs) -> Dict[str, str]:

@@ -589,10 +589,12 @@ def _detect_document_type(filename: str) -> str:
 def pick_main_invoice_pdf(attachments: Dict[str, str], invoice_number: str) -> Optional[str]:
     """Identify the main invoice PDF from a dict of {attachment_name: saved_path}.
 
-    Antelope's Odoo upgrade changed the auto-generated attachment names so the
-    invoice number is no longer always embedded literally. Match in this order:
-    invoice number, normalized invoice number, 'antelope'/'facture'/'invoice' in
-    name, single PDF. Returns the attachment name (key) or None.
+    Match strictly by invoice number — direct, then normalized (dashes /
+    underscores stripped) for Odoo upgrades that change the auto-generated
+    name. Never pick the first/single PDF here: attachments often contain
+    supplementary docs (customs declarations, AWBs) that look nothing like the
+    main invoice. When no match is found, the PDF endpoint falls back to
+    rendering the invoice via Odoo's portal report.
     """
     if not attachments:
         return None
@@ -608,13 +610,5 @@ def pick_main_invoice_pdf(attachments: Dict[str, str], invoice_number: str) -> O
         normalized = name.lower().replace('-', '').replace('_', '').replace(' ', '')
         if inv_normalized in normalized:
             return name
-
-    for name in attachments:
-        name_lower = name.lower()
-        if 'antelope' in name_lower or 'facture' in name_lower or 'invoice' in name_lower:
-            return name
-
-    if len(attachments) == 1:
-        return next(iter(attachments))
 
     return None

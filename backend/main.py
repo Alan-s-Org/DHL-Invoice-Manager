@@ -2953,13 +2953,39 @@ async def resync_all_fddq_documents(
 
 # ============== PDF Download Endpoints ==============
 
-def _fetch_invoice_pdf_on_demand(inv, subfolder: str, request: Request, db: Session) -> Optional[Path]:
-    """Download the invoice PDF from Odoo on-demand and persist the path.
+_ATTACHMENT_NAME_HINTS = ("declaration", "bordereau", "ddq", "awb", "_ob", "_ib")
 
-    Antelope's Odoo upgrade renamed the auto-generated attachment for some
-    invoices, so older synced rows have pdf_path = NULL even though Odoo has the
-    PDF. This fetches it lazily when the user opens the viewer and caches the
-    path so subsequent loads are immediate. Returns the Path on success.
+
+def _pdf_path_looks_like_main_invoice(pdf_path: Optional[str], invoice_number: str) -> bool:
+    """Heuristic: does the stored pdf_path actually point to the main invoice?
+
+    A previous bug picked any PDF attachment (e.g. customs declaration) as the
+    main invoice and cached its path. This catches those entries by filename so
+    the endpoint can re-render the real invoice from Odoo's portal report.
+    """
+    if not pdf_path:
+        return False
+    name = Path(pdf_path).name.lower()
+    inv_lower = invoice_number.lower()
+    inv_normalized = inv_lower.replace('-', '').replace('_', '').replace(' ', '')
+    if inv_lower in name:
+        return True
+    if inv_normalized in name.replace('-', '').replace('_', '').replace(' ', ''):
+        return True
+    if any(kw in name for kw in _ATTACHMENT_NAME_HINTS):
+        return False
+    return True
+
+
+def _fetch_invoice_pdf_on_demand(inv, subfolder: str, request: Request, db: Session) -> Optional[Path]:
+    """Render the invoice PDF from Odoo on-demand and persist the path.
+
+    Antelope's Odoo upgrade left many invoices without a usable main-invoice
+    attachment (only supplementary docs like the customs declaration remain).
+    Render the real invoice via the portal report route — the same PDF the user
+    gets from "Imprimer" on /my/invoices/<id>. Cache the result so subsequent
+    loads are immediate. Falls back to attachment download only as a last
+    resort.
     """
     if not getattr(inv, 'odoo_id', None):
         return None
@@ -2991,11 +3017,21 @@ def _fetch_invoice_pdf_on_demand(inv, subfolder: str, request: Request, db: Sess
         from .odoo_api_client import OdooAPIClient
         client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
         client.authenticate()
-        saved_path = client.download_invoice_pdf(
+
+        saved_path = client.render_portal_invoice_pdf(
             inv.odoo_id, inv.invoice_number, subfolder=subfolder
         )
+
+        if not saved_path:
+            # Last resort: try a strict attachment match (no "first PDF"
+            # fallback — that's how we wrongly served declarations before).
+            saved_path = client.download_invoice_pdf(
+                inv.odoo_id, inv.invoice_number, subfolder=subfolder
+            )
+
         if not saved_path:
             return None
+
         inv.pdf_path = saved_path
         db.commit()
         logger.info(f"[PDF] On-demand fetched {inv.invoice_number} -> {saved_path}")
@@ -3005,17 +3041,15 @@ def _fetch_invoice_pdf_on_demand(inv, subfolder: str, request: Request, db: Sess
         return None
 
 
-@app.get("/api/pdf/fret/{invoice_id}")
-def download_fret_pdf(invoice_id: int, request: Request, db: Session = Depends(get_db)):
-    """Download FRET invoice PDF."""
-    inv = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
+def _serve_invoice_pdf(inv, subfolder: str, request: Request, db: Session) -> FileResponse:
+    path: Optional[Path] = None
+    if inv.pdf_path and _pdf_path_looks_like_main_invoice(inv.pdf_path, inv.invoice_number):
+        candidate = Path(inv.pdf_path)
+        if candidate.exists():
+            path = candidate
 
-    if not inv:
-        raise HTTPException(status_code=404, detail="PDF not found")
-
-    path = Path(inv.pdf_path) if inv.pdf_path else None
-    if not path or not path.exists():
-        path = _fetch_invoice_pdf_on_demand(inv, "fret", request, db)
+    if path is None:
+        path = _fetch_invoice_pdf_on_demand(inv, subfolder, request, db)
 
     if not path or not path.exists():
         raise HTTPException(status_code=404, detail="PDF not found")
@@ -3025,28 +3059,24 @@ def download_fret_pdf(invoice_id: int, request: Request, db: Session = Depends(g
         media_type="application/pdf",
         headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
     )
+
+
+@app.get("/api/pdf/fret/{invoice_id}")
+def download_fret_pdf(invoice_id: int, request: Request, db: Session = Depends(get_db)):
+    """Download FRET invoice PDF."""
+    inv = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
+    if not inv:
+        raise HTTPException(status_code=404, detail="PDF not found")
+    return _serve_invoice_pdf(inv, "fret", request, db)
 
 
 @app.get("/api/pdf/fddq/{invoice_id}")
 def download_fddq_pdf(invoice_id: int, request: Request, db: Session = Depends(get_db)):
     """Download FDDQ invoice PDF."""
     inv = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
-
     if not inv:
         raise HTTPException(status_code=404, detail="PDF not found")
-
-    path = Path(inv.pdf_path) if inv.pdf_path else None
-    if not path or not path.exists():
-        path = _fetch_invoice_pdf_on_demand(inv, "fddq", request, db)
-
-    if not path or not path.exists():
-        raise HTTPException(status_code=404, detail="PDF not found")
-
-    return FileResponse(
-        path,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
-    )
+    return _serve_invoice_pdf(inv, "fddq", request, db)
 
 
 @app.get("/api/pdf/document/{document_id}")
