@@ -141,11 +141,21 @@ export const updateFddqInvoice = (invoiceId, data) =>
 
 // Create PayZen payment transaction for an invoice
 export const getPaymentUrl = (invoiceType, invoiceId) =>
-  fetchApi(`/invoices/${invoiceType}/${invoiceId}/payment-url`, { method: 'POST' })
+  fetchApi(`/invoices/${invoiceType}/${invoiceId}/payment-url`, {
+    method: 'POST',
+    body: JSON.stringify({
+      landing_route: `${window.location.origin}/payment-return?type=${invoiceType}&id=${invoiceId}`,
+    }),
+  })
 
 // Create PayZen group payment covering every overdue invoice on Odoo
 export const getOverduePaymentUrl = () =>
-  fetchApi(`/invoices/overdue/payment-url`, { method: 'POST' })
+  fetchApi(`/invoices/overdue/payment-url`, {
+    method: 'POST',
+    body: JSON.stringify({
+      landing_route: `${window.location.origin}/payment-return?type=overdue`,
+    }),
+  })
 
 // Refresh payment status for unpaid invoices from Odoo
 export const refreshPaymentStatus = () =>

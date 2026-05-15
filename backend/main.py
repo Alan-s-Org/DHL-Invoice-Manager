@@ -2038,14 +2038,27 @@ def update_fddq_invoice(invoice_id: int, data: FddqUpdateRequest, db: Session = 
     }
 
 
-def _build_app_return_url(request: Request, query: str) -> Optional[str]:
-    """Build the absolute URL PayZen → Odoo → our app should redirect to.
+async def _resolve_landing_route(request: Request, query: str) -> Optional[str]:
+    """Resolve the absolute URL PayZen → Odoo → our app should redirect to.
 
-    Prefers APP_BASE_URL env var (deterministic, works when there's no
-    Referer — e.g. mobile webview), falling back to the request's Origin /
-    Referer. Returns None when neither is available, in which case Odoo
-    keeps its default landing_route.
+    Priority:
+    1. `landing_route` in the request's JSON body — the browser always knows
+       its own origin, so this is the most reliable source.
+    2. APP_BASE_URL env var — deterministic, useful when the body is missing
+       (e.g. direct API calls, mobile webview without JS).
+    3. Request's Origin / Referer header — last-resort browser fallback.
+    Returns None when none of the above is available; Odoo then keeps its
+    default landing_route ("/my/invoices/").
     """
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = None
+    if isinstance(payload, dict):
+        explicit = (payload.get("landing_route") or "").strip()
+        if explicit:
+            return explicit
+
     env_base = os.getenv("APP_BASE_URL", "").strip().rstrip("/")
     if env_base:
         return f"{env_base}/payment-return?{query}"
@@ -2129,11 +2142,13 @@ async def get_payment_url(
 
     # Build return URL so PayZen → Odoo redirects back to our app's
     # payment-return page, which polls Odoo for the new status and confirms.
-    app_return_url = _build_app_return_url(request, f"type={invoice_type}&id={invoice_id}")
+    app_return_url = await _resolve_landing_route(
+        request, f"type={invoice_type}&id={invoice_id}"
+    )
     if app_return_url:
         logger.info(f"[PAYMENT] Will request landing_route={app_return_url}")
     else:
-        logger.warning(f"[PAYMENT] No APP_BASE_URL nor Referer — falling back to Odoo's default landing")
+        logger.warning(f"[PAYMENT] No landing_route in body / APP_BASE_URL / Referer — falling back to Odoo's default")
 
     # Connect to Odoo and create payment transaction
     try:
@@ -2231,9 +2246,11 @@ async def get_overdue_group_payment_url(
     if not odoo_username or not odoo_password:
         raise HTTPException(status_code=500, detail="Odoo credentials not configured")
 
-    app_return_url = _build_app_return_url(request, "type=overdue")
+    app_return_url = await _resolve_landing_route(request, "type=overdue")
     if app_return_url:
         logger.info(f"[PAYMENT] Group pay will request landing_route={app_return_url}")
+    else:
+        logger.warning(f"[PAYMENT] Group pay: no landing_route in body / APP_BASE_URL / Referer")
 
     try:
         client = OdooAPIClient(
