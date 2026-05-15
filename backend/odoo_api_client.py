@@ -3,6 +3,8 @@ Odoo API client using XML-RPC for invoice sync.
 """
 import asyncio
 import base64
+import io
+import zipfile
 import logging
 import os
 import xmlrpc.client
@@ -18,6 +20,59 @@ ODOO_DB = os.getenv("ODOO_DB", "irokoo-antelope-main-8818808")
 
 # PDF storage directory
 PDF_DIR = Path(os.getenv("PDF_DIR", "/app/data/pdfs"))
+
+
+def _extract_main_pdf_from_zip(zip_bytes: bytes, invoice_number: str) -> Optional[bytes]:
+    """Pull the main invoice PDF out of Odoo 19's portal ZIP bundle.
+
+    The bundle contains the rendered report plus every linked attachment
+    (declaration, AWB, etc.). Pick the one that matches the invoice number;
+    fall back to a Facture/Invoice/Antelope-keyword PDF, then the largest PDF.
+    """
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    except zipfile.BadZipFile:
+        return None
+
+    pdf_entries = [info for info in zf.infolist() if info.filename.lower().endswith('.pdf')]
+    if not pdf_entries:
+        return None
+
+    inv_lower = invoice_number.lower()
+    inv_normalized = inv_lower.replace('-', '').replace('_', '').replace(' ', '')
+
+    def _normalized_name(info: zipfile.ZipInfo) -> str:
+        return Path(info.filename).name.lower().replace('-', '').replace('_', '').replace(' ', '')
+
+    # 1. Exact invoice number in the filename
+    for info in pdf_entries:
+        if inv_lower in Path(info.filename).name.lower():
+            return zf.read(info)
+
+    # 2. Dash/underscore-normalized invoice number
+    for info in pdf_entries:
+        if inv_normalized in _normalized_name(info):
+            return zf.read(info)
+
+    # 3. Looks like an invoice report (don't accept declaration/AWB filenames)
+    attachment_kws = ('declaration', 'bordereau', 'ddq', 'awb', '_ob', '_ib')
+    for info in pdf_entries:
+        name = Path(info.filename).name.lower()
+        if any(kw in name for kw in attachment_kws):
+            continue
+        if any(kw in name for kw in ('facture', 'invoice', 'antelope')):
+            return zf.read(info)
+
+    # 4. Largest PDF that doesn't look like a known attachment
+    non_attachment = [
+        info for info in pdf_entries
+        if not any(kw in Path(info.filename).name.lower() for kw in attachment_kws)
+    ]
+    if non_attachment:
+        biggest = max(non_attachment, key=lambda i: i.file_size)
+        return zf.read(biggest)
+
+    return None
 
 
 class OdooAPIClient:
@@ -450,6 +505,9 @@ class OdooAPIClient:
         "Imprimer" on the Odoo portal. Unlike `download_invoice_pdf`, this
         does not rely on the right attachment being present on account.move,
         which Antelope's Odoo upgrade broke for many invoices.
+
+        Odoo 19 returns a ZIP bundle (invoice report + linked attachments)
+        when download=true; we extract the main invoice PDF from it.
         """
         import requests as http_requests
 
@@ -508,12 +566,30 @@ class OdooAPIClient:
             )
             return None
 
+        content = response.content
         content_type = response.headers.get('Content-Type', '').lower()
-        if 'pdf' not in content_type or not response.content.startswith(b'%PDF'):
+
+        if content.startswith(b'%PDF'):
+            pdf_bytes = content
+        elif content.startswith(b'PK\x03\x04'):
+            # Odoo 19 returns a ZIP with the invoice + attachments. Extract the
+            # main invoice PDF.
+            pdf_bytes = _extract_main_pdf_from_zip(content, invoice_number)
+            if not pdf_bytes:
+                logger.warning(
+                    f"[ODOO-API] ZIP bundle from portal for invoice {invoice_id} "
+                    f"({len(content)} bytes) had no main invoice PDF inside"
+                )
+                return None
+            logger.info(
+                f"[ODOO-API] Extracted main invoice PDF from portal ZIP bundle "
+                f"for {invoice_number} ({len(pdf_bytes)} of {len(content)} bytes)"
+            )
+        else:
             logger.warning(
-                f"[ODOO-API] Portal did not return a PDF for invoice {invoice_id} "
-                f"(content-type='{content_type}', size={len(response.content)}, "
-                f"head={response.content[:16]!r})"
+                f"[ODOO-API] Portal did not return a PDF or ZIP for invoice {invoice_id} "
+                f"(content-type='{content_type}', size={len(content)}, "
+                f"head={content[:16]!r})"
             )
             return None
 
@@ -523,8 +599,8 @@ class OdooAPIClient:
             save_dir = PDF_DIR / invoice_number
         save_dir.mkdir(parents=True, exist_ok=True)
         save_path = save_dir / f"{invoice_number}.pdf"
-        save_path.write_bytes(response.content)
-        logger.info(f"[ODOO-API] Rendered portal PDF for {invoice_number} ({len(response.content)} bytes)")
+        save_path.write_bytes(pdf_bytes)
+        logger.info(f"[ODOO-API] Saved portal-rendered PDF for {invoice_number} ({len(pdf_bytes)} bytes)")
         return str(save_path)
 
     def _log_payment_html_diagnostics(self, page_html: str, invoice_id: int) -> None:
