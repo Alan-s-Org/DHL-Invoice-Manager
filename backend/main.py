@@ -2953,17 +2953,72 @@ async def resync_all_fddq_documents(
 
 # ============== PDF Download Endpoints ==============
 
+def _fetch_invoice_pdf_on_demand(inv, subfolder: str, request: Request, db: Session) -> Optional[Path]:
+    """Download the invoice PDF from Odoo on-demand and persist the path.
+
+    Antelope's Odoo upgrade renamed the auto-generated attachment for some
+    invoices, so older synced rows have pdf_path = NULL even though Odoo has the
+    PDF. This fetches it lazily when the user opens the viewer and caches the
+    path so subsequent loads are immediate. Returns the Path on success.
+    """
+    if not getattr(inv, 'odoo_id', None):
+        return None
+
+    odoo_url = None
+    odoo_username = None
+    odoo_password = None
+
+    if is_multi_tenant_mode():
+        owner = None
+        if getattr(inv, 'user_id', None):
+            owner = db.query(User).filter(User.id == inv.user_id).first()
+        if not owner:
+            owner = get_current_user(request)
+        if owner and owner.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_url = owner.odoo_url
+            odoo_username = owner.odoo_username
+            odoo_password = decrypt_credential(owner.odoo_password_encrypted)
+    else:
+        odoo_url = os.getenv("ODOO_URL")
+        odoo_username = os.getenv("ODOO_USER")
+        odoo_password = os.getenv("ODOO_PASSWORD")
+
+    if not odoo_username or not odoo_password:
+        return None
+
+    try:
+        from .odoo_api_client import OdooAPIClient
+        client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
+        client.authenticate()
+        saved_path = client.download_invoice_pdf(
+            inv.odoo_id, inv.invoice_number, subfolder=subfolder
+        )
+        if not saved_path:
+            return None
+        inv.pdf_path = saved_path
+        db.commit()
+        logger.info(f"[PDF] On-demand fetched {inv.invoice_number} -> {saved_path}")
+        return Path(saved_path)
+    except Exception as e:
+        logger.warning(f"[PDF] On-demand fetch failed for {inv.invoice_number}: {e}")
+        return None
+
+
 @app.get("/api/pdf/fret/{invoice_id}")
-def download_fret_pdf(invoice_id: int, db: Session = Depends(get_db)):
+def download_fret_pdf(invoice_id: int, request: Request, db: Session = Depends(get_db)):
     """Download FRET invoice PDF."""
     inv = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
 
-    if not inv or not inv.pdf_path:
+    if not inv:
         raise HTTPException(status_code=404, detail="PDF not found")
 
-    path = Path(inv.pdf_path)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="PDF file not found")
+    path = Path(inv.pdf_path) if inv.pdf_path else None
+    if not path or not path.exists():
+        path = _fetch_invoice_pdf_on_demand(inv, "fret", request, db)
+
+    if not path or not path.exists():
+        raise HTTPException(status_code=404, detail="PDF not found")
 
     return FileResponse(
         path,
@@ -2973,16 +3028,19 @@ def download_fret_pdf(invoice_id: int, db: Session = Depends(get_db)):
 
 
 @app.get("/api/pdf/fddq/{invoice_id}")
-def download_fddq_pdf(invoice_id: int, db: Session = Depends(get_db)):
+def download_fddq_pdf(invoice_id: int, request: Request, db: Session = Depends(get_db)):
     """Download FDDQ invoice PDF."""
     inv = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
 
-    if not inv or not inv.pdf_path:
+    if not inv:
         raise HTTPException(status_code=404, detail="PDF not found")
 
-    path = Path(inv.pdf_path)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="PDF file not found")
+    path = Path(inv.pdf_path) if inv.pdf_path else None
+    if not path or not path.exists():
+        path = _fetch_invoice_pdf_on_demand(inv, "fddq", request, db)
+
+    if not path or not path.exists():
+        raise HTTPException(status_code=404, detail="PDF not found")
 
     return FileResponse(
         path,

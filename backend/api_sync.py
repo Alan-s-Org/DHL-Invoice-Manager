@@ -184,28 +184,29 @@ async def api_sync_invoices(
                                 subfolder="fret"
                             )
 
+                            main_pdf_name = pick_main_invoice_pdf(attachments, inv_data["invoice_number"])
+                            if main_pdf_name and not existing.pdf_path:
+                                existing.pdf_path = attachments[main_pdf_name]
+                                stats["pdfs_downloaded"] += 1
+
                             for name, path in attachments.items():
-                                # Main invoice PDF (Antelope)
-                                if 'antelope' in name.lower() or inv_data["invoice_number"].lower() in name.lower():
-                                    if not existing.pdf_path:
-                                        existing.pdf_path = path
-                                        stats["pdfs_downloaded"] += 1
-                                else:
-                                    # OB/IB document
-                                    doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
-                                    existing_doc = db.query(FretDocument).filter(
-                                        FretDocument.fret_invoice_id == existing.id,
-                                        FretDocument.document_name == name
-                                    ).first()
-                                    if not existing_doc:
-                                        doc = FretDocument(
-                                            fret_invoice_id=existing.id,
-                                            document_name=name,
-                                            document_type=doc_type,
-                                            pdf_path=path,
-                                        )
-                                        db.add(doc)
-                                        stats["pdfs_downloaded"] += 1
+                                if name == main_pdf_name:
+                                    continue
+                                # OB/IB document
+                                doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
+                                existing_doc = db.query(FretDocument).filter(
+                                    FretDocument.fret_invoice_id == existing.id,
+                                    FretDocument.document_name == name
+                                ).first()
+                                if not existing_doc:
+                                    doc = FretDocument(
+                                        fret_invoice_id=existing.id,
+                                        document_name=name,
+                                        document_type=doc_type,
+                                        pdf_path=path,
+                                    )
+                                    db.add(doc)
+                                    stats["pdfs_downloaded"] += 1
 
                             stats["fret_updated"] += 1
                         else:
@@ -242,22 +243,24 @@ async def api_sync_invoices(
                             subfolder="fret"
                         )
 
+                        main_pdf_name = pick_main_invoice_pdf(attachments, inv_data["invoice_number"])
+                        if main_pdf_name:
+                            fret.pdf_path = attachments[main_pdf_name]
+                            stats["pdfs_downloaded"] += 1
+
                         for name, path in attachments.items():
-                            # Main invoice PDF (Antelope)
-                            if 'antelope' in name.lower() or inv_data["invoice_number"].lower() in name.lower():
-                                fret.pdf_path = path
-                                stats["pdfs_downloaded"] += 1
-                            else:
-                                # OB/IB document
-                                doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
-                                doc = FretDocument(
-                                    fret_invoice_id=fret.id,
-                                    document_name=name,
-                                    document_type=doc_type,
-                                    pdf_path=path,
-                                )
-                                db.add(doc)
-                                stats["pdfs_downloaded"] += 1
+                            if name == main_pdf_name:
+                                continue
+                            # OB/IB document
+                            doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
+                            doc = FretDocument(
+                                fret_invoice_id=fret.id,
+                                document_name=name,
+                                document_type=doc_type,
+                                pdf_path=path,
+                            )
+                            db.add(doc)
+                            stats["pdfs_downloaded"] += 1
 
                         # Parse Antelope PDF to extract exchange rate
                         if fret.pdf_path:
@@ -336,31 +339,29 @@ async def api_sync_invoices(
                                 subfolder="fddq"
                             )
 
-                            # Find main invoice PDF
-                            for name, path in attachments.items():
-                                if inv_data["invoice_number"].lower() in name.lower():
-                                    existing.pdf_path = path
-                                    fddq_to_parse.append(existing)
-                                    stats["pdfs_downloaded"] += 1
-                                    break
+                            main_pdf_name = pick_main_invoice_pdf(attachments, inv_data["invoice_number"])
+                            if main_pdf_name:
+                                existing.pdf_path = attachments[main_pdf_name]
+                                fddq_to_parse.append(existing)
+                                stats["pdfs_downloaded"] += 1
 
-                            # Store other documents
+                            # Store other documents (everything except the main PDF)
                             for name, path in attachments.items():
-                                if inv_data["invoice_number"].lower() not in name.lower():
-                                    # Create document record
-                                    doc_type = _detect_document_type(name)
-                                    existing_doc = db.query(FddqDocument).filter(
-                                        FddqDocument.fddq_invoice_id == existing.id,
-                                        FddqDocument.document_name == name
-                                    ).first()
-                                    if not existing_doc:
-                                        doc = FddqDocument(
-                                            fddq_invoice_id=existing.id,
-                                            document_name=name,
-                                            document_type=doc_type,
-                                            pdf_path=path,
-                                        )
-                                        db.add(doc)
+                                if name == main_pdf_name:
+                                    continue
+                                doc_type = _detect_document_type(name)
+                                existing_doc = db.query(FddqDocument).filter(
+                                    FddqDocument.fddq_invoice_id == existing.id,
+                                    FddqDocument.document_name == name
+                                ).first()
+                                if not existing_doc:
+                                    doc = FddqDocument(
+                                        fddq_invoice_id=existing.id,
+                                        document_name=name,
+                                        document_type=doc_type,
+                                        pdf_path=path,
+                                    )
+                                    db.add(doc)
 
                             stats["fddq_updated"] += 1
                         else:
@@ -387,20 +388,23 @@ async def api_sync_invoices(
                             subfolder="fddq"
                         )
 
+                        main_pdf_name = pick_main_invoice_pdf(attachments, inv_data["invoice_number"])
+                        if main_pdf_name:
+                            fddq.pdf_path = attachments[main_pdf_name]
+                            fddq_to_parse.append(fddq)
+                            stats["pdfs_downloaded"] += 1
+
                         for name, path in attachments.items():
-                            if inv_data["invoice_number"].lower() in name.lower():
-                                fddq.pdf_path = path
-                                fddq_to_parse.append(fddq)
-                                stats["pdfs_downloaded"] += 1
-                            else:
-                                doc_type = _detect_document_type(name)
-                                doc = FddqDocument(
-                                    fddq_invoice_id=fddq.id,
-                                    document_name=name,
-                                    document_type=doc_type,
-                                    pdf_path=path,
-                                )
-                                db.add(doc)
+                            if name == main_pdf_name:
+                                continue
+                            doc_type = _detect_document_type(name)
+                            doc = FddqDocument(
+                                fddq_invoice_id=fddq.id,
+                                document_name=name,
+                                document_type=doc_type,
+                                pdf_path=path,
+                            )
+                            db.add(doc)
 
                         stats["fddq_new"] += 1
 
@@ -580,3 +584,37 @@ def _detect_document_type(filename: str) -> str:
         return 'IB'
     else:
         return 'OTHER'
+
+
+def pick_main_invoice_pdf(attachments: Dict[str, str], invoice_number: str) -> Optional[str]:
+    """Identify the main invoice PDF from a dict of {attachment_name: saved_path}.
+
+    Antelope's Odoo upgrade changed the auto-generated attachment names so the
+    invoice number is no longer always embedded literally. Match in this order:
+    invoice number, normalized invoice number, 'antelope'/'facture'/'invoice' in
+    name, single PDF. Returns the attachment name (key) or None.
+    """
+    if not attachments:
+        return None
+
+    inv_lower = invoice_number.lower()
+    inv_normalized = inv_lower.replace('-', '').replace('_', '').replace(' ', '')
+
+    for name in attachments:
+        if inv_lower in name.lower():
+            return name
+
+    for name in attachments:
+        normalized = name.lower().replace('-', '').replace('_', '').replace(' ', '')
+        if inv_normalized in normalized:
+            return name
+
+    for name in attachments:
+        name_lower = name.lower()
+        if 'antelope' in name_lower or 'facture' in name_lower or 'invoice' in name_lower:
+            return name
+
+    if len(attachments) == 1:
+        return next(iter(attachments))
+
+    return None

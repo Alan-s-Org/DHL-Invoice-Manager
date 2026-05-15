@@ -328,23 +328,32 @@ class OdooAPIClient:
             Path to downloaded PDF, or None if failed
         """
         attachments = self.get_invoice_attachments(invoice_id)
+        pdf_atts = [a for a in attachments if a.get('mimetype') == 'application/pdf']
 
-        # Find the main invoice PDF
-        invoice_pdf = None
-        for att in attachments:
-            name = att['name'].lower()
-            if att['mimetype'] == 'application/pdf':
-                # Prefer files named exactly like the invoice or "Facture_XXX.pdf"
-                if invoice_number.lower() in name or 'facture' in name:
-                    invoice_pdf = att
-                    break
+        # Find the main invoice PDF — Odoo upgrades can change the auto-generated
+        # attachment name (e.g. drop the dashes), so fall back through several
+        # matching strategies before picking the first PDF.
+        inv_lower = invoice_number.lower()
+        inv_normalized = inv_lower.replace('-', '').replace('_', '').replace(' ', '')
+
+        invoice_pdf = next((a for a in pdf_atts if inv_lower in a['name'].lower()), None)
 
         if not invoice_pdf:
-            # Fallback: first PDF
-            for att in attachments:
-                if att['mimetype'] == 'application/pdf':
-                    invoice_pdf = att
-                    break
+            invoice_pdf = next(
+                (a for a in pdf_atts
+                 if inv_normalized in a['name'].lower().replace('-', '').replace('_', '').replace(' ', '')),
+                None,
+            )
+
+        if not invoice_pdf:
+            invoice_pdf = next(
+                (a for a in pdf_atts
+                 if any(kw in a['name'].lower() for kw in ('antelope', 'facture', 'invoice'))),
+                None,
+            )
+
+        if not invoice_pdf and pdf_atts:
+            invoice_pdf = pdf_atts[0]
 
         if not invoice_pdf:
             logger.warning(f"[ODOO-API] No PDF found for invoice {invoice_number}")
