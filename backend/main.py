@@ -2978,14 +2978,12 @@ def _pdf_path_looks_like_main_invoice(pdf_path: Optional[str], invoice_number: s
 
 
 def _fetch_invoice_pdf_on_demand(inv, subfolder: str, request: Request, db: Session) -> Optional[Path]:
-    """Render the invoice PDF from Odoo on-demand and persist the path.
+    """Recovery path: render the invoice PDF from Odoo and persist the path.
 
-    Antelope's Odoo upgrade left many invoices without a usable main-invoice
-    attachment (only supplementary docs like the customs declaration remain).
-    Render the real invoice via the portal report route — the same PDF the user
-    gets from "Imprimer" on /my/invoices/<id>. Cache the result so subsequent
-    loads are immediate. Falls back to attachment download only as a last
-    resort.
+    Normal sync writes the proper PDF to disk via the portal report. This is
+    only triggered by the view endpoint when the on-disk file is missing or
+    the cached path is suspicious — e.g. the user deleted the file or the row
+    predates the portal-render sync.
     """
     if not getattr(inv, 'odoo_id', None):
         return None
@@ -3042,20 +3040,10 @@ def _fetch_invoice_pdf_on_demand(inv, subfolder: str, request: Request, db: Sess
 
 
 def _serve_invoice_pdf(inv, subfolder: str, request: Request, db: Session) -> FileResponse:
-    # Render fresh from Odoo's portal report on every click. A previous bug
-    # cached supplementary attachments (customs declaration) at the main
-    # invoice's filename, so we can't trust pdf_path without inspecting the
-    # content. Portal-rendering is what "Voir PDF" promises: exactly the PDF
-    # the user sees on the Odoo portal. The cache becomes a fallback for when
-    # Odoo is unreachable.
-    fresh = _fetch_invoice_pdf_on_demand(inv, subfolder, request, db)
-    if fresh and fresh.exists():
-        return FileResponse(
-            fresh,
-            media_type="application/pdf",
-            headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
-        )
-
+    # Sync writes the proper Antelope invoice PDF to disk for each invoice via
+    # the Odoo portal report. Serve straight from disk when we have it. Only
+    # fall back to an on-demand render when the file is missing (e.g. user
+    # deleted it, or the row predates the portal-render sync).
     if inv.pdf_path and _pdf_path_looks_like_main_invoice(inv.pdf_path, inv.invoice_number):
         cached = Path(inv.pdf_path)
         if cached.exists():
@@ -3064,6 +3052,14 @@ def _serve_invoice_pdf(inv, subfolder: str, request: Request, db: Session) -> Fi
                 media_type="application/pdf",
                 headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
             )
+
+    fresh = _fetch_invoice_pdf_on_demand(inv, subfolder, request, db)
+    if fresh and fresh.exists():
+        return FileResponse(
+            fresh,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
+        )
 
     raise HTTPException(status_code=404, detail="PDF not found")
 
