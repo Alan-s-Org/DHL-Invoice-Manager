@@ -500,14 +500,12 @@ class OdooAPIClient:
     ) -> Optional[str]:
         """Render the main Antelope invoice PDF via the Odoo portal.
 
-        The portal route /my/invoices/<id>?report_type=pdf is the source of
-        truth for the main invoice — it's what the user sees when clicking
-        "Imprimer" on the Odoo portal. Unlike `download_invoice_pdf`, this
-        does not rely on the right attachment being present on account.move,
-        which Antelope's Odoo upgrade broke for many invoices.
-
-        Odoo 19 returns a ZIP bundle (invoice report + linked attachments)
-        when download=true; we extract the main invoice PDF from it.
+        Mirrors the exact request the browser makes when the user clicks
+        "Télécharger" on /my/invoices/<id>: an unauthenticated GET with just
+        the per-invoice access_token plus browser-y headers. Antelope's
+        Odoo 19 returns a single merged PDF for this; if it ever returns a
+        ZIP bundle (older response format), we extract the main invoice PDF
+        from it.
         """
         import requests as http_requests
 
@@ -516,45 +514,26 @@ class OdooAPIClient:
             logger.warning(f"[ODOO-API] No access_token for invoice {invoice_id}, cannot render portal PDF")
             return None
 
-        session = http_requests.Session()
-
-        # Authenticate a web session as a safety net. The portal route is
-        # auth="public" + access_token, but Antelope's customizations or
-        # session-bound report fetchers occasionally require a logged-in
-        # session — sending creds costs us nothing on the happy path.
-        try:
-            auth_response = session.post(
-                f"{self.url}/web/session/authenticate",
-                json={
-                    'jsonrpc': '2.0',
-                    'method': 'call',
-                    'params': {
-                        'db': self.db,
-                        'login': self.username,
-                        'password': self.password,
-                    },
-                },
-                headers={'Content-Type': 'application/json'},
-                timeout=30,
-            )
-            if auth_response.status_code != 200:
-                logger.warning(f"[ODOO-API] Web session auth HTTP {auth_response.status_code}")
-            else:
-                data = auth_response.json()
-                if data.get('error'):
-                    logger.warning(f"[ODOO-API] Web session auth error: {data['error']}")
-        except Exception as e:
-            logger.warning(f"[ODOO-API] Web session auth raised: {e}")
-
         url = f"{self.url}/my/invoices/{invoice_id}"
         params = {
             'access_token': access_token,
             'report_type': 'pdf',
             'download': 'true',
         }
+        headers = {
+            'User-Agent': (
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 '
+                '(KHTML, like Gecko) Version/17.0 Safari/605.1.15'
+            ),
+            'Accept': 'application/pdf,*/*;q=0.8',
+            'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8',
+            'Referer': f"{self.url}/my/invoices/{invoice_id}?access_token={access_token}",
+        }
 
         try:
-            response = session.get(url, params=params, timeout=60, allow_redirects=True)
+            response = http_requests.get(
+                url, params=params, headers=headers, timeout=60, allow_redirects=True
+            )
         except Exception as e:
             logger.warning(f"[ODOO-API] Portal PDF request failed for invoice {invoice_id}: {e}")
             return None
@@ -572,8 +551,6 @@ class OdooAPIClient:
         if content.startswith(b'%PDF'):
             pdf_bytes = content
         elif content.startswith(b'PK\x03\x04'):
-            # Odoo 19 returns a ZIP with the invoice + attachments. Extract the
-            # main invoice PDF.
             pdf_bytes = _extract_main_pdf_from_zip(content, invoice_number)
             if not pdf_bytes:
                 logger.warning(
