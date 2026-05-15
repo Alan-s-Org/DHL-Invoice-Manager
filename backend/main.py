@@ -3042,23 +3042,30 @@ def _fetch_invoice_pdf_on_demand(inv, subfolder: str, request: Request, db: Sess
 
 
 def _serve_invoice_pdf(inv, subfolder: str, request: Request, db: Session) -> FileResponse:
-    path: Optional[Path] = None
+    # Render fresh from Odoo's portal report on every click. A previous bug
+    # cached supplementary attachments (customs declaration) at the main
+    # invoice's filename, so we can't trust pdf_path without inspecting the
+    # content. Portal-rendering is what "Voir PDF" promises: exactly the PDF
+    # the user sees on the Odoo portal. The cache becomes a fallback for when
+    # Odoo is unreachable.
+    fresh = _fetch_invoice_pdf_on_demand(inv, subfolder, request, db)
+    if fresh and fresh.exists():
+        return FileResponse(
+            fresh,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
+        )
+
     if inv.pdf_path and _pdf_path_looks_like_main_invoice(inv.pdf_path, inv.invoice_number):
-        candidate = Path(inv.pdf_path)
-        if candidate.exists():
-            path = candidate
+        cached = Path(inv.pdf_path)
+        if cached.exists():
+            return FileResponse(
+                cached,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
+            )
 
-    if path is None:
-        path = _fetch_invoice_pdf_on_demand(inv, subfolder, request, db)
-
-    if not path or not path.exists():
-        raise HTTPException(status_code=404, detail="PDF not found")
-
-    return FileResponse(
-        path,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
-    )
+    raise HTTPException(status_code=404, detail="PDF not found")
 
 
 @app.get("/api/pdf/fret/{invoice_id}")

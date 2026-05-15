@@ -458,6 +458,36 @@ class OdooAPIClient:
             logger.warning(f"[ODOO-API] No access_token for invoice {invoice_id}, cannot render portal PDF")
             return None
 
+        session = http_requests.Session()
+
+        # Authenticate a web session as a safety net. The portal route is
+        # auth="public" + access_token, but Antelope's customizations or
+        # session-bound report fetchers occasionally require a logged-in
+        # session — sending creds costs us nothing on the happy path.
+        try:
+            auth_response = session.post(
+                f"{self.url}/web/session/authenticate",
+                json={
+                    'jsonrpc': '2.0',
+                    'method': 'call',
+                    'params': {
+                        'db': self.db,
+                        'login': self.username,
+                        'password': self.password,
+                    },
+                },
+                headers={'Content-Type': 'application/json'},
+                timeout=30,
+            )
+            if auth_response.status_code != 200:
+                logger.warning(f"[ODOO-API] Web session auth HTTP {auth_response.status_code}")
+            else:
+                data = auth_response.json()
+                if data.get('error'):
+                    logger.warning(f"[ODOO-API] Web session auth error: {data['error']}")
+        except Exception as e:
+            logger.warning(f"[ODOO-API] Web session auth raised: {e}")
+
         url = f"{self.url}/my/invoices/{invoice_id}"
         params = {
             'access_token': access_token,
@@ -466,18 +496,25 @@ class OdooAPIClient:
         }
 
         try:
-            response = http_requests.get(url, params=params, timeout=60, allow_redirects=True)
+            response = session.get(url, params=params, timeout=60, allow_redirects=True)
         except Exception as e:
             logger.warning(f"[ODOO-API] Portal PDF request failed for invoice {invoice_id}: {e}")
             return None
 
         if response.status_code != 200:
-            logger.warning(f"[ODOO-API] Portal PDF returned HTTP {response.status_code} for invoice {invoice_id}")
+            logger.warning(
+                f"[ODOO-API] Portal PDF returned HTTP {response.status_code} for invoice {invoice_id} "
+                f"(final URL: {response.url})"
+            )
             return None
 
         content_type = response.headers.get('Content-Type', '').lower()
-        if 'pdf' not in content_type:
-            logger.warning(f"[ODOO-API] Portal PDF returned non-PDF content-type='{content_type}' for invoice {invoice_id}")
+        if 'pdf' not in content_type or not response.content.startswith(b'%PDF'):
+            logger.warning(
+                f"[ODOO-API] Portal did not return a PDF for invoice {invoice_id} "
+                f"(content-type='{content_type}', size={len(response.content)}, "
+                f"head={response.content[:16]!r})"
+            )
             return None
 
         if subfolder:
