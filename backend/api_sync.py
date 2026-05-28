@@ -4,10 +4,13 @@ API-based sync module using Odoo XML-RPC API.
 import asyncio
 import logging
 import os
+import re
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Dict, Any, Optional, List
+
+from sqlalchemy import or_
 
 from .odoo_api_client import AsyncOdooAPIClient
 from .sync_manager import sync_manager
@@ -25,6 +28,27 @@ _ATTACHMENT_FILENAME_HINTS = ("declaration", "bordereau", "ddq", "awb", "_ob", "
 # already-synced invoices are skipped, and it also refreshes their payment
 # status. Override with SYNC_LOOKBACK_DAYS if needed.
 SYNC_LOOKBACK_DAYS = int(os.getenv("SYNC_LOOKBACK_DAYS", "90"))
+
+
+_AWB_10_DIGITS = re.compile(r'(?<!\d)(\d{10})(?!\d)')
+
+
+def _extract_awb_from_document_names(doc_names: List[str]) -> Optional[str]:
+    """Pull the 10-digit AWB out of FDDQ attachment filenames.
+
+    Antelope's rendered invoice lays AWB out in a column (header row + value
+    row) that the text-based AWB regex can't follow, but the attachments are
+    named like ``1722971445_AWB.pdf`` / ``1722971445_invoices.pdf`` — the AWB
+    is right there in the filename. Prefer the AWB document, then any name with
+    a standalone 10-digit number.
+    """
+    awb_docs = [n for n in doc_names if n and 'awb' in n.lower()]
+    ordered = awb_docs + [n for n in doc_names if n and n not in awb_docs]
+    for name in ordered:
+        m = _AWB_10_DIGITS.search(name)
+        if m:
+            return m.group(1)
+    return None
 
 
 def _needs_main_invoice_pdf(pdf_path: Optional[str], invoice_number: str) -> bool:
@@ -615,6 +639,32 @@ async def api_sync_invoices(
                     stats["payment_status_updated"] = status_updated
                 except Exception as e:
                     logger.warning(f"[API-SYNC] Payment status refresh failed: {e}")
+
+            # Backfill AWB from attachment filenames for FDDQs the parser
+            # couldn't read. Antelope's rendered invoice uses a column layout
+            # the AWB regex misses, but attachments (e.g. 1722971445_AWB.pdf)
+            # embed the AWB — without it the FDDQ can't match its FRET invoice.
+            fddq_missing_awb = db.query(FddqInvoice).filter(
+                or_(FddqInvoice.awb_number.is_(None), FddqInvoice.awb_number == '')
+            )
+            if user_id is not None:
+                fddq_missing_awb = fddq_missing_awb.filter(FddqInvoice.user_id == user_id)
+            fddq_missing_awb = fddq_missing_awb.all()
+
+            awb_backfilled = 0
+            for fddq in fddq_missing_awb:
+                doc_names = [
+                    d.document_name for d in db.query(FddqDocument).filter(
+                        FddqDocument.fddq_invoice_id == fddq.id
+                    ).all()
+                ]
+                awb = _extract_awb_from_document_names(doc_names)
+                if awb:
+                    fddq.awb_number = awb
+                    awb_backfilled += 1
+            if awb_backfilled:
+                db.commit()
+                logger.info(f"[API-SYNC] Backfilled AWB from document names for {awb_backfilled} FDDQ(s)")
 
             # Run matching
             phase = "matching"
