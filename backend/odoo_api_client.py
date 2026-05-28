@@ -1426,7 +1426,11 @@ class OdooAPIClient:
             'in_payment': 'paid',      # Odoo portal treats in_payment as paid
             'not_paid': 'unpaid',
             'partial': 'partial',
-            'reversed': 'reversed',
+            # An invoice fully offset by a credit note (avoir) — the customer
+            # owes nothing and Odoo's portal shows it as "Payé". Treat it as
+            # settled; its matching RDHL credit note is subtracted separately in
+            # the accounting totals, so the pair nets to zero.
+            'reversed': 'paid',
             'blocked': 'unpaid',       # Odoo 18: invoice flagged uncollectable
             'invoicing_legacy': 'unpaid',
         }
