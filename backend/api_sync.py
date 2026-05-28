@@ -3,6 +3,7 @@ API-based sync module using Odoo XML-RPC API.
 """
 import asyncio
 import logging
+import os
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -15,6 +16,15 @@ logger = logging.getLogger("api-sync")
 
 
 _ATTACHMENT_FILENAME_HINTS = ("declaration", "bordereau", "ddq", "awb", "_ob", "_ib")
+
+# How far back the incremental sync re-scans, relative to the newest invoice
+# date already in our DB. A 1-day buffer misses invoices that are *created*
+# in Odoo after newer-dated ones (e.g. credit notes dated today push the
+# watermark forward, then a backdated DHL invoice posted later falls behind
+# it and is never fetched). Re-scanning a wide window is cheap because
+# already-synced invoices are skipped, and it also refreshes their payment
+# status. Override with SYNC_LOOKBACK_DAYS if needed.
+SYNC_LOOKBACK_DAYS = int(os.getenv("SYNC_LOOKBACK_DAYS", "90"))
 
 
 def _needs_main_invoice_pdf(pdf_path: Optional[str], invoice_number: str) -> bool:
@@ -124,13 +134,15 @@ async def api_sync_invoices(
                     FddqInvoice.user_id == user_id if user_id else True
                 ).order_by(FddqInvoice.invoice_date.desc()).first()
 
-                # Use separate since_dates for each type
+                # Use separate since_dates for each type. Re-scan a wide
+                # window so invoices posted out of date order (backdated) are
+                # still caught and their payment status refreshed.
                 if latest_fret and latest_fret[0]:
-                    fret_since_date = latest_fret[0] - timedelta(days=1)
+                    fret_since_date = latest_fret[0] - timedelta(days=SYNC_LOOKBACK_DAYS)
                     logger.info(f"[API-SYNC] FRET incremental sync from {fret_since_date}")
 
                 if latest_fddq and latest_fddq[0]:
-                    fddq_since_date = latest_fddq[0] - timedelta(days=1)
+                    fddq_since_date = latest_fddq[0] - timedelta(days=SYNC_LOOKBACK_DAYS)
                     logger.info(f"[API-SYNC] FDDQ incremental sync from {fddq_since_date}")
 
             # Fetch FRET invoices

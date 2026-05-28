@@ -81,7 +81,10 @@ export function formatCurrencyCompact(amount, currency = 'EUR') {
 export function formatDate(dateStr, options = {}) {
   if (!dateStr) return '-'
 
-  const date = new Date(dateStr)
+  // Date-only strings (YYYY-MM-DD) parse as UTC midnight, which shifts the day
+  // back in negative-offset timezones (St Barth = UTC-4). Parse them as local.
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
+  const date = new Date(normalized)
   if (isNaN(date.getTime())) return '-'
 
   const defaultOptions = {
@@ -152,7 +155,8 @@ export function formatRelativeTime(dateStr) {
 export function isOverdue(dateStr) {
   if (!dateStr) return false
 
-  const date = new Date(dateStr)
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
+  const date = new Date(normalized)
   if (isNaN(date.getTime())) return false
 
   const today = new Date()
