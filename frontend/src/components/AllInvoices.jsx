@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams, useNavigate } from 'react-router-dom'
 import { getFretPdfUrl, getFddqPdfUrl, getPaymentUrl, getOverduePaymentUrl, refreshPaymentStatus } from '../api'
+import { isOverdue } from '../lib/utils'
 import PdfViewerModal from './PdfViewerModal'
 import AWBLink from './AWBLink'
 
@@ -509,7 +510,7 @@ function AllInvoices() {
                     <td className="text-gray-600 whitespace-nowrap">
                       {invoice.due_date ? (
                         <span className={
-                          new Date(invoice.due_date) < new Date() && invoice.status !== 'paid'
+                          isOverdue(invoice.due_date) && invoice.status !== 'paid'
                             ? 'text-red-600 font-medium'
                             : ''
                         }>

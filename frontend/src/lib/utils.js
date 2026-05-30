@@ -104,7 +104,8 @@ export function formatDate(dateStr, options = {}) {
 export function formatDateTime(dateStr) {
   if (!dateStr) return '-'
 
-  const date = new Date(dateStr)
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
+  const date = new Date(normalized)
   if (isNaN(date.getTime())) return '-'
 
   const dateFormatted = date.toLocaleDateString('fr-FR', {
@@ -129,7 +130,8 @@ export function formatDateTime(dateStr) {
 export function formatRelativeTime(dateStr) {
   if (!dateStr) return '-'
 
-  const date = new Date(dateStr)
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
+  const date = new Date(normalized)
   if (isNaN(date.getTime())) return '-'
 
   const now = new Date()

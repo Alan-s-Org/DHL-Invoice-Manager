@@ -3069,9 +3069,6 @@ async def resync_all_fddq_documents(
 
 # ============== PDF Download Endpoints ==============
 
-_ATTACHMENT_NAME_HINTS = ("declaration", "bordereau", "ddq", "awb", "_ob", "_ib")
-
-
 def _pdf_path_looks_like_main_invoice(pdf_path: Optional[str], invoice_number: str) -> bool:
     """Heuristic: does the stored pdf_path actually point to the main invoice?
 
@@ -3088,7 +3085,8 @@ def _pdf_path_looks_like_main_invoice(pdf_path: Optional[str], invoice_number: s
         return True
     if inv_normalized in name.replace('-', '').replace('_', '').replace(' ', ''):
         return True
-    if any(kw in name for kw in _ATTACHMENT_NAME_HINTS):
+    from .api_sync import _ATTACHMENT_FILENAME_HINTS
+    if any(kw in name for kw in _ATTACHMENT_FILENAME_HINTS):
         return False
     return True
 
