@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link } from 'react-router-dom'
-import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, getPaymentUrl, refreshPaymentStatus } from '../api'
+import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, getPaymentUrl } from '../api'
+import { useInvoiceStatusWatcher } from '../hooks/usePaymentStatus'
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
 import AWBLink from './AWBLink'
@@ -24,23 +25,10 @@ function FddqInvoiceDetail() {
     queryFn: () => fetchFddqInvoice(id),
   })
 
-  // Refresh payment status from Odoo on mount and when window regains focus
-  useEffect(() => {
-    const doRefresh = () => {
-      refreshPaymentStatus()
-        .then((res) => {
-          if (res.updated?.length > 0) {
-            queryClient.invalidateQueries({ queryKey: ['fddq-invoice', id] })
-            queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
-          }
-        })
-        .catch(() => {})
-    }
-    doRefresh()
-    const onFocus = () => doRefresh()
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
-  }, [id, queryClient])
+  // Keep payment status in sync with Odoo: throttled per-invoice check on
+  // mount/focus (much lighter than the old refresh-everything call), and
+  // fast polling right after a PayZen payment so the badge flips live.
+  const { confirming } = useInvoiceStatusWatcher('fddq', id, data?.invoice?.status, queryClient)
 
   const uploadMutation = useMutation({
     mutationFn: ({ file }) => uploadPaymentProof('fddq', id, file),
@@ -257,9 +245,16 @@ function FddqInvoiceDetail() {
             </div>
             <div>
               <p className="text-sm text-gray-500">Statut</p>
-              <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
-                {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
-              </span>
+              {confirming && invoice.status !== 'paid' ? (
+                <span className="badge badge-pending inline-flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-yellow-500 animate-pulse" />
+                  Confirmation du paiement...
+                </span>
+              ) : (
+                <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
+                  {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
+                </span>
+              )}
             </div>
             <div>
               <p className="text-sm text-gray-500">Facture FRET</p>

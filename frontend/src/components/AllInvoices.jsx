@@ -1,12 +1,25 @@
-import { useState, useEffect } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useSearchParams, useNavigate } from 'react-router-dom'
-import { getFretPdfUrl, getFddqPdfUrl, getPaymentUrl, getOverduePaymentUrl, refreshPaymentStatus } from '../api'
+import { useState } from 'react'
+import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useSearchParams, useNavigate } from 'react-router-dom'
+import { getFretPdfUrl, getFddqPdfUrl, getPaymentUrl } from '../api'
+import { useGlobalStatusRefresh } from '../hooks/usePaymentStatus'
 import { isOverdue } from '../lib/utils'
 import PdfViewerModal from './PdfViewerModal'
 import AWBLink from './AWBLink'
+import { SkeletonInvoiceRow, SkeletonTable } from './ui/Skeleton'
 
 const API_BASE = '/api'
+
+// Payment status badge — surfaces overdue state instead of a generic "Non paye"
+function StatusBadge({ invoice }) {
+  if (invoice.status === 'paid') {
+    return <span className="badge badge-paid">Paye</span>
+  }
+  if (isOverdue(invoice.due_date)) {
+    return <span className="badge badge-overdue">En retard</span>
+  }
+  return <span className="badge badge-unpaid">Non paye</span>
+}
 
 // Fetch all invoices combined
 async function fetchAllInvoices(params = {}) {
@@ -31,49 +44,12 @@ function AllInvoices() {
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
   const [showFilters, setShowFilters] = useState(false)
   const [paymentLoading, setPaymentLoading] = useState(null) // Track which invoice is loading
-  const [groupPayLoading, setGroupPayLoading] = useState(false)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
 
   // Refresh payment status from Odoo on mount and when window regains focus
-  useEffect(() => {
-    const doRefresh = () => {
-      refreshPaymentStatus()
-        .then((res) => {
-          if (res.updated?.length > 0) {
-            queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
-          }
-        })
-        .catch(() => {}) // silent fail
-    }
-    doRefresh()
-    const onFocus = () => doRefresh()
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
-  }, [queryClient])
-
-  const handleGroupPay = async () => {
-    if (!confirm('Payer toutes les factures en retard sur Odoo en une fois ?')) return
-    setGroupPayLoading(true)
-    try {
-      const result = await getOverduePaymentUrl()
-      if (result.redirect_form_html) {
-        const div = document.createElement('div')
-        div.innerHTML = result.redirect_form_html
-        document.body.appendChild(div)
-        const form = div.querySelector('form')
-        if (form) form.submit()
-      } else if (result.payment_url) {
-        window.location.href = result.payment_url
-      } else {
-        alert('Impossible de récupérer le lien de paiement groupé')
-        setGroupPayLoading(false)
-      }
-    } catch (e) {
-      alert('Erreur: ' + e.message)
-      setGroupPayLoading(false)
-    }
-  }
+  // (throttled — the backend round trip to Odoo is expensive)
+  useGlobalStatusRefresh(queryClient)
 
   const handlePay = async (invoice) => {
     setPaymentLoading(invoice.id)
@@ -102,7 +78,7 @@ function AllInvoices() {
   const fromDate = searchParams.get('from_date') || ''
   const toDate = searchParams.get('to_date') || ''
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isPlaceholderData } = useQuery({
     queryKey: ['all-invoices', type, status, searchParams.get('search'), fromDate, toDate],
     queryFn: () =>
       fetchAllInvoices({
@@ -113,6 +89,9 @@ function AllInvoices() {
         to_date: toDate || undefined,
         limit: 100,
       }),
+    // Keep showing current rows while a filter change loads, instead of
+    // blanking the whole page
+    placeholderData: keepPreviousData,
   })
 
   const formatCurrency = (amount, currency = 'EUR') => {
@@ -191,24 +170,6 @@ function AllInvoices() {
       <div className="flex items-center justify-between">
         <h2 className="text-lg md:text-xl font-semibold no-print">Toutes les Factures</h2>
         <div className="flex items-center gap-2">
-          {totals.unpaid > 0 && (
-            <button
-              onClick={handleGroupPay}
-              disabled={groupPayLoading}
-              className="no-print btn-pay text-sm flex items-center gap-1.5 disabled:opacity-50"
-              title="Payer toutes les factures en retard sur Odoo en une seule transaction"
-            >
-              {groupPayLoading ? (
-                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-              ) : (
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
-                </svg>
-              )}
-              <span className="hidden md:inline">{groupPayLoading ? 'Chargement...' : 'Payer en retard'}</span>
-              <span className="md:hidden">{groupPayLoading ? '...' : 'Payer'}</span>
-            </button>
-          )}
           <button
             onClick={() => window.print()}
             className="no-print inline-flex items-center gap-1.5 px-3 py-2 text-sm text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
@@ -233,21 +194,33 @@ function AllInvoices() {
         </div>
       </div>
 
-      {/* Summary Cards */}
+      {/* Summary Cards — click to filter by status */}
       {data && (
-        <div className="grid grid-cols-3 gap-2 md:gap-4">
-          <div className="card p-3 text-center">
+        <div className={`grid grid-cols-3 gap-2 md:gap-4 transition-opacity ${isPlaceholderData ? 'opacity-60' : ''}`}>
+          <button
+            onClick={() => handleFilterChange('status', '')}
+            className={`card p-3 text-center transition-shadow hover:shadow-md ${!status ? 'ring-2 ring-gray-300' : ''}`}
+            title="Afficher toutes les factures"
+          >
             <p className="text-xs text-gray-500">Total</p>
             <p className="text-sm md:text-lg font-bold">{formatCurrency(totals.total)}</p>
-          </div>
-          <div className="card p-3 text-center">
+          </button>
+          <button
+            onClick={() => handleFilterChange('status', status === 'paid' ? '' : 'paid')}
+            className={`card p-3 text-center transition-shadow hover:shadow-md ${status === 'paid' ? 'ring-2 ring-green-400' : ''}`}
+            title="Afficher uniquement les factures payées"
+          >
             <p className="text-xs text-gray-500">Paye</p>
             <p className="text-sm md:text-lg font-bold text-green-600">{formatCurrency(totals.paid)}</p>
-          </div>
-          <div className="card p-3 text-center">
+          </button>
+          <button
+            onClick={() => handleFilterChange('status', status === 'unpaid' ? '' : 'unpaid')}
+            className={`card p-3 text-center transition-shadow hover:shadow-md ${status === 'unpaid' ? 'ring-2 ring-orange-400' : ''}`}
+            title="Afficher uniquement les factures à payer"
+          >
             <p className="text-xs text-gray-500">A payer</p>
             <p className="text-sm md:text-lg font-bold text-orange-600">{formatCurrency(totals.unpaid)}</p>
-          </div>
+          </button>
         </div>
       )}
 
@@ -313,12 +286,18 @@ function AllInvoices() {
         </div>
       </div>
 
-      {/* Loading */}
+      {/* Loading skeletons */}
       {isLoading && (
-        <div className="card p-8 text-center">
-          <div className="spinner mx-auto"></div>
-          <p className="mt-2 text-gray-500 text-sm">Chargement...</p>
-        </div>
+        <>
+          <div className="md:hidden space-y-2">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <SkeletonInvoiceRow key={i} />
+            ))}
+          </div>
+          <div className="hidden md:block card p-4">
+            <SkeletonTable rows={8} columns={8} />
+          </div>
+        </>
       )}
 
       {/* Mobile Card View */}
@@ -368,9 +347,7 @@ function AllInvoices() {
                     </div>
                   ) : null}
                 </div>
-                <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
-                  {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
-                </span>
+                <StatusBadge invoice={invoice} />
               </div>
               <div className="flex justify-between items-end">
                 <span className="text-xs text-gray-500">{formatDate(invoice.invoice_date)}</span>
@@ -503,9 +480,7 @@ function AllInvoices() {
                       )}
                     </td>
                     <td>
-                      <span className={`badge badge-${invoice.status === 'paid' ? 'paid' : 'unpaid'}`}>
-                        {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
-                      </span>
+                      <StatusBadge invoice={invoice} />
                     </td>
                     <td className="text-gray-600 whitespace-nowrap">
                       {invoice.due_date ? (

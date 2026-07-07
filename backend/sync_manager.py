@@ -230,24 +230,40 @@ class SyncManager:
         for q in dead_global:
             self._global_subscribers.discard(q)
 
-    async def notify_new_unpaid(self, invoices: List[Dict]):
-        """Send notification about new unpaid invoices."""
-        if not invoices:
-            return
-
-        notification = {
-            "type": "new_unpaid_invoices",
-            "invoices": invoices,
+    async def notify_event(self, payload: Dict):
+        """Push an arbitrary event to all global SSE subscribers."""
+        event_data = json.dumps({
+            **payload,
             "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
-
-        event_data = json.dumps(notification)
+        })
         # Use list() to create a copy to avoid "Set changed size during iteration"
         for queue in list(self._global_subscribers):
             try:
                 await asyncio.wait_for(queue.put(event_data), timeout=1.0)
             except:
                 pass
+
+    async def notify_new_unpaid(self, invoices: List[Dict]):
+        """Send notification about new unpaid invoices."""
+        if not invoices:
+            return
+        await self.notify_event({
+            "type": "new_unpaid_invoices",
+            "invoices": invoices,
+        })
+
+    async def notify_payment_update(self, invoices: List[Dict]):
+        """Notify clients that payment status changed for these invoices.
+
+        The frontend uses this to refresh invoice lists/details live,
+        without any user action.
+        """
+        if not invoices:
+            return
+        await self.notify_event({
+            "type": "payment_update",
+            "invoices": invoices,
+        })
 
     def get_current_sync(self) -> Optional[SyncProgress]:
         return self._current_sync

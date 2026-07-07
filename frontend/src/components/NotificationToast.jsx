@@ -1,10 +1,13 @@
 import { useState, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { subscribeGlobalEvents } from '../api'
+import { invalidateInvoiceQueries } from '../hooks/usePaymentStatus'
 
 function NotificationToast() {
   const [notifications, setNotifications] = useState([])
   const eventSourceRef = useRef(null)
+  const queryClient = useQueryClient()
 
   useEffect(() => {
     // Subscribe to global events for notifications
@@ -19,6 +22,25 @@ function NotificationToast() {
             timestamp: new Date(),
           }
           setNotifications(prev => [notification, ...prev].slice(0, 5))
+        }
+
+        // Payment status changed (e.g. payment just confirmed) — refresh
+        // whatever invoice data is on screen, no user action needed
+        if (data.type === 'payment_update' && data.invoices?.length > 0) {
+          invalidateInvoiceQueries(queryClient)
+          data.invoices.forEach((inv) => {
+            queryClient.invalidateQueries({ queryKey: [`${inv.type}-invoice`, String(inv.id)] })
+          })
+          const paid = data.invoices.filter((inv) => inv.new_status === 'paid')
+          if (paid.length > 0) {
+            const notification = {
+              id: Date.now(),
+              type: 'payment_confirmed',
+              invoices: paid,
+              timestamp: new Date(),
+            }
+            setNotifications(prev => [notification, ...prev].slice(0, 5))
+          }
         }
 
         // Handle tracking updates
@@ -48,7 +70,7 @@ function NotificationToast() {
         eventSourceRef.current.close()
       }
     }
-  }, [])
+  }, [queryClient])
 
   const dismissNotification = (id) => {
     setNotifications(prev => prev.filter(n => n.id !== id))
@@ -102,13 +124,19 @@ function NotificationToast() {
           className={`bg-white border-l-4 shadow-lg rounded-lg p-4 animate-slide-in ${
             notification.type === 'tracking'
               ? getTrackingBorderColor(notification.notification_type)
-              : 'border-yellow-500'
+              : notification.type === 'payment_confirmed'
+                ? 'border-green-500'
+                : 'border-yellow-500'
           }`}
         >
           <div className="flex items-start justify-between">
             <div className="flex items-center gap-2">
               {notification.type === 'tracking' ? (
                 getTrackingIcon(notification.notification_type)
+              ) : notification.type === 'payment_confirmed' ? (
+                <svg className="w-5 h-5 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
               ) : (
                 <svg className="w-5 h-5 text-yellow-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
@@ -117,7 +145,9 @@ function NotificationToast() {
               <span className="font-medium text-gray-900">
                 {notification.type === 'tracking'
                   ? notification.title
-                  : `Nouvelles factures impayees (${notification.invoices.length})`
+                  : notification.type === 'payment_confirmed'
+                    ? `Paiement confirme (${notification.invoices.length})`
+                    : `Nouvelles factures impayees (${notification.invoices.length})`
                 }
               </span>
             </div>
@@ -143,6 +173,20 @@ function NotificationToast() {
                   Voir le tracking
                 </Link>
               </div>
+            </div>
+          ) : notification.type === 'payment_confirmed' ? (
+            <div className="mt-2 space-y-1">
+              {notification.invoices.map((inv, idx) => (
+                <Link
+                  key={idx}
+                  to={`/${inv.type === 'fret' ? 'fret' : 'fddq'}/${inv.id}`}
+                  className="flex items-center justify-between text-sm text-gray-600 hover:bg-gray-50 rounded px-2 py-1"
+                  onClick={() => dismissNotification(notification.id)}
+                >
+                  <span className="font-mono">{inv.invoice_number}</span>
+                  <span className="font-medium text-green-600">Paye ✓</span>
+                </Link>
+              ))}
             </div>
           ) : (
             <>

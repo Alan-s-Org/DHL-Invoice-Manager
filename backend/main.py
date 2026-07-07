@@ -15,7 +15,7 @@ from fastapi import FastAPI, Depends, HTTPException, Query, BackgroundTasks, Req
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import or_, and_, func, desc, text
 from dotenv import load_dotenv
 import uuid
@@ -1656,19 +1656,25 @@ def list_fret_invoices(
     total = query.count()
     invoices = query.order_by(FretInvoice.invoice_date.desc()).offset(skip).limit(limit).all()
 
+    # Batch matched-FDDQ count and amount for the whole page in one query
+    # (was 2 queries per invoice)
+    match_stats = {}
+    invoice_ids = [inv.id for inv in invoices]
+    if invoice_ids:
+        rows = db.query(
+            InvoiceMatch.fret_invoice_id,
+            func.count(InvoiceMatch.id),
+            func.coalesce(func.sum(FddqInvoice.amount), 0),
+        ).join(
+            FddqInvoice, InvoiceMatch.fddq_invoice_id == FddqInvoice.id
+        ).filter(
+            InvoiceMatch.fret_invoice_id.in_(invoice_ids)
+        ).group_by(InvoiceMatch.fret_invoice_id).all()
+        match_stats = {fret_id: (count, float(amount or 0)) for fret_id, count, amount in rows}
+
     result = []
     for inv in invoices:
-        # Count matched FDDQ
-        matched_count = db.query(InvoiceMatch).filter(
-            InvoiceMatch.fret_invoice_id == inv.id
-        ).count()
-
-        # Sum matched FDDQ amounts
-        matched_fddq = db.query(FddqInvoice).join(
-            InvoiceMatch, InvoiceMatch.fddq_invoice_id == FddqInvoice.id
-        ).filter(InvoiceMatch.fret_invoice_id == inv.id).all()
-
-        total_fddq_amount = sum(f.amount or 0 for f in matched_fddq)
+        matched_count, total_fddq_amount = match_stats.get(inv.id, (0, 0.0))
 
         # FretInvoice.amount contains EUR (from Antelope PDF total_eur)
         # If amount is NULL or 0 but PDF exists, re-parse it
@@ -1770,46 +1776,50 @@ def list_fddq_invoices(
     total = query.count()
     invoices = query.order_by(FddqInvoice.invoice_date.desc()).offset(skip).limit(limit).all()
 
+    # Batch-load matches, payment proofs and documents for the whole page
+    # (was up to 4 queries per invoice)
+    invoice_ids = [inv.id for inv in invoices]
+    matched_fret_by_fddq = {}
+    proofs_by_fddq = {}
+    docs_by_fddq = {}
+    if invoice_ids:
+        match_rows = db.query(
+            InvoiceMatch.fddq_invoice_id, FretInvoice.invoice_number
+        ).join(
+            FretInvoice, FretInvoice.id == InvoiceMatch.fret_invoice_id
+        ).filter(InvoiceMatch.fddq_invoice_id.in_(invoice_ids)).all()
+        for fddq_id, fret_number in match_rows:
+            matched_fret_by_fddq.setdefault(fddq_id, []).append(fret_number)
+
+        for p in db.query(PaymentProof).filter(
+            PaymentProof.invoice_type == "fddq",
+            PaymentProof.invoice_id.in_(invoice_ids)
+        ).all():
+            proofs_by_fddq.setdefault(p.invoice_id, []).append(p)
+
+        for d in db.query(FddqDocument).filter(
+            FddqDocument.fddq_invoice_id.in_(invoice_ids)
+        ).all():
+            docs_by_fddq.setdefault(d.fddq_invoice_id, []).append(d)
+
     result = []
     for inv in invoices:
-        # Check if matched
-        is_matched = db.query(InvoiceMatch).filter(
-            InvoiceMatch.fddq_invoice_id == inv.id
-        ).first() is not None
+        matched_fret = matched_fret_by_fddq.get(inv.id, [])
+        is_matched = len(matched_fret) > 0
 
-        # Get matched FRET invoice numbers
-        matched_fret = []
-        if is_matched:
-            matches = db.query(InvoiceMatch).filter(
-                InvoiceMatch.fddq_invoice_id == inv.id
-            ).all()
-            for m in matches:
-                fret = db.query(FretInvoice).filter(FretInvoice.id == m.fret_invoice_id).first()
-                if fret:
-                    matched_fret.append(fret.invoice_number)
-
-        # Get payment proofs
-        proofs = db.query(PaymentProof).filter(
-            PaymentProof.invoice_type == "fddq",
-            PaymentProof.invoice_id == inv.id
-        ).all()
         payment_proofs = [{
             "id": p.id,
             "filename": p.filename,
             "file_type": p.file_type,
             "uploaded_at": p.uploaded_at.isoformat() if p.uploaded_at else None
-        } for p in proofs]
+        } for p in proofs_by_fddq.get(inv.id, [])]
 
-        # Get attached documents (declaration, invoice PDFs)
-        docs = db.query(FddqDocument).filter(
-            FddqDocument.fddq_invoice_id == inv.id
-        ).all()
         documents = [{
             "id": d.id,
             "document_name": d.document_name,
             "document_type": (d.document_type or '').lower(),
             "has_pdf": d.pdf_path is not None
-        } for d in docs]
+        } for d in docs_by_fddq.get(inv.id, [])]
 
         result.append({
             "id": inv.id,
@@ -2073,6 +2083,26 @@ async def _resolve_landing_route(request: Request, query: str) -> Optional[str]:
     return None
 
 
+def _get_odoo_credentials(request: Request) -> tuple:
+    """Resolve Odoo credentials for the current request (multi-tenant or env).
+
+    Returns (url, username, password). Raises HTTPException when unavailable.
+    """
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            return user.odoo_url, user.odoo_username, decrypt_credential(user.odoo_password_encrypted)
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+    odoo_username = os.getenv("ODOO_USER")
+    odoo_password = os.getenv("ODOO_PASSWORD")
+    if not odoo_username or not odoo_password:
+        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+    return odoo_url, odoo_username, odoo_password
+
+
 @app.post("/api/invoices/{invoice_type}/{invoice_id}/payment-url")
 async def get_payment_url(
     invoice_type: str,
@@ -2118,27 +2148,7 @@ async def get_payment_url(
         logger.warning(f"[PAYMENT] Invoice is already paid")
         raise HTTPException(status_code=400, detail="Invoice is already paid")
 
-    # Get Odoo credentials
-    odoo_url = None
-    odoo_username = None
-    odoo_password = None
-
-    if is_multi_tenant_mode():
-        user = get_current_user(request)
-        if user and user.odoo_password_encrypted:
-            from .crypto import decrypt_credential
-            odoo_url = user.odoo_url
-            odoo_username = user.odoo_username
-            odoo_password = decrypt_credential(user.odoo_password_encrypted)
-        else:
-            raise HTTPException(status_code=401, detail="Authentication required")
-    else:
-        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
-        odoo_username = os.getenv("ODOO_USER")
-        odoo_password = os.getenv("ODOO_PASSWORD")
-
-    if not odoo_username or not odoo_password:
-        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+    odoo_url, odoo_username, odoo_password = _get_odoo_credentials(request)
 
     # Build return URL so PayZen → Odoo redirects back to our app's
     # payment-return page, which polls Odoo for the new status and confirms.
@@ -2150,43 +2160,45 @@ async def get_payment_url(
     else:
         logger.warning(f"[PAYMENT] No landing_route in body / APP_BASE_URL / Referer — falling back to Odoo's default")
 
-    # Connect to Odoo and create payment transaction
-    try:
+    # Connect to Odoo and create the payment transaction in a worker thread —
+    # these are blocking network calls and must not stall the event loop.
+    def _create_transaction():
         client = OdooAPIClient(
             url=odoo_url,
             username=odoo_username,
             password=odoo_password
         )
         client.authenticate()
-
         result = client.get_payment_link(invoice.odoo_id, app_return_url=app_return_url)
 
-        if result and result.get('redirect_form_html'):
-            logger.info(f"[PAYMENT] Got PayZen redirect form for invoice {invoice.invoice_number}")
-            return {
-                "redirect_form_html": result['redirect_form_html'],
-            }
-
-        if result and result.get('redirect_url'):
-            logger.info(f"[PAYMENT] Got redirect URL for invoice {invoice.invoice_number}")
-            return {
-                "payment_url": result['redirect_url'],
-            }
+        if result and (result.get('redirect_form_html') or result.get('redirect_url')):
+            return result
 
         # Fallback: portal URL. Refresh the access_token from Odoo when our DB
         # doesn't have one — otherwise the user lands on the Odoo login page.
-        fallback_url = _build_portal_fallback_url(client, odoo_url, invoice)
         logger.warning(f"[PAYMENT] Could not create payment transaction, falling back to portal URL")
-        return {"payment_url": fallback_url}
+        return {"fallback_url": _build_portal_fallback_url(client, odoo_url, invoice)}
+
+    try:
+        result = await asyncio.to_thread(_create_transaction)
+
+        if result.get('redirect_form_html'):
+            logger.info(f"[PAYMENT] Got PayZen redirect form for invoice {invoice.invoice_number}")
+            return {"redirect_form_html": result['redirect_form_html']}
+
+        if result.get('redirect_url'):
+            logger.info(f"[PAYMENT] Got redirect URL for invoice {invoice.invoice_number}")
+            return {"payment_url": result['redirect_url']}
+
+        return {"payment_url": result["fallback_url"]}
 
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"[PAYMENT] Error creating payment transaction: {e}")
-        try:
-            fallback_url = _build_portal_fallback_url(client, odoo_url, invoice)
-        except Exception:
-            fallback_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
+        fallback_url = f"{odoo_url.rstrip('/')}/my/invoices/{invoice.odoo_id}"
+        if getattr(invoice, 'access_token', None):
+            fallback_url += f"?access_token={invoice.access_token}"
         logger.warning(f"[PAYMENT] Falling back to portal URL: {fallback_url}")
         return {"payment_url": fallback_url}
 
@@ -2206,88 +2218,6 @@ def _build_portal_fallback_url(client, odoo_url: str, invoice) -> str:
     if access_token:
         fallback_url += f"?access_token={access_token}"
     return fallback_url
-
-
-@app.post("/api/invoices/overdue/payment-url")
-async def get_overdue_group_payment_url(
-    request: Request,
-    db: Session = Depends(get_db)
-):
-    """Create a PayZen group payment for every overdue invoice on the
-    logged-in partner's Odoo account.
-
-    Mirrors clicking "Payer" on /my/invoices/overdue: Odoo aggregates the
-    partner's overdue residuals into an account.payment.group server-side and
-    returns a PayZen redirect form. The frontend auto-submits the form, exactly
-    like single-invoice pay.
-    """
-    from .odoo_api_client import OdooAPIClient
-
-    logger.info(f"[PAYMENT] Group pay: getting overdue payment URL")
-
-    odoo_url = None
-    odoo_username = None
-    odoo_password = None
-
-    if is_multi_tenant_mode():
-        user = get_current_user(request)
-        if user and user.odoo_password_encrypted:
-            from .crypto import decrypt_credential
-            odoo_url = user.odoo_url
-            odoo_username = user.odoo_username
-            odoo_password = decrypt_credential(user.odoo_password_encrypted)
-        else:
-            raise HTTPException(status_code=401, detail="Authentication required")
-    else:
-        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
-        odoo_username = os.getenv("ODOO_USER")
-        odoo_password = os.getenv("ODOO_PASSWORD")
-
-    if not odoo_username or not odoo_password:
-        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
-
-    app_return_url = await _resolve_landing_route(request, "type=overdue")
-    if app_return_url:
-        logger.info(f"[PAYMENT] Group pay will request landing_route={app_return_url}")
-    else:
-        logger.warning(f"[PAYMENT] Group pay: no landing_route in body / APP_BASE_URL / Referer")
-
-    try:
-        client = OdooAPIClient(
-            url=odoo_url,
-            username=odoo_username,
-            password=odoo_password,
-        )
-        client.authenticate()
-
-        result = client.get_overdue_payment_link(app_return_url=app_return_url)
-
-        if result and result.get('redirect_form_html'):
-            logger.info(f"[PAYMENT] Group pay: got PayZen redirect form for {result.get('payment_reference')}")
-            return {
-                "redirect_form_html": result['redirect_form_html'],
-                "payment_reference": result.get('payment_reference'),
-                "amount": result.get('amount'),
-            }
-
-        if result and result.get('redirect_url'):
-            return {
-                "payment_url": result['redirect_url'],
-                "payment_reference": result.get('payment_reference'),
-            }
-
-        # No PayZen form back — usually means no overdue invoices, or Odoo
-        # didn't render the o_payment_form for this partner.
-        raise HTTPException(
-            status_code=404,
-            detail="Aucune facture en retard à payer sur Odoo",
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"[PAYMENT] Group pay failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Erreur paiement groupé: {e}")
 
 
 @app.post("/api/invoices/refresh-payment-status")
@@ -2321,32 +2251,17 @@ async def refresh_payment_status(
         logger.info("[PAYMENT] Refresh: no unpaid invoices with odoo_ids to check")
         return {"updated": []}
 
-    # Get Odoo credentials
-    odoo_url = None
-    odoo_username = None
-    odoo_password = None
+    odoo_url, odoo_username, odoo_password = _get_odoo_credentials(request)
 
-    if is_multi_tenant_mode():
-        user = get_current_user(request)
-        if user and user.odoo_password_encrypted:
-            from .crypto import decrypt_credential
-            odoo_url = user.odoo_url
-            odoo_username = user.odoo_username
-            odoo_password = decrypt_credential(user.odoo_password_encrypted)
-        else:
-            raise HTTPException(status_code=401, detail="Authentication required")
-    else:
-        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
-        odoo_username = os.getenv("ODOO_USER")
-        odoo_password = os.getenv("ODOO_PASSWORD")
-
-    if not odoo_username or not odoo_password:
-        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
-
-    try:
+    # Blocking Odoo round trip — run in a worker thread so the event loop
+    # keeps serving other requests (this endpoint fires on page loads).
+    def _check_statuses():
         client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
         client.authenticate()
-        statuses = client.check_payment_status(all_odoo_ids)
+        return client.check_payment_status(all_odoo_ids)
+
+    try:
+        statuses = await asyncio.to_thread(_check_statuses)
     except Exception as e:
         logger.error(f"[PAYMENT] Failed to check payment status from Odoo: {e}")
         raise HTTPException(status_code=502, detail="Could not reach Odoo")
@@ -2382,6 +2297,8 @@ async def refresh_payment_status(
     if updated:
         db.commit()
         logger.info(f"[PAYMENT] Refreshed payment status: {len(updated)} invoice(s) updated")
+        # Let connected clients refresh their invoice lists live
+        await sync_manager.notify_payment_update(updated)
     else:
         logger.info(f"[PAYMENT] Refreshed payment status: no changes (checked {len(all_odoo_ids)} invoices)")
 
@@ -2413,123 +2330,131 @@ async def check_invoice_odoo_status(
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    # Get Odoo credentials
-    odoo_url = None
-    odoo_username = None
-    odoo_password = None
+    odoo_url, odoo_username, odoo_password = _get_odoo_credentials(request)
 
-    if is_multi_tenant_mode():
-        user = get_current_user(request)
-        if user and user.odoo_password_encrypted:
-            from .crypto import decrypt_credential
-            odoo_url = user.odoo_url
-            odoo_username = user.odoo_username
-            odoo_password = decrypt_credential(user.odoo_password_encrypted)
-        else:
-            raise HTTPException(status_code=401, detail="Authentication required")
-    else:
-        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
-        odoo_username = os.getenv("ODOO_USER")
-        odoo_password = os.getenv("ODOO_PASSWORD")
-
-    if not odoo_username or not odoo_password:
-        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
-
-    try:
-        client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
-        client.authenticate()
-    except Exception as e:
-        logger.error(f"[CHECK-STATUS] Odoo auth failed: {e}")
-        raise HTTPException(status_code=502, detail="Could not connect to Odoo")
-
-    result = {
-        "invoice_number": invoice.invoice_number,
-        "db_status": invoice.status,
-        "db_odoo_status": invoice.odoo_status,
-        "db_odoo_id": invoice.odoo_id,
-        "odoo_response": None,
-        "mapped_status": None,
-        "updated": False,
-    }
-
-    # Backfill odoo_id if missing
-    if not invoice.odoo_id:
-        logger.info(f"[CHECK-STATUS] {invoice.invoice_number}: no odoo_id, looking up by name...")
+    # All Odoo round trips below are blocking — run the whole check in a
+    # worker thread. This endpoint is polled by the frontend right after a
+    # payment, so it must never stall the event loop.
+    def _run_check():
         try:
-            lookup = client.lookup_invoices_by_name([invoice.invoice_number])
-            odoo_data = lookup.get(invoice.invoice_number)
-            if odoo_data:
-                invoice.odoo_id = odoo_data['odoo_id']
-                invoice.odoo_status = odoo_data.get('odoo_status')
-                db.commit()
-                result["db_odoo_id"] = invoice.odoo_id
-                logger.info(f"[CHECK-STATUS] {invoice.invoice_number}: backfilled odoo_id={invoice.odoo_id}")
-            else:
-                logger.warning(f"[CHECK-STATUS] {invoice.invoice_number}: not found in Odoo by name")
-                result["error"] = "Invoice not found in Odoo (by name lookup)"
-                return result
+            client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
+            client.authenticate()
         except Exception as e:
-            logger.error(f"[CHECK-STATUS] Lookup failed: {e}")
-            result["error"] = f"Odoo lookup failed: {str(e)}"
-            return result
+            logger.error(f"[CHECK-STATUS] Odoo auth failed: {e}")
+            raise HTTPException(status_code=502, detail="Could not connect to Odoo")
 
-    # Query Odoo for full invoice details
-    try:
-        invoices = client._execute(
-            'account.move', 'search_read',
-            [['id', '=', invoice.odoo_id]],
-            fields=['id', 'name', 'payment_state', 'state', 'amount_residual',
-                    'amount_total', 'amount_untaxed', 'amount_tax'],
-        )
-
-        if not invoices:
-            logger.warning(f"[CHECK-STATUS] odoo_id={invoice.odoo_id} not found in Odoo")
-            result["error"] = f"odoo_id={invoice.odoo_id} not found in Odoo"
-            return result
-
-        odoo_inv = invoices[0]
-        raw_state = odoo_inv.get('payment_state')
-        mapped = client._map_payment_state(raw_state)
-
-        logger.info(f"[CHECK-STATUS] {invoice.invoice_number} (odoo_id={invoice.odoo_id}): "
-                     f"payment_state={raw_state!r}, state={odoo_inv.get('state')!r}, "
-                     f"amount_residual={odoo_inv.get('amount_residual')}, "
-                     f"amount_total={odoo_inv.get('amount_total')} -> mapped={mapped!r}")
-
-        result["odoo_response"] = {
-            "payment_state": raw_state,
-            "state": odoo_inv.get('state'),
-            "amount_residual": odoo_inv.get('amount_residual'),
-            "amount_total": odoo_inv.get('amount_total'),
-            "amount_untaxed": odoo_inv.get('amount_untaxed'),
-            "amount_tax": odoo_inv.get('amount_tax'),
-            "name": odoo_inv.get('name'),
+        result = {
+            "invoice_number": invoice.invoice_number,
+            "db_status": invoice.status,
+            "db_odoo_status": invoice.odoo_status,
+            "db_odoo_id": invoice.odoo_id,
+            "odoo_response": None,
+            "mapped_status": None,
+            "updated": False,
         }
-        result["mapped_status"] = mapped
 
-        # Also use check_payment_status for full fallback logic
-        full_check = client.check_payment_status([invoice.odoo_id])
-        full_status = full_check.get(invoice.odoo_id)
-        result["full_check_status"] = full_status
+        # Backfill odoo_id if missing
+        if not invoice.odoo_id:
+            logger.info(f"[CHECK-STATUS] {invoice.invoice_number}: no odoo_id, looking up by name...")
+            try:
+                lookup = client.lookup_invoices_by_name([invoice.invoice_number])
+                odoo_data = lookup.get(invoice.invoice_number)
+                if odoo_data:
+                    invoice.odoo_id = odoo_data['odoo_id']
+                    invoice.odoo_status = odoo_data.get('odoo_status')
+                    db.commit()
+                    result["db_odoo_id"] = invoice.odoo_id
+                    logger.info(f"[CHECK-STATUS] {invoice.invoice_number}: backfilled odoo_id={invoice.odoo_id}")
+                else:
+                    logger.warning(f"[CHECK-STATUS] {invoice.invoice_number}: not found in Odoo by name")
+                    result["error"] = "Invoice not found in Odoo (by name lookup)"
+                    return result
+            except Exception as e:
+                logger.error(f"[CHECK-STATUS] Lookup failed: {e}")
+                result["error"] = f"Odoo lookup failed: {str(e)}"
+                return result
 
-        # Use the most authoritative status (full check has fallback logic)
-        effective_status = full_status or mapped
+        # Query Odoo for full invoice details
+        try:
+            invoices = client._execute(
+                'account.move', 'search_read',
+                [['id', '=', invoice.odoo_id]],
+                fields=['id', 'name', 'payment_state', 'state', 'amount_residual',
+                        'amount_total', 'amount_untaxed', 'amount_tax'],
+            )
 
-        # Update DB if status changed
-        old_status = invoice.status
-        if effective_status and effective_status != old_status:
-            invoice.odoo_status = raw_state
-            invoice.status = effective_status
-            db.commit()
-            result["updated"] = True
-            result["new_status"] = effective_status
-            logger.info(f"[CHECK-STATUS] Updated {invoice.invoice_number}: {old_status} -> {effective_status}")
-        else:
-            result["new_status"] = old_status
+            if not invoices:
+                logger.warning(f"[CHECK-STATUS] odoo_id={invoice.odoo_id} not found in Odoo")
+                result["error"] = f"odoo_id={invoice.odoo_id} not found in Odoo"
+                return result
 
-    except Exception as e:
-        logger.error(f"[CHECK-STATUS] Error checking Odoo: {e}")
-        result["error"] = str(e)
+            odoo_inv = invoices[0]
+            raw_state = odoo_inv.get('payment_state')
+            mapped = client._map_payment_state(raw_state)
+
+            logger.info(f"[CHECK-STATUS] {invoice.invoice_number} (odoo_id={invoice.odoo_id}): "
+                         f"payment_state={raw_state!r}, state={odoo_inv.get('state')!r}, "
+                         f"amount_residual={odoo_inv.get('amount_residual')}, "
+                         f"amount_total={odoo_inv.get('amount_total')} -> mapped={mapped!r}")
+
+            result["odoo_response"] = {
+                "payment_state": raw_state,
+                "state": odoo_inv.get('state'),
+                "amount_residual": odoo_inv.get('amount_residual'),
+                "amount_total": odoo_inv.get('amount_total'),
+                "amount_untaxed": odoo_inv.get('amount_untaxed'),
+                "amount_tax": odoo_inv.get('amount_tax'),
+                "name": odoo_inv.get('name'),
+            }
+            result["mapped_status"] = mapped
+
+            # Also use check_payment_status for full fallback logic
+            full_check = client.check_payment_status([invoice.odoo_id])
+            full_status = full_check.get(invoice.odoo_id)
+            result["full_check_status"] = full_status
+
+            # Use the most authoritative status (full check has fallback logic)
+            effective_status = full_status or mapped
+
+            # Update DB if status changed
+            old_status = invoice.status
+            if effective_status and effective_status != old_status:
+                invoice.odoo_status = raw_state
+                invoice.status = effective_status
+                db.commit()
+                result["updated"] = True
+                result["new_status"] = effective_status
+                logger.info(f"[CHECK-STATUS] Updated {invoice.invoice_number}: {old_status} -> {effective_status}")
+
+                # Payment just confirmed — save the PayZen receipt like the
+                # payment-return flow does (confirmation often lands here now,
+                # via the frontend's post-payment polling).
+                if effective_status == 'paid':
+                    try:
+                        result["receipt_saved"] = _save_payzen_receipt(
+                            db, client, invoice, invoice_type, invoice_id
+                        )
+                    except Exception as e:
+                        logger.warning(f"[CHECK-STATUS] Receipt save failed: {e}")
+            else:
+                result["new_status"] = old_status
+
+        except Exception as e:
+            logger.error(f"[CHECK-STATUS] Error checking Odoo: {e}")
+            result["error"] = str(e)
+
+        return result
+
+    result = await asyncio.to_thread(_run_check)
+
+    if result.get("updated"):
+        await sync_manager.notify_payment_update([{
+            "type": invoice_type,
+            "id": invoice_id,
+            "invoice_number": result.get("invoice_number"),
+            "old_status": result.get("db_status"),
+            "new_status": result.get("new_status"),
+        }])
 
     return result
 
@@ -2544,10 +2469,11 @@ async def handle_payment_return(
     """
     Handle return from PayZen payment.
 
-    1. Immediately checks Odoo for updated payment status
-    2. Fetches the PayZen transaction details
-    3. Generates a receipt PDF and saves as payment proof
-    4. Returns the updated status
+    Does a quick check against Odoo (a few attempts over a few seconds — the
+    PayZen IPN usually lands fast). When the payment is confirmed, saves the
+    PayZen receipt. When Odoo hasn't reconciled yet, returns the current
+    status right away: the frontend keeps polling /check-odoo-status, which
+    finishes the job (status flip + receipt) without holding this request open.
     """
     from .odoo_api_client import OdooAPIClient
 
@@ -2565,37 +2491,23 @@ async def handle_payment_return(
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    # Get Odoo credentials
-    odoo_url = None
-    odoo_username = None
-    odoo_password = None
+    odoo_url, odoo_username, odoo_password = _get_odoo_credentials(request)
 
-    if is_multi_tenant_mode():
-        user = get_current_user(request)
-        if user and user.odoo_password_encrypted:
-            from .crypto import decrypt_credential
-            odoo_url = user.odoo_url
-            odoo_username = user.odoo_username
-            odoo_password = decrypt_credential(user.odoo_password_encrypted)
-        else:
-            raise HTTPException(status_code=401, detail="Authentication required")
-    else:
-        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
-        odoo_username = os.getenv("ODOO_USER")
-        odoo_password = os.getenv("ODOO_PASSWORD")
+    # Everything below is blocking network I/O — run it in a worker thread so
+    # this (potentially several-seconds) processing never stalls other requests.
+    def _process_return():
+        import time
 
-    if not odoo_username or not odoo_password:
-        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+        receipt_saved = False
+        new_status = invoice.status or "unpaid"
+        updated_info = None
 
-    receipt_saved = False
-    new_status = invoice.status or "unpaid"
+        client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
+        client.authenticate()
 
-    # Backfill odoo_id if missing — look up by invoice number in Odoo
-    if not invoice.odoo_id:
-        logger.info(f"[PAYMENT-RETURN] {invoice.invoice_number}: no odoo_id, attempting lookup by name...")
-        try:
-            client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
-            client.authenticate()
+        # Backfill odoo_id if missing — look up by invoice number in Odoo
+        if not invoice.odoo_id:
+            logger.info(f"[PAYMENT-RETURN] {invoice.invoice_number}: no odoo_id, attempting lookup by name...")
             lookup = client.lookup_invoices_by_name([invoice.invoice_number])
             odoo_data = lookup.get(invoice.invoice_number)
             if odoo_data:
@@ -2608,30 +2520,22 @@ async def handle_payment_return(
                 logger.info(f"[PAYMENT-RETURN] {invoice.invoice_number}: backfilled odoo_id={invoice.odoo_id}, status={odoo_data.get('status')}")
             else:
                 logger.warning(f"[PAYMENT-RETURN] {invoice.invoice_number}: not found in Odoo by name")
-                return {"status": new_status, "receipt_saved": False}
-        except Exception as e:
-            logger.error(f"[PAYMENT-RETURN] odoo_id backfill failed: {e}")
-            return {"status": new_status, "receipt_saved": False}
+                return new_status, receipt_saved, updated_info
 
-    try:
-        client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
-        client.authenticate()
-
-        # 1. Check payment status — retry up to 8 times with increasing delays
-        #    PayZen IPN may not have reached Odoo yet when user is redirected back.
-        #    Odoo reconciliation can also be deferred (cron), so we need a longer window.
+        # Quick status check — a few attempts over ~5s. The frontend polls
+        # /check-odoo-status afterwards, so no need to hold this request open
+        # for slow Odoo reconciliation.
         odoo_status = None
-        delays = [2, 3, 4, 5, 5, 8, 8]  # seconds between retries (~35s total)
-        for attempt in range(8):
+        delays = [2, 3]
+        for attempt in range(len(delays) + 1):
             statuses = client.check_payment_status([invoice.odoo_id])
             odoo_status = statuses.get(invoice.odoo_id)
-            if odoo_status and odoo_status not in ('unpaid',):
+            if odoo_status and odoo_status != 'unpaid':
                 logger.info(f"[PAYMENT-RETURN] Attempt {attempt+1}: got status '{odoo_status}'")
                 break
-            if attempt < 7:
-                delay = delays[attempt] if attempt < len(delays) else 8
-                logger.info(f"[PAYMENT-RETURN] Attempt {attempt+1}: status still '{odoo_status}', waiting {delay}s...")
-                await asyncio.sleep(delay)
+            if attempt < len(delays):
+                logger.info(f"[PAYMENT-RETURN] Attempt {attempt+1}: status still '{odoo_status}', waiting {delays[attempt]}s...")
+                time.sleep(delays[attempt])
 
         if odoo_status and odoo_status != invoice.status:
             old_status = invoice.status
@@ -2640,65 +2544,27 @@ async def handle_payment_return(
             new_status = odoo_status
             db.commit()
             logger.info(f"[PAYMENT-RETURN] Updated {invoice.invoice_number}: {old_status} -> {new_status}")
+            updated_info = {
+                "type": invoice_type, "id": invoice_id,
+                "invoice_number": invoice.invoice_number,
+                "old_status": old_status, "new_status": new_status,
+            }
 
-        # 2. Fetch transaction details and generate receipt
+        # Save the PayZen receipt once the payment is visible
         if new_status in ('paid', 'in_payment'):
-            transactions = client.get_payment_transactions(invoice.odoo_id)
-            if transactions:
-                # Check if we already saved a receipt for this invoice
-                existing_proof = db.query(PaymentProof).filter(
-                    PaymentProof.invoice_type == invoice_type,
-                    PaymentProof.invoice_id == invoice_id,
-                    PaymentProof.filename.like('recu_payzen_%'),
-                ).first()
+            try:
+                receipt_saved = _save_payzen_receipt(db, client, invoice, invoice_type, invoice_id)
+            except Exception as e:
+                logger.warning(f"[PAYMENT-RETURN] Receipt save failed: {e}")
 
-                if not existing_proof:
-                    tx = transactions[-1]  # Latest transaction
-                    tx_ref = tx.get('provider_reference', 'N-A')
-                    receipt_path = None
+        return new_status, receipt_saved, updated_info
 
-                    # Try 1: Fetch real receipt from Odoo attachments
-                    try:
-                        attachment = client.get_transaction_attachment(tx['id'])
-                        if attachment and attachment.get('datas'):
-                            import base64
-                            pdf_data = base64.b64decode(attachment['datas'])
-                            att_name = attachment.get('name', f'recu_payzen_{tx_ref}.pdf')
-                            unique_name = f"recu_payzen_{uuid.uuid4().hex[:8]}.pdf"
-                            receipt_path = PROOFS_STORAGE_PATH / unique_name
-                            with open(receipt_path, 'wb') as f:
-                                f.write(pdf_data)
-                            logger.info(f"[PAYMENT-RETURN] Saved Odoo attachment '{att_name}' as receipt")
-                    except Exception as e:
-                        logger.warning(f"[PAYMENT-RETURN] Could not fetch Odoo attachment: {e}")
-
-                    # Try 2: Generate our own receipt PDF as fallback
-                    if not receipt_path:
-                        try:
-                            receipt_path = _generate_payzen_receipt(
-                                invoice=invoice,
-                                invoice_type=invoice_type,
-                                transaction=tx,
-                            )
-                        except Exception as e:
-                            logger.warning(f"[PAYMENT-RETURN] Failed to generate receipt: {e}")
-
-                    if receipt_path:
-                        proof = PaymentProof(
-                            invoice_type=invoice_type,
-                            invoice_id=invoice_id,
-                            filename=f"recu_payzen_{tx_ref}.pdf",
-                            file_type="pdf",
-                            file_path=str(receipt_path),
-                        )
-                        db.add(proof)
-                        db.commit()
-                        receipt_saved = True
-                        logger.info(f"[PAYMENT-RETURN] Saved PayZen receipt for {invoice.invoice_number}")
-                else:
-                    receipt_saved = True  # Already exists
-                    logger.info(f"[PAYMENT-RETURN] Receipt already exists for {invoice.invoice_number}")
-
+    receipt_saved = False
+    new_status = invoice.status or "unpaid"
+    try:
+        new_status, receipt_saved, updated_info = await asyncio.to_thread(_process_return)
+        if updated_info:
+            await sync_manager.notify_payment_update([updated_info])
     except Exception as e:
         logger.error(f"[PAYMENT-RETURN] Error processing return: {e}")
 
@@ -2707,6 +2573,72 @@ async def handle_payment_return(
         "invoice_number": invoice.invoice_number,
         "receipt_saved": receipt_saved,
     }
+
+
+def _save_payzen_receipt(db: Session, client, invoice, invoice_type: str, invoice_id: int) -> bool:
+    """Fetch (or generate) the PayZen receipt PDF for a just-paid invoice and
+    store it as a PaymentProof.
+
+    Returns True when a receipt exists for the invoice (saved now or earlier).
+    Blocking (network + disk) — call from a worker thread.
+    """
+    transactions = client.get_payment_transactions(invoice.odoo_id)
+    if not transactions:
+        return False
+
+    existing_proof = db.query(PaymentProof).filter(
+        PaymentProof.invoice_type == invoice_type,
+        PaymentProof.invoice_id == invoice_id,
+        PaymentProof.filename.like('recu_payzen_%'),
+    ).first()
+    if existing_proof:
+        logger.info(f"[PAYMENT] Receipt already exists for {invoice.invoice_number}")
+        return True
+
+    tx = transactions[-1]  # Latest transaction
+    tx_ref = tx.get('provider_reference', 'N-A')
+    receipt_path = None
+
+    # Try 1: Fetch real receipt from Odoo attachments
+    try:
+        attachment = client.get_transaction_attachment(tx['id'])
+        if attachment and attachment.get('datas'):
+            import base64
+            pdf_data = base64.b64decode(attachment['datas'])
+            att_name = attachment.get('name', f'recu_payzen_{tx_ref}.pdf')
+            unique_name = f"recu_payzen_{uuid.uuid4().hex[:8]}.pdf"
+            receipt_path = PROOFS_STORAGE_PATH / unique_name
+            with open(receipt_path, 'wb') as f:
+                f.write(pdf_data)
+            logger.info(f"[PAYMENT] Saved Odoo attachment '{att_name}' as receipt")
+    except Exception as e:
+        logger.warning(f"[PAYMENT] Could not fetch Odoo attachment: {e}")
+
+    # Try 2: Generate our own receipt PDF as fallback
+    if not receipt_path:
+        try:
+            receipt_path = _generate_payzen_receipt(
+                invoice=invoice,
+                invoice_type=invoice_type,
+                transaction=tx,
+            )
+        except Exception as e:
+            logger.warning(f"[PAYMENT] Failed to generate receipt: {e}")
+
+    if not receipt_path:
+        return False
+
+    proof = PaymentProof(
+        invoice_type=invoice_type,
+        invoice_id=invoice_id,
+        filename=f"recu_payzen_{tx_ref}.pdf",
+        file_type="pdf",
+        file_path=str(receipt_path),
+    )
+    db.add(proof)
+    db.commit()
+    logger.info(f"[PAYMENT] Saved PayZen receipt for {invoice.invoice_number}")
+    return True
 
 
 def _generate_payzen_receipt(invoice, invoice_type: str, transaction: dict) -> Optional[Path]:
@@ -4430,7 +4362,7 @@ async def delete_shipment_note(shipment_id: int, note_id: int, db: Session = Dep
 
 
 @app.get("/api/v2/invoices/all")
-async def list_all_invoices(
+def list_all_invoices(  # sync on purpose: FastAPI runs it in the threadpool (DB + occasional PDF parse must not block the event loop)
     type: Optional[str] = Query(None, description="Filter by type: fret, fddq"),
     status: Optional[str] = Query(None, description="Filter by status: paid, unpaid"),
     search: Optional[str] = Query(None, description="Search invoice number, AWB, client"),
@@ -4448,7 +4380,11 @@ async def list_all_invoices(
 
     # Query FRET invoices
     if not type or type == "fret":
-        fret_query = db.query(FretInvoice)
+        # Eager-load documents + AWB entries in 3 queries total instead of
+        # 2 lazy queries per invoice (the old N+1 made this endpoint crawl)
+        fret_query = db.query(FretInvoice).options(
+            selectinload(FretInvoice.documents).selectinload(FretDocument.awb_entries)
+        )
 
         if search:
             # Search in invoice number, partner name, or AWB numbers (via documents)

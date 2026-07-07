@@ -1011,198 +1011,6 @@ class OdooAPIClient:
             logger.error(f"[ODOO-API] Payment transaction creation failed for invoice {invoice_id}: {e}")
             return None
 
-    def get_overdue_payment_link(self, app_return_url: str = None) -> Optional[Dict[str, Any]]:
-        """Create a group payment transaction for all overdue invoices and
-        return the PayZen redirect form.
-
-        Mirrors the browser flow on /my/invoices/overdue: Odoo aggregates the
-        logged-in partner's overdue invoices into a single account.payment.group
-        when that page is rendered, exposes the form data via data-attributes
-        (data-transaction-route="/invoice/transaction/overdue",
-        data-payment-reference, data-amount, data-provider-id,
-        data-payment-option-id), and the "Payer" button posts a strict-whitelist
-        JSON-RPC payload to that route.
-
-        Returns dict with 'redirect_form_html' on success, or None on failure.
-        """
-        import requests as http_requests
-        import re
-
-        try:
-            # Step 1: Authenticate to Odoo web session
-            session = http_requests.Session()
-            auth_response = session.post(
-                f'{self.url}/web/session/authenticate',
-                json={
-                    'jsonrpc': '2.0',
-                    'method': 'call',
-                    'params': {
-                        'db': self.db,
-                        'login': self.username,
-                        'password': self.password,
-                    }
-                },
-                headers={'Content-Type': 'application/json'},
-                timeout=30,
-            )
-
-            if auth_response.status_code != 200:
-                logger.error(f"[ODOO-API] Group pay: web auth failed HTTP {auth_response.status_code}")
-                return None
-
-            auth_data = auth_response.json()
-            if auth_data.get('error'):
-                logger.error(f"[ODOO-API] Group pay: web auth error: {auth_data['error']}")
-                return None
-
-            # Step 2: Fetch /my/invoices/overdue to harvest form data.
-            # Visiting this page server-side creates an account.payment.group
-            # covering every overdue residual for the logged-in partner.
-            overdue_url = f"{self.url}/my/invoices/overdue"
-            page_response = session.get(overdue_url, timeout=30)
-            if page_response.status_code != 200:
-                logger.error(f"[ODOO-API] Group pay: overdue page returned HTTP {page_response.status_code}")
-                return None
-
-            page_html = page_response.text
-
-            # CSRF token from the page's `odoo = { csrf_token: "..." }` snippet
-            csrf_token = None
-            m = re.search(r'csrf_token\s*:\s*["\']([^"\']+)["\']', page_html)
-            if m:
-                csrf_token = m.group(1)
-
-            # Extract form data-attributes
-            provider_id = None
-            payment_method_id = None
-            amount = None
-            payment_reference = None
-            transaction_route = "/invoice/transaction/overdue"
-            landing_route = "/my/invoices/"
-
-            m = re.search(r'data-provider-id=["\'](\d+)["\']', page_html)
-            if m:
-                provider_id = int(m.group(1))
-
-            for pattern in (
-                r'data-payment-option-id=["\'](\d+)["\']',
-                r'id=["\']o_payment_method_(\d+)["\']',
-                r'data-payment-method-id=["\'](\d+)["\']',
-            ):
-                m = re.search(pattern, page_html)
-                if m:
-                    payment_method_id = int(m.group(1))
-                    break
-
-            m = re.search(r'data-amount=["\']([0-9.]+)["\']', page_html)
-            if m:
-                amount = float(m.group(1))
-
-            m = re.search(r'data-payment-reference=["\']([^"\']+)["\']', page_html)
-            if m:
-                payment_reference = m.group(1)
-
-            m = re.search(r'data-transaction-route=["\']([^"\']+)["\']', page_html)
-            if m:
-                transaction_route = m.group(1)
-
-            m = re.search(r'data-landing-route=["\']([^"\']+)["\']', page_html)
-            if m:
-                landing_route = m.group(1)
-
-            logger.info(
-                f"[ODOO-API] Group pay scrape: ref={payment_reference!r}, amount={amount}, "
-                f"provider_id={provider_id}, payment_method_id={payment_method_id}, "
-                f"route={transaction_route}, csrf={'set' if csrf_token else 'MISSING'}"
-            )
-
-            if not provider_id or amount is None or not payment_reference:
-                # Most common cause: no overdue invoices for this partner, so
-                # the page rendered an empty state without the o_payment_form.
-                form_present = '<form' in page_html and 'o_payment_form' in page_html
-                logger.warning(
-                    f"[ODOO-API] Group pay: o_payment_form not fully populated "
-                    f"(form_present={form_present}). No overdue invoices to pay?"
-                )
-                return None
-
-            if amount <= 0:
-                logger.warning(f"[ODOO-API] Group pay: amount {amount} is non-positive, nothing to pay")
-                return None
-
-            if app_return_url:
-                landing_route = app_return_url
-                logger.info(f"[ODOO-API] Group pay: overriding landing_route to {app_return_url}")
-
-            # Step 3: POST the strict-whitelist JSON-RPC payload
-            # /invoice/transaction/overdue rejects access_token, currency_id,
-            # payment_option_id, partner_id — only the keys below survive.
-            tx_params = {
-                'payment_reference': payment_reference,
-                'flow': 'redirect',
-                'tokenization_requested': False,
-                'landing_route': landing_route,
-                'amount': amount,
-                'provider_id': provider_id,
-                'payment_method_id': payment_method_id,
-                'token_id': None,
-            }
-            if csrf_token:
-                tx_params['csrf_token'] = csrf_token
-
-            tx_response = session.post(
-                f'{self.url}{transaction_route}',
-                json={
-                    'jsonrpc': '2.0',
-                    'method': 'call',
-                    'params': tx_params,
-                    'id': 1,
-                },
-                headers={'Content-Type': 'application/json'},
-                timeout=30,
-            )
-
-            if tx_response.status_code != 200:
-                logger.error(
-                    f"[ODOO-API] Group pay transaction HTTP {tx_response.status_code}: "
-                    f"{tx_response.text[:500]}"
-                )
-                return None
-
-            tx_data = tx_response.json()
-            if tx_data.get('error'):
-                error_data = tx_data['error'].get('data', {}) or {}
-                logger.error(
-                    f"[ODOO-API] Group pay error: "
-                    f"{error_data.get('message') or tx_data['error']}"
-                )
-                return None
-
-            result = tx_data.get('result', {}) or {}
-            redirect_form_html = result.get('redirect_form_html')
-            if redirect_form_html:
-                logger.info(
-                    f"[ODOO-API] Group pay redirect form ({len(redirect_form_html)} chars), "
-                    f"reference={result.get('reference')}, amount={result.get('amount')}"
-                )
-                return {
-                    'redirect_form_html': redirect_form_html,
-                    'reference': result.get('reference'),
-                    'amount': result.get('amount'),
-                    'payment_reference': payment_reference,
-                }
-
-            redirect_url = result.get('redirect_url')
-            if redirect_url:
-                return {'redirect_url': redirect_url, 'payment_reference': payment_reference}
-
-            logger.warning(f"[ODOO-API] Group pay: no redirect data in result keys={list(result.keys())}")
-            return None
-
-        except Exception as e:
-            logger.error(f"[ODOO-API] Group pay failed: {e}")
-            return None
-
     @staticmethod
     def _parse_date(date_val) -> Optional[date]:
         """Parse date from Odoo format."""
@@ -1360,50 +1168,6 @@ class OdooAPIClient:
                 except Exception as e:
                     logger.warning(f"[ODOO-API] account.payment search failed: {e}")
 
-            # Method 4: Check account.payment.group (OCA module / newer Odoo localizations)
-            # Antelope's Odoo now uses group payments — a single account.payment.group
-            # aggregates multiple account.payment lines and pays multiple invoices at once.
-            # The group's matched_move_line_ids / to_pay_move_line_ids point to the
-            # journal items being paid; their move_id is the invoice (account.move).
-            remaining_unpaid = [oid for oid in still_unpaid_ids if oid not in paid_by_tx]
-            if remaining_unpaid:
-                try:
-                    groups = self._execute(
-                        'account.payment.group',
-                        'search_read',
-                        [
-                            ['to_pay_move_line_ids.move_id', 'in', remaining_unpaid],
-                            ['state', 'in', ['posted', 'confirmed', 'paid']],
-                        ],
-                        fields=['id', 'name', 'state', 'to_pay_move_line_ids', 'matched_move_line_ids'],
-                    )
-                    logger.info(f"[ODOO-API] account.payment.group search: found {len(groups)} group(s)")
-                    line_ids = []
-                    for grp in groups:
-                        line_ids.extend(grp.get('matched_move_line_ids') or grp.get('to_pay_move_line_ids') or [])
-                    if line_ids:
-                        lines = self._execute(
-                            'account.move.line',
-                            'read',
-                            list(set(line_ids)),
-                            fields=['move_id'],
-                        )
-                        for line in lines:
-                            move_id = line.get('move_id')
-                            if isinstance(move_id, (list, tuple)) and move_id:
-                                move_id = move_id[0]
-                            if move_id in remaining_unpaid and move_id not in paid_by_tx:
-                                paid_by_tx.add(move_id)
-                                logger.info(f"[ODOO-API] Invoice {move_id}: found in confirmed payment group")
-                except xmlrpc.client.Fault as e:
-                    msg = str(e).lower()
-                    if 'account.payment.group' in msg and ('does not exist' in msg or 'unknown' in msg or 'no such' in msg or 'invalidmodel' in msg):
-                        logger.debug("[ODOO-API] account.payment.group not available in this Odoo instance, skipping")
-                    else:
-                        logger.warning(f"[ODOO-API] account.payment.group search failed: {e}")
-                except Exception as e:
-                    logger.warning(f"[ODOO-API] account.payment.group search failed: {e}")
-
             for inv_id in paid_by_tx:
                 result[inv_id] = 'paid'
 
@@ -1497,24 +1261,13 @@ class OdooAPIClient:
                 logger.info(f"[ODOO-API] Found {len(attachments)} PDF attachment(s) on payment.transaction {transaction_id}")
                 return attachments[0]
 
-            # Try on account.payment linked to this transaction.
-            # payment_group_id only exists if the account_payment_group module is installed,
-            # so read it optionally and fall back to id-only on field-not-found errors.
-            try:
-                payments = self._execute(
-                    'account.payment',
-                    'search_read',
-                    [['payment_transaction_id', '=', transaction_id]],
-                    fields=['id', 'payment_group_id'],
-                )
-            except xmlrpc.client.Fault:
-                payments = self._execute(
-                    'account.payment',
-                    'search_read',
-                    [['payment_transaction_id', '=', transaction_id]],
-                    fields=['id'],
-                )
-            payment_group_ids = set()
+            # Try on account.payment linked to this transaction
+            payments = self._execute(
+                'account.payment',
+                'search_read',
+                [['payment_transaction_id', '=', transaction_id]],
+                fields=['id'],
+            )
             for payment in payments:
                 pay_attachments = self._execute(
                     'ir.attachment',
@@ -1529,30 +1282,6 @@ class OdooAPIClient:
                 if pay_attachments:
                     logger.info(f"[ODOO-API] Found PDF attachment on account.payment {payment['id']}")
                     return pay_attachments[0]
-                # Track parent payment group for group-payment receipts
-                grp = payment.get('payment_group_id')
-                if isinstance(grp, (list, tuple)) and grp:
-                    payment_group_ids.add(grp[0])
-
-            # Try on account.payment.group (group payments — receipt is often attached
-            # to the parent group rather than the individual payment)
-            for grp_id in payment_group_ids:
-                try:
-                    grp_attachments = self._execute(
-                        'ir.attachment',
-                        'search_read',
-                        [
-                            ['res_model', '=', 'account.payment.group'],
-                            ['res_id', '=', grp_id],
-                            ['mimetype', 'like', 'pdf'],
-                        ],
-                        fields=['name', 'datas', 'mimetype'],
-                    )
-                    if grp_attachments:
-                        logger.info(f"[ODOO-API] Found PDF attachment on account.payment.group {grp_id}")
-                        return grp_attachments[0]
-                except Exception as e:
-                    logger.debug(f"[ODOO-API] account.payment.group attachment lookup failed: {e}")
 
             # Try mail.message attachments on the transaction
             messages = self._execute(
@@ -1626,12 +1355,6 @@ class AsyncOdooAPIClient:
         return await self._loop.run_in_executor(
             None,
             lambda: self._client.render_portal_invoice_pdf(*args, **kwargs)
-        )
-
-    async def get_overdue_payment_link(self, *args, **kwargs) -> Optional[Dict[str, Any]]:
-        return await self._loop.run_in_executor(
-            None,
-            lambda: self._client.get_overdue_payment_link(*args, **kwargs)
         )
 
     async def download_all_attachments(self, *args, **kwargs) -> Dict[str, str]:

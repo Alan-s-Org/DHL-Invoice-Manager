@@ -148,15 +148,6 @@ export const getPaymentUrl = (invoiceType, invoiceId) =>
     }),
   })
 
-// Create PayZen group payment covering every overdue invoice on Odoo
-export const getOverduePaymentUrl = () =>
-  fetchApi(`/invoices/overdue/payment-url`, {
-    method: 'POST',
-    body: JSON.stringify({
-      landing_route: `${window.location.origin}/payment-return?type=overdue`,
-    }),
-  })
-
 // Refresh payment status for unpaid invoices from Odoo
 export const refreshPaymentStatus = () =>
   fetchApi('/invoices/refresh-payment-status', { method: 'POST' })

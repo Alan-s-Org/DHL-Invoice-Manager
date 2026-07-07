@@ -4,6 +4,7 @@ import { fetchStats, fetchTrackingStats } from '../api'
 import SyncButton from './SyncButton'
 import InvoiceLink from './InvoiceLink'
 import PushNotificationManager from './PushNotificationManager'
+import { SkeletonStatCard, SkeletonTable } from './ui/Skeleton'
 
 const API_BASE = '/api'
 
@@ -121,9 +122,27 @@ function Dashboard() {
   }
 
   if (statsLoading) {
+    // Skeleton layout mirrors the real dashboard — feels faster than a spinner
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-10 w-10 border-4 border-gray-200 border-t-dhl-red"></div>
+      <div className="space-y-8 pb-8">
+        <div className="flex items-start justify-between">
+          <div>
+            <h1 className="text-2xl font-black text-gray-900 tracking-tight">Tableau de bord</h1>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-5">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <SkeletonStatCard key={i} />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <SkeletonStatCard key={i} />
+          ))}
+        </div>
+        <div className="bg-white rounded-2xl border-2 border-gray-100 p-5">
+          <SkeletonTable rows={5} columns={5} />
+        </div>
       </div>
     )
   }
@@ -235,7 +254,7 @@ function Dashboard() {
             recentInvoices?.invoices?.map((invoice) => (
               <Link
                 key={`${invoice.type}-${invoice.id}`}
-                to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq?search=${invoice.invoice_number}`}
+                to={invoice.type === 'fret' ? `/fret/${invoice.id}` : `/fddq/${invoice.id}`}
                 className="block p-4 hover:bg-gray-50 transition-colors active:bg-gray-100"
               >
                 <div className="flex justify-between items-start mb-2">

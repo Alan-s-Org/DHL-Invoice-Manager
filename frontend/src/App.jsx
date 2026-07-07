@@ -1,19 +1,40 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react'
 import { Routes, Route, Link, useLocation } from 'react-router-dom'
 import Dashboard from './components/Dashboard'
-import InvoiceList from './components/InvoiceList'
-import InvoiceDetail from './components/InvoiceDetail'
-import FddqList from './components/FddqList'
-import FddqInvoiceDetail from './components/FddqInvoiceDetail'
-import Accounting from './components/Accounting'
 import NotificationToast from './components/NotificationToast'
-import ShipmentList from './components/ShipmentList'
-import OutgoingShipments from './components/OutgoingShipments'
-import AllInvoices from './components/AllInvoices'
-import Tracking from './components/Tracking'
 import LoginPage from './components/LoginPage'
-import PaymentReturn from './components/PaymentReturn'
 import { getAuthStatus, logout } from './api'
+
+// Lazy-load route pages so the initial bundle only carries the dashboard —
+// other pages download on first visit (much faster first paint)
+const InvoiceList = lazy(() => import('./components/InvoiceList'))
+const InvoiceDetail = lazy(() => import('./components/InvoiceDetail'))
+const FddqList = lazy(() => import('./components/FddqList'))
+const FddqInvoiceDetail = lazy(() => import('./components/FddqInvoiceDetail'))
+const Accounting = lazy(() => import('./components/Accounting'))
+const ShipmentList = lazy(() => import('./components/ShipmentList'))
+const OutgoingShipments = lazy(() => import('./components/OutgoingShipments'))
+const AllInvoices = lazy(() => import('./components/AllInvoices'))
+const Tracking = lazy(() => import('./components/Tracking'))
+const PaymentReturn = lazy(() => import('./components/PaymentReturn'))
+
+// Route transitions: scroll back to top (browser keeps scroll position
+// otherwise, which is disorienting when opening a detail page)
+function ScrollToTop() {
+  const { pathname } = useLocation()
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [pathname])
+  return null
+}
+
+function RouteFallback() {
+  return (
+    <div className="flex items-center justify-center h-64">
+      <div className="animate-spin rounded-full h-8 w-8 border-4 border-gray-200 border-t-dhl-red"></div>
+    </div>
+  )
+}
 
 function App() {
   const location = useLocation()
@@ -157,12 +178,12 @@ function App() {
   }
 
   const navLinks = [
-    { path: '/', label: 'Accueil', icon: '📊' },
-    { path: '/tracking', label: 'Tracking', icon: '📍' },
-    { path: '/invoices', label: 'Factures', icon: '📄' },
-    { path: '/shipments', label: 'Expeditions', icon: '📦' },
-    { path: '/outgoing', label: 'Envois', icon: '📤' },
-    { path: '/accounting', label: 'Comptabilite', icon: '💰' },
+    { path: '/', label: 'Accueil', shortLabel: 'Accueil', icon: '📊' },
+    { path: '/tracking', label: 'Tracking', shortLabel: 'Tracking', icon: '📍' },
+    { path: '/invoices', label: 'Factures', shortLabel: 'Factures', icon: '📄' },
+    { path: '/shipments', label: 'Expeditions', shortLabel: 'Expés', icon: '📦' },
+    { path: '/outgoing', label: 'Envois', shortLabel: 'Envois', icon: '📤' },
+    { path: '/accounting', label: 'Comptabilite', shortLabel: 'Compta', icon: '💰' },
   ]
 
   const isActive = (path) => {
@@ -289,19 +310,22 @@ function App() {
 
       {/* Main content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 md:px-4 py-4 md:py-6">
-        <Routes>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/tracking" element={<Tracking />} />
-          <Route path="/invoices" element={<AllInvoices />} />
-          <Route path="/shipments" element={<ShipmentList />} />
-          <Route path="/outgoing" element={<OutgoingShipments />} />
-          <Route path="/fret" element={<InvoiceList />} />
-          <Route path="/fret/:id" element={<InvoiceDetail />} />
-          <Route path="/fddq" element={<FddqList />} />
-          <Route path="/fddq/:id" element={<FddqInvoiceDetail />} />
-          <Route path="/accounting" element={<Accounting />} />
-          <Route path="/payment-return" element={<PaymentReturn />} />
-        </Routes>
+        <ScrollToTop />
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/tracking" element={<Tracking />} />
+            <Route path="/invoices" element={<AllInvoices />} />
+            <Route path="/shipments" element={<ShipmentList />} />
+            <Route path="/outgoing" element={<OutgoingShipments />} />
+            <Route path="/fret" element={<InvoiceList />} />
+            <Route path="/fret/:id" element={<InvoiceDetail />} />
+            <Route path="/fddq" element={<FddqList />} />
+            <Route path="/fddq/:id" element={<FddqInvoiceDetail />} />
+            <Route path="/accounting" element={<Accounting />} />
+            <Route path="/payment-return" element={<PaymentReturn />} />
+          </Routes>
+        </Suspense>
       </main>
 
       {/* Mobile Bottom Navigation */}
@@ -313,12 +337,12 @@ function App() {
               to={link.path}
               className={`flex flex-col items-center justify-center py-2 text-xs ${
                 isActive(link.path)
-                  ? 'text-dhl-red'
+                  ? 'text-dhl-red font-semibold'
                   : 'text-gray-500'
               }`}
             >
               <span className="text-base mb-0.5">{link.icon}</span>
-              <span className="truncate w-full text-center px-1">{link.label}</span>
+              <span className="truncate w-full text-center px-1">{link.shortLabel || link.label}</span>
             </Link>
           ))}
         </div>
