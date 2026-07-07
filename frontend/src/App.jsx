@@ -3,6 +3,7 @@ import { Routes, Route, Link, useLocation } from 'react-router-dom'
 import Dashboard from './components/Dashboard'
 import NotificationToast from './components/NotificationToast'
 import LoginPage from './components/LoginPage'
+import { Spinner } from './components/ui/Spinner'
 import { getAuthStatus, logout } from './api'
 
 // Lazy-load route pages so the initial bundle only carries the dashboard —
@@ -31,7 +32,7 @@ function ScrollToTop() {
 function RouteFallback() {
   return (
     <div className="flex items-center justify-center h-64">
-      <div className="animate-spin rounded-full h-8 w-8 border-4 border-gray-200 border-t-dhl-red"></div>
+      <Spinner size="lg" color="primary" />
     </div>
   )
 }
@@ -178,11 +179,12 @@ function App() {
   }
 
   const navLinks = [
-    { path: '/', label: 'Accueil', shortLabel: 'Accueil', icon: '📊' },
-    { path: '/tracking', label: 'Tracking', shortLabel: 'Tracking', icon: '📍' },
-    { path: '/invoices', label: 'Factures', shortLabel: 'Factures', icon: '📄' },
+    { path: '/', label: 'Accueil', icon: '📊' },
+    { path: '/tracking', label: 'Tracking', icon: '📍' },
+    { path: '/invoices', label: 'Factures', icon: '📄' },
+    // shortLabel: fits the 6-column mobile bottom bar without truncation
     { path: '/shipments', label: 'Expeditions', shortLabel: 'Expés', icon: '📦' },
-    { path: '/outgoing', label: 'Envois', shortLabel: 'Envois', icon: '📤' },
+    { path: '/outgoing', label: 'Envois', icon: '📤' },
     { path: '/accounting', label: 'Comptabilite', shortLabel: 'Compta', icon: '💰' },
   ]
 

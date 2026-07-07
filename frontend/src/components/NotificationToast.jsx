@@ -27,10 +27,7 @@ function NotificationToast() {
         // Payment status changed (e.g. payment just confirmed) — refresh
         // whatever invoice data is on screen, no user action needed
         if (data.type === 'payment_update' && data.invoices?.length > 0) {
-          invalidateInvoiceQueries(queryClient)
-          data.invoices.forEach((inv) => {
-            queryClient.invalidateQueries({ queryKey: [`${inv.type}-invoice`, String(inv.id)] })
-          })
+          invalidateInvoiceQueries(queryClient, data.invoices)
           const paid = data.invoices.filter((inv) => inv.new_status === 'paid')
           if (paid.length > 0) {
             const notification = {

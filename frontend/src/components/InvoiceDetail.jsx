@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link } from 'react-router-dom'
 import { fetchFretInvoice, fetchFretShipments, getFretPdfUrl, getDocumentPdfUrl, getFddqPdfUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, getPaymentUrl, checkInvoiceOdooStatus } from '../api'
-import { useInvoiceStatusWatcher } from '../hooks/usePaymentStatus'
+import { useInvoiceStatusWatcher, invalidateInvoiceQueries } from '../hooks/usePaymentStatus'
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
 import InvoiceLink from './InvoiceLink'
@@ -236,7 +236,7 @@ function InvoiceDetail() {
               <p className="text-sm text-gray-500">Statut</p>
               <div className="flex items-center gap-2">
                 {confirming && invoice.status !== 'paid' ? (
-                  <span className="badge badge-pending flex items-center gap-1.5">
+                  <span className="badge badge-pending inline-flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-yellow-500 animate-pulse" />
                     Confirmation du paiement...
                   </span>
@@ -245,15 +245,14 @@ function InvoiceDetail() {
                     {invoice.status === 'paid' ? 'Paye' : 'Non paye'}
                   </span>
                 )}
-                {invoice.status !== 'paid' && !confirming && (
+                {invoice.status !== 'paid' && (
                   <button
                     onClick={async () => {
                       setStatusRefreshing(true)
                       try {
                         const res = await checkInvoiceOdooStatus('fret', id)
                         if (res.updated || res.new_status === 'paid') {
-                          queryClient.invalidateQueries({ queryKey: ['fret-invoice', id] })
-                          queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+                          invalidateInvoiceQueries(queryClient, [{ type: 'fret', id }])
                         }
                       } catch {}
                       setStatusRefreshing(false)

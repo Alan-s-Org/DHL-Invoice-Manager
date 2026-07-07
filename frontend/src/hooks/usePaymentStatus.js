@@ -47,15 +47,30 @@ function shouldRun(key, minIntervalMs) {
   return true
 }
 
-/** Invalidate every query that displays an invoice payment status. */
-export function invalidateInvoiceQueries(queryClient) {
+// A failed request must not consume the throttle window — reset the stamp so
+// the next mount/focus actually retries.
+function resetThrottle(key) {
+  delete lastRun[key]
+}
+
+/**
+ * Invalidate every query that displays invoice payment status.
+ * Pass the affected invoices ([{type, id}]) to also refresh their detail pages.
+ */
+export function invalidateInvoiceQueries(queryClient, invoices = []) {
   queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
   queryClient.invalidateQueries({ queryKey: ['invoices-recent'] })
   queryClient.invalidateQueries({ queryKey: ['fret-invoices'] })
   queryClient.invalidateQueries({ queryKey: ['fddq-invoices'] })
   queryClient.invalidateQueries({ queryKey: ['overdue-invoices'] })
   queryClient.invalidateQueries({ queryKey: ['accounting-summary'] })
+  queryClient.invalidateQueries({ queryKey: ['accounting-summary-ytd'] })
+  queryClient.invalidateQueries({ queryKey: ['monthly-breakdown'] })
   queryClient.invalidateQueries({ queryKey: ['stats'] })
+  for (const inv of invoices) {
+    // Detail pages register their id from useParams (a string)
+    queryClient.invalidateQueries({ queryKey: [`${inv.type}-invoice`, String(inv.id)] })
+  }
 }
 
 /**
@@ -68,9 +83,9 @@ export function useGlobalStatusRefresh(queryClient) {
       if (!shouldRun('global-refresh', 60 * 1000)) return
       refreshPaymentStatus()
         .then((res) => {
-          if (res.updated?.length > 0) invalidateInvoiceQueries(queryClient)
+          if (res.updated?.length > 0) invalidateInvoiceQueries(queryClient, res.updated)
         })
-        .catch(() => {}) // silent fail — next mount/focus will retry
+        .catch(() => resetThrottle('global-refresh')) // silent fail — next mount/focus retries
     }
     doRefresh()
     window.addEventListener('focus', doRefresh)
@@ -103,23 +118,32 @@ export function useInvoiceStatusWatcher(type, id, status, queryClient) {
     if (!id) return undefined
     let cancelled = false
     let timer = null
+    const throttleKey = `check:${type}:${id}`
 
     const check = async () => {
       try {
         const res = await checkInvoiceOdooStatus(type, id)
         if (cancelled) return false
-        if (res.updated || res.new_status === 'paid') {
-          queryClient.invalidateQueries({ queryKey: [`${type}-invoice`, id] })
-          invalidateInvoiceQueries(queryClient)
+        if (res.updated) {
+          invalidateInvoiceQueries(queryClient, [{ type, id }])
+        } else if (res.new_status === 'paid') {
+          // DB already says paid (flipped by another path) — refresh only this
+          // invoice's detail query in case the cache still shows unpaid
+          queryClient.invalidateQueries({ queryKey: [`${type}-invoice`, String(id)] })
         }
         return res.new_status === 'paid'
       } catch {
+        resetThrottle(throttleKey)
         return false
       }
     }
 
-    if (getPendingPayment(type, id)) {
-      setConfirming(true)
+    const pending = getPendingPayment(type, id)
+    // The route param can change without a remount (/fret/1 → /fret/2):
+    // re-derive the confirmation state for the invoice now displayed.
+    setConfirming(!!pending)
+
+    if (pending) {
       const poll = async () => {
         const paid = await check()
         if (cancelled) return
@@ -136,12 +160,12 @@ export function useInvoiceStatusWatcher(type, id, status, queryClient) {
         timer = setTimeout(poll, 4000)
       }
       poll()
-    } else if (shouldRun(`check:${type}:${id}`, 30 * 1000)) {
+    } else if (shouldRun(throttleKey, 30 * 1000)) {
       check()
     }
 
     const onFocus = () => {
-      if (shouldRun(`check:${type}:${id}`, 30 * 1000)) check()
+      if (shouldRun(throttleKey, 30 * 1000)) check()
     }
     window.addEventListener('focus', onFocus)
     return () => {

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { markPaymentPending, clearPendingPayment, invalidateInvoiceQueries } from '../hooks/usePaymentStatus'
+import { refreshPaymentStatus } from '../api'
 
 const API_BASE = '/api'
 
@@ -25,6 +26,19 @@ function PaymentReturn() {
   const [result, setResult] = useState(null)
 
   useEffect(() => {
+    // Legacy: group payments (removed feature) initiated before the update
+    // still return with type=overdue and no id — refresh statuses once and
+    // route back to the invoice list.
+    if (invoiceType === 'overdue') {
+      refreshPaymentStatus()
+        .then((res) => {
+          if (res.updated?.length > 0) invalidateInvoiceQueries(queryClient, res.updated)
+        })
+        .catch(() => {})
+        .finally(() => navigate('/invoices'))
+      return
+    }
+
     if (!invoiceType || !invoiceId) {
       setStatus('error')
       return
@@ -45,8 +59,7 @@ function PaymentReturn() {
 
         const data = await response.json()
         setResult(data)
-        invalidateInvoiceQueries(queryClient)
-        queryClient.invalidateQueries({ queryKey: [`${invoiceType}-invoice`, invoiceId] })
+        invalidateInvoiceQueries(queryClient, [{ type: invoiceType, id: invoiceId }])
 
         if (data.status === 'paid') {
           clearPendingPayment()

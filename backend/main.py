@@ -1783,13 +1783,17 @@ def list_fddq_invoices(
     proofs_by_fddq = {}
     docs_by_fddq = {}
     if invoice_ids:
+        # Outer join: a match row whose FRET invoice is gone (dangling row)
+        # must still count as matched, like the old existence check did
         match_rows = db.query(
             InvoiceMatch.fddq_invoice_id, FretInvoice.invoice_number
-        ).join(
+        ).outerjoin(
             FretInvoice, FretInvoice.id == InvoiceMatch.fret_invoice_id
         ).filter(InvoiceMatch.fddq_invoice_id.in_(invoice_ids)).all()
         for fddq_id, fret_number in match_rows:
-            matched_fret_by_fddq.setdefault(fddq_id, []).append(fret_number)
+            entries = matched_fret_by_fddq.setdefault(fddq_id, [])
+            if fret_number:
+                entries.append(fret_number)
 
         for p in db.query(PaymentProof).filter(
             PaymentProof.invoice_type == "fddq",
@@ -1805,7 +1809,7 @@ def list_fddq_invoices(
     result = []
     for inv in invoices:
         matched_fret = matched_fret_by_fddq.get(inv.id, [])
-        is_matched = len(matched_fret) > 0
+        is_matched = inv.id in matched_fret_by_fddq
 
         payment_proofs = [{
             "id": p.id,
@@ -2169,7 +2173,11 @@ async def get_payment_url(
             password=odoo_password
         )
         client.authenticate()
-        result = client.get_payment_link(invoice.odoo_id, app_return_url=app_return_url)
+        try:
+            result = client.get_payment_link(invoice.odoo_id, app_return_url=app_return_url)
+        except Exception as e:
+            logger.error(f"[PAYMENT] get_payment_link raised: {e}")
+            result = None
 
         if result and (result.get('redirect_form_html') or result.get('redirect_url')):
             return result
@@ -2408,13 +2416,18 @@ async def check_invoice_odoo_status(
             }
             result["mapped_status"] = mapped
 
-            # Also use check_payment_status for full fallback logic
-            full_check = client.check_payment_status([invoice.odoo_id])
-            full_status = full_check.get(invoice.odoo_id)
-            result["full_check_status"] = full_status
-
-            # Use the most authoritative status (full check has fallback logic)
-            effective_status = full_status or mapped
+            # When payment_state is still 'unpaid', run the full fallback check
+            # (pending transactions, posted payments). Skip it when the first
+            # read is already definitive — this endpoint is polled every few
+            # seconds after a payment, no need to double the Odoo round trips.
+            if mapped == 'unpaid':
+                full_check = client.check_payment_status([invoice.odoo_id])
+                full_status = full_check.get(invoice.odoo_id)
+                result["full_check_status"] = full_status
+                effective_status = full_status or mapped
+            else:
+                result["full_check_status"] = mapped
+                effective_status = mapped
 
             # Update DB if status changed
             old_status = invoice.status
@@ -2741,7 +2754,7 @@ def _generate_payzen_receipt(invoice, invoice_type: str, transaction: dict) -> O
 
 
 @app.post("/api/invoices/fddq/{invoice_id}/resync-documents")
-async def resync_fddq_documents(
+def resync_fddq_documents(  # sync on purpose: blocking Odoo downloads must run in the threadpool, not on the event loop
     invoice_id: int,
     request: Request,
     db: Session = Depends(get_db)
@@ -2860,7 +2873,7 @@ def _detect_fddq_document_type(filename: str) -> str:
 
 
 @app.post("/api/invoices/fddq/resync-all-documents")
-async def resync_all_fddq_documents(
+def resync_all_fddq_documents(  # sync on purpose: loops over every FDDQ downloading from Odoo — must not block the event loop
     request: Request,
     force: bool = Query(False, description="Force re-download all documents, even if they already exist"),
     db: Session = Depends(get_db)
