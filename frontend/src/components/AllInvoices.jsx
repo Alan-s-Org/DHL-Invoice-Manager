@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams, useNavigate } from 'react-router-dom'
 import { getFretPdfUrl, getFddqPdfUrl, getPaymentUrl, getOverduePaymentUrl, refreshPaymentStatus } from '../api'
 import { isOverdue } from '../lib/utils'
+import { usePermissions } from '../lib/permissions'
 import PdfViewerModal from './PdfViewerModal'
 import AWBLink from './AWBLink'
 
@@ -34,6 +35,7 @@ function AllInvoices() {
   const [groupPayLoading, setGroupPayLoading] = useState(false)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const { can } = usePermissions()
 
   // Refresh payment status from Odoo on mount and when window regains focus
   useEffect(() => {
@@ -191,7 +193,7 @@ function AllInvoices() {
       <div className="flex items-center justify-between">
         <h2 className="text-lg md:text-xl font-semibold no-print">Toutes les Factures</h2>
         <div className="flex items-center gap-2">
-          {totals.unpaid > 0 && (
+          {can('pay') && totals.unpaid > 0 && (
             <button
               onClick={handleGroupPay}
               disabled={groupPayLoading}
@@ -378,7 +380,7 @@ function AllInvoices() {
                   <span className="font-bold">
                     {formatCurrency(invoice.amount_eur || invoice.amount, invoice.currency || 'EUR')}
                   </span>
-                  {invoice.odoo_id && invoice.status !== 'paid' && (
+                  {can('pay') && invoice.odoo_id && invoice.status !== 'paid' && (
                     <button
                       onClick={() => handlePay(invoice)}
                       disabled={paymentLoading === invoice.id}
@@ -387,6 +389,8 @@ function AllInvoices() {
                       {paymentLoading === invoice.id ? '...' : 'Payer'}
                     </button>
                   )}
+                  {can('view_pdf') && (
+                  <>
                   <button
                     onClick={() => {
                       const pdfUrl = invoice.type === 'fret' ? getFretPdfUrl(invoice.id) : getFddqPdfUrl(invoice.id)
@@ -411,6 +415,8 @@ function AllInvoices() {
                   >
                     PDF
                   </button>
+                  </>
+                  )}
                 </div>
               </div>
             </div>
@@ -520,7 +526,7 @@ function AllInvoices() {
                     </td>
                     <td onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center gap-2">
-                        {invoice.odoo_id && invoice.status !== 'paid' && (
+                        {can('pay') && invoice.odoo_id && invoice.status !== 'paid' && (
                           <button
                             onClick={() => handlePay(invoice)}
                             disabled={paymentLoading === invoice.id}
@@ -529,6 +535,8 @@ function AllInvoices() {
                             {paymentLoading === invoice.id ? '...' : 'Payer'}
                           </button>
                         )}
+                        {can('view_pdf') && (
+                        <>
                         <button
                           onClick={() => {
                             const pdfUrl = invoice.type === 'fret' ? getFretPdfUrl(invoice.id) : getFddqPdfUrl(invoice.id)
@@ -553,6 +561,8 @@ function AllInvoices() {
                         >
                           PDF
                         </button>
+                        </>
+                        )}
                       </div>
                     </td>
                   </tr>

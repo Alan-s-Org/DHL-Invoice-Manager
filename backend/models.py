@@ -62,6 +62,91 @@ class User(Base):
         return f"<User {self.email}>"
 
 
+class Seer(Base):
+    """Seer (observateur) : compte en lecture avec permissions granulaires.
+
+    Represente a la fois la demande d'acces et le compte accorde :
+    - status 'pending'  : demande en attente de decision admin
+    - status 'approved' : acces actif (selon permissions/expiration)
+    - status 'refused'  : demande refusee
+    - status 'revoked'  : acces retire par l'admin
+    """
+    __tablename__ = "seers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    # Owner whose data the seer can view. NULL while the request is not yet
+    # claimed by an owner (visible to every owner in that case).
+    owner_user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+
+    email = Column(String(255), unique=True, nullable=False, index=True)
+    name = Column(String(200))
+    password_hash = Column(String(300), nullable=False)
+    message = Column(Text)  # Message joint a la demande
+
+    status = Column(String(20), default="pending", nullable=False, index=True)
+    permissions = Column(Text)  # JSON: {"sections": [...], "actions": [...]}
+    expires_at = Column(DateTime)  # NULL = pas d'expiration
+    refusal_reason = Column(String(500))
+
+    last_login_at = Column(DateTime)
+    login_count = Column(Integer, default=0)
+
+    created_at = Column(DateTime, default=utc_now)
+    decided_at = Column(DateTime)  # Date de la derniere decision (approve/refuse/revoke)
+    updated_at = Column(DateTime, onupdate=utc_now)
+
+    owner = relationship("User", foreign_keys=[owner_user_id])
+    sessions = relationship("SeerSession", back_populates="seer", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        Index('ix_seers_owner_status', 'owner_user_id', 'status'),
+    )
+
+    def __repr__(self):
+        return f"<Seer {self.email} ({self.status})>"
+
+
+class SeerSession(Base):
+    """Sessions des comptes seer (separees des sessions utilisateur)."""
+    __tablename__ = "seer_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    seer_id = Column(Integer, ForeignKey("seers.id"), nullable=False, index=True)
+    token = Column(String(100), unique=True, nullable=False, index=True)
+    expires_at = Column(DateTime, nullable=False)
+    user_agent = Column(String(500))
+    ip_address = Column(String(50))
+    created_at = Column(DateTime, default=utc_now)
+    last_seen_at = Column(DateTime)
+
+    seer = relationship("Seer", back_populates="sessions")
+
+    def __repr__(self):
+        return f"<SeerSession {self.id} seer={self.seer_id}>"
+
+
+class SeerAuditLog(Base):
+    """Journal des actions liees aux seers (decisions admin, connexions...).
+
+    seer_id is a plain integer (no FK) plus copied email so history survives
+    seer deletion.
+    """
+    __tablename__ = "seer_audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    owner_user_id = Column(Integer, index=True)  # Admin account concerned (no FK: keep history)
+    seer_id = Column(Integer, index=True)
+    seer_email = Column(String(255))
+    actor = Column(String(255))       # Email de l'auteur de l'action
+    actor_type = Column(String(20))   # 'admin' | 'seer' | 'system'
+    action = Column(String(50), nullable=False)
+    details = Column(Text)            # JSON
+    created_at = Column(DateTime, default=utc_now, index=True)
+
+    def __repr__(self):
+        return f"<SeerAuditLog {self.action} seer={self.seer_email}>"
+
+
 class UserSession(Base):
     """User sessions for authentication."""
     __tablename__ = "user_sessions"

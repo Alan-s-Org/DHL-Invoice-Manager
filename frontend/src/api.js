@@ -493,6 +493,68 @@ export const logout = () =>
     credentials: 'include',
   }).then(r => r.json())
 
+// ============ Observateurs (seers) ============
+
+// Public: soumettre une demande d'acces observateur
+export const submitSeerRequest = (data) =>
+  fetchApi('/auth/seer-request', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  })
+
+// Admin: liste + stats
+export const adminFetchSeers = (params = {}) => {
+  const searchParams = new URLSearchParams()
+  if (params.status) searchParams.set('status', params.status)
+  if (params.search) searchParams.set('search', params.search)
+  if (params.sort) searchParams.set('sort', params.sort)
+  if (params.order) searchParams.set('order', params.order)
+  if (params.skip) searchParams.set('skip', params.skip)
+  if (params.limit) searchParams.set('limit', params.limit)
+  const query = searchParams.toString()
+  return fetchApi(`/admin/seers${query ? `?${query}` : ''}`)
+}
+
+export const adminFetchSeer = (id) => fetchApi(`/admin/seers/${id}`)
+
+export const adminPermissionsCatalog = () => fetchApi('/admin/seers/permissions-catalog')
+
+export const adminCreateSeer = (data) =>
+  fetchApi('/admin/seers', { method: 'POST', body: JSON.stringify(data) })
+
+export const adminApproveSeer = (id, data = {}) =>
+  fetchApi(`/admin/seers/${id}/approve`, { method: 'POST', body: JSON.stringify(data) })
+
+export const adminRefuseSeer = (id, reason = null) =>
+  fetchApi(`/admin/seers/${id}/refuse`, { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) })
+
+export const adminRevokeSeer = (id) =>
+  fetchApi(`/admin/seers/${id}/revoke`, { method: 'POST' })
+
+export const adminUpdateSeer = (id, data) =>
+  fetchApi(`/admin/seers/${id}`, { method: 'PATCH', body: JSON.stringify(data) })
+
+export const adminDeleteSeer = (id) =>
+  fetchApi(`/admin/seers/${id}`, { method: 'DELETE' })
+
+export const adminBulkSeers = (payload) =>
+  fetchApi('/admin/seers/bulk', { method: 'POST', body: JSON.stringify(payload) })
+
+export const adminSeerSessions = (id) => fetchApi(`/admin/seers/${id}/sessions`)
+
+export const adminRevokeSeerSessions = (id) =>
+  fetchApi(`/admin/seers/${id}/sessions`, { method: 'DELETE' })
+
+export const adminSeerAudit = (params = {}) => {
+  const searchParams = new URLSearchParams()
+  if (params.seer_id) searchParams.set('seer_id', params.seer_id)
+  if (params.action) searchParams.set('action', params.action)
+  if (params.skip) searchParams.set('skip', params.skip)
+  if (params.limit) searchParams.set('limit', params.limit)
+  const query = searchParams.toString()
+  return fetchApi(`/admin/seers/audit${query ? `?${query}` : ''}`)
+}
+
 // Push Notifications API
 export const getVapidPublicKey = () => fetchApi('/push/vapid-public-key')
 

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { fetchAccountingSummary, fetchMonthlyBreakdown, fetchOverdueInvoices, getExportUrl, getFretPdfUrl, getFddqPdfUrl } from '../api'
+import { usePermissions } from '../lib/permissions'
 import PdfViewerModal from './PdfViewerModal'
 import InvoiceLink from './InvoiceLink'
 import AWBLink from './AWBLink'
@@ -24,6 +25,7 @@ const getCurrentSeason = () => {
 }
 
 function Accounting() {
+  const { can } = usePermissions()
   const currentYear = new Date().getFullYear()
   const currentMonth = new Date().getMonth() + 1
   const [periodType, setPeriodType] = useState('season')
@@ -479,6 +481,7 @@ function Accounting() {
           )}
 
           {/* Export Section */}
+          {can('export') && (
           <div className="bg-white rounded-2xl border-2 border-gray-100 overflow-hidden">
             <div className="px-5 py-4 border-b border-gray-100">
               <h3 className="font-bold text-gray-900 flex items-center gap-2">
@@ -526,6 +529,7 @@ function Accounting() {
               </p>
             </div>
           </div>
+          )}
         </div>
       )}
 

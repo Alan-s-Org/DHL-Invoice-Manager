@@ -1,8 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { startSync, startFetchOnly, startMatchParse, startFastSync, startQuickSync, cancelSync, resetSync, subscribeSyncProgress, getAutoSyncConfig, setAutoSyncConfig, getCurrentSync, subscribeReparseProgress, reparseObAddresses, resyncDdqDocuments } from '../api'
+import { usePermissions } from '../lib/permissions'
 
 function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
+  const { can } = usePermissions()
+  const canSync = can('sync')
   const [syncId, setSyncId] = useState(null)
   const [progress, setProgress] = useState(null)
   const [error, setError] = useState(null)
@@ -17,12 +20,14 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
   const { data: autoSyncConfig, refetch: refetchConfig } = useQuery({
     queryKey: ['auto-sync-config'],
     queryFn: getAutoSyncConfig,
+    enabled: canSync,
   })
 
   // Check for running sync on mount (persistence) - always refetch on mount
   const { data: currentSync, isLoading: syncLoading } = useQuery({
     queryKey: ['current-sync'],
     queryFn: getCurrentSync,
+    enabled: canSync,
     refetchOnMount: 'always',
     refetchOnWindowFocus: true,
     staleTime: 0,
@@ -288,6 +293,9 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
 
   // Show progress panel
   const showProgressPanel = isLoading || progress?.phase === 'completed' || progress?.phase === 'cancelled' || progress?.phase === 'error'
+
+  // Observateurs sans permission de synchronisation : bouton masque
+  if (!canSync) return null
 
   return (
     <>

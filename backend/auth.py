@@ -20,6 +20,7 @@ from dotenv import load_dotenv
 from .database import SessionLocal
 from .odoo_auth import OdooAuthService
 from .models import User, UserSession
+from .seer import SeerAuthService, seer_can_access
 
 load_dotenv()
 
@@ -167,7 +168,12 @@ def get_session_token(request: Request) -> Optional[str]:
 
 
 def get_current_user(request: Request) -> Optional[User]:
-    """Get the current authenticated user from request."""
+    """Get the current authenticated user from request.
+
+    Seer sessions resolve to the OWNER's User so every data endpoint is
+    transparently scoped to the owner's data. Route-level permission checks
+    for seers happen in AuthMiddleware before the endpoint runs.
+    """
     if not is_multi_tenant_mode():
         return None  # Legacy mode has no User object
 
@@ -178,7 +184,25 @@ def get_current_user(request: Request) -> Optional[User]:
     db = SessionLocal()
     try:
         user = OdooAuthService.validate_session(db, token)
-        return user
+        if user:
+            return user
+        _, owner = SeerAuthService.validate_session(db, token)
+        return owner
+    finally:
+        db.close()
+
+
+def get_current_seer(request: Request):
+    """Get the seer behind the current session, or None for owner sessions."""
+    if not is_multi_tenant_mode():
+        return None
+    token = get_session_token(request)
+    if not token:
+        return None
+    db = SessionLocal()
+    try:
+        seer, _ = SeerAuthService.validate_session(db, token)
+        return seer
     finally:
         db.close()
 
@@ -198,11 +222,15 @@ async def require_auth(request: Request) -> bool:
         db = SessionLocal()
         try:
             user = OdooAuthService.validate_session(db, token)
+            seer = None
+            if not user:
+                seer, user = SeerAuthService.validate_session(db, token)
             if not user:
                 raise HTTPException(status_code=401, detail="Authentication required")
             # Attach user to request state for later use
             request.state.user = user
             request.state.user_id = user.id
+            request.state.seer = seer
         finally:
             db.close()
     else:
@@ -279,6 +307,29 @@ class AuthMiddleware:
                     scope['state'] = scope.get('state', {})
                     scope['state']['user'] = user
                     scope['state']['user_id'] = user.id
+                    scope['state']['seer'] = None
+                    await self.app(scope, receive, send)
+                    return
+
+                # Seer session? Enforce granular route permissions, then run
+                # the request as the owner (data endpoints scope by owner).
+                seer, owner = SeerAuthService.validate_session(db, token)
+                if seer and owner:
+                    allowed, denied_label = seer_can_access(seer, path, scope.get("method", "GET"))
+                    if not allowed:
+                        response = JSONResponse(
+                            status_code=403,
+                            content={
+                                "detail": f"Acces non autorise pour votre compte observateur (permission requise : {denied_label})",
+                                "seer_permission_denied": denied_label,
+                            },
+                        )
+                        await response(scope, receive, send)
+                        return
+                    scope['state'] = scope.get('state', {})
+                    scope['state']['user'] = owner
+                    scope['state']['user_id'] = owner.id
+                    scope['state']['seer'] = seer
                     await self.app(scope, receive, send)
                     return
             finally:

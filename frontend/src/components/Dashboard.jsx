@@ -4,6 +4,7 @@ import { fetchStats, fetchTrackingStats } from '../api'
 import SyncButton from './SyncButton'
 import InvoiceLink from './InvoiceLink'
 import PushNotificationManager from './PushNotificationManager'
+import { usePermissions } from '../lib/permissions'
 
 const API_BASE = '/api'
 
@@ -89,6 +90,8 @@ function MatchCard({ percentage, matched, total }) {
 }
 
 function Dashboard() {
+  const { isSeer, canSection } = usePermissions()
+
   const { data: stats, isLoading: statsLoading, refetch: refetchStats } = useQuery({
     queryKey: ['stats'],
     queryFn: fetchStats,
@@ -97,11 +100,13 @@ function Dashboard() {
   const { data: recentInvoices, isLoading: invoicesLoading } = useQuery({
     queryKey: ['invoices-recent'],
     queryFn: () => fetchRecentInvoices(5),
+    enabled: canSection('invoices'),
   })
 
   const { data: trackingStats } = useQuery({
     queryKey: ['tracking-stats'],
     queryFn: fetchTrackingStats,
+    enabled: canSection('tracking'),
   })
 
   const formatCurrency = (amount, currency = 'EUR') => {
@@ -144,7 +149,7 @@ function Dashboard() {
           )}
         </div>
         <div className="flex items-center gap-3">
-          <PushNotificationManager compact />
+          {!isSeer && <PushNotificationManager compact />}
           <SyncButton onSyncComplete={refetchStats} />
         </div>
       </div>
@@ -187,6 +192,7 @@ function Dashboard() {
 
       {/* Secondary Stats */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        {canSection('tracking') && (
         <StatCard
           to="/tracking"
           label="Suivi"
@@ -196,7 +202,9 @@ function Dashboard() {
           badge={trackingStats?.by_status?.in_transit > 0 ? `${trackingStats.by_status.in_transit} en transit` : null}
           icon={<svg className="w-6 h-6 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>}
         />
+        )}
 
+        {canSection('tracking') && (
         <StatCard
           to="/shipments?direction=outgoing"
           label="Envois"
@@ -205,6 +213,7 @@ function Dashboard() {
           color="cyan"
           icon={<svg className="w-6 h-6 text-cyan-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg>}
         />
+        )}
 
         <StatCard
           to="/fddq?standalone=true"
@@ -217,6 +226,7 @@ function Dashboard() {
       </div>
 
       {/* Recent Invoices */}
+      {canSection('invoices') && (
       <div className="bg-white rounded-2xl border-2 border-gray-100 overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
           <h2 className="text-base font-bold text-gray-900">Dernieres factures</h2>
@@ -316,6 +326,7 @@ function Dashboard() {
           )}
         </div>
       </div>
+      )}
     </div>
   )
 }

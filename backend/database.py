@@ -296,6 +296,7 @@ def _fix_postgresql_sequences():
         "sync_logs", "payment_proofs", "invoice_notes", "shipments",
         "shipment_costs", "shipment_notes", "sync_tasks", "app_settings",
         "parsing_errors", "tracked_shipments", "tracking_events", "delivery_date_logs", "push_subscriptions",
+        "seers", "seer_sessions", "seer_audit_logs",
     ]
 
     print("[SEQUENCE-FIX] Checking PostgreSQL sequences...")

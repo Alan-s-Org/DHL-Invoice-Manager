@@ -1,12 +1,15 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { fetchInvoiceNotes, createInvoiceNote, updateInvoiceNote, deleteInvoiceNote } from '../api'
+import { usePermissions } from '../lib/permissions'
 
 function NotesSection({ invoiceType, invoiceId }) {
   const [newNote, setNewNote] = useState('')
   const [editingNote, setEditingNote] = useState(null)
   const [editContent, setEditContent] = useState('')
   const queryClient = useQueryClient()
+  const { can } = usePermissions()
+  const canNotes = can('notes')
 
   const { data, isLoading } = useQuery({
     queryKey: ['notes', invoiceType, invoiceId],
@@ -69,6 +72,7 @@ function NotesSection({ invoiceType, invoiceId }) {
       </div>
       <div className="card-body space-y-3">
         {/* Add new note form */}
+        {canNotes && (
         <form onSubmit={handleSubmit} className="space-y-2">
           <textarea
             value={newNote}
@@ -85,6 +89,7 @@ function NotesSection({ invoiceType, invoiceId }) {
             {createMutation.isLoading ? 'Ajout...' : 'Ajouter'}
           </button>
         </form>
+        )}
 
         {/* Notes list */}
         {isLoading ? (
@@ -129,6 +134,7 @@ function NotesSection({ invoiceType, invoiceId }) {
                           <span className="ml-1">(modifie)</span>
                         )}
                       </span>
+                      {canNotes && (
                       <div className="flex gap-2">
                         <button
                           onClick={() => startEditing(note)}
@@ -147,6 +153,7 @@ function NotesSection({ invoiceType, invoiceId }) {
                           Supprimer
                         </button>
                       </div>
+                      )}
                     </div>
                   </>
                 )}

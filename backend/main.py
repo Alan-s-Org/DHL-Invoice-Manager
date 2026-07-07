@@ -40,7 +40,13 @@ from .auth import (
     invalidate_legacy_session, get_session_token, get_current_user
 )
 from .odoo_auth import OdooAuthService
-from .models import User, UserSession
+from .models import User, UserSession, Seer
+from .seer import (
+    SeerAuthService, hash_password as hash_seer_password,
+    normalize_permissions, get_seer_permissions,
+    PERMISSION_PRESETS, DEFAULT_PRESET,
+)
+from .seer_admin import router as seer_admin_router
 from pydantic import BaseModel
 
 load_dotenv()
@@ -463,6 +469,9 @@ app.add_middleware(
 
 # Auth middleware - must be added after CORS
 app.add_middleware(AuthMiddleware)
+
+# Administration des observateurs (seer requests / permissions)
+app.include_router(seer_admin_router)
 
 PDF_STORAGE_PATH = Path(os.getenv("PDF_STORAGE_PATH", "./data/pdfs"))
 PROOFS_STORAGE_PATH = PDF_STORAGE_PATH / "proofs"
@@ -3445,16 +3454,47 @@ async def auth_status(request: Request, db: Session = Depends(get_db)):
     if multi_tenant:
         # Multi-tenant mode: validate against database
         user = OdooAuthService.validate_session(db, token) if token else None
+        if user:
+            return {
+                "auth_enabled": True,
+                "authenticated": True,
+                "multi_tenant": True,
+                "is_seer": False,
+                "user": {
+                    "email": user.email,
+                    "display_name": user.display_name,
+                    "company_name": user.company_name,
+                    "odoo_url": user.odoo_url
+                }
+            }
+
+        # Session observateur (seer) ?
+        seer, owner = SeerAuthService.validate_session(db, token) if token else (None, None)
+        if seer and owner:
+            return {
+                "auth_enabled": True,
+                "authenticated": True,
+                "multi_tenant": True,
+                "is_seer": True,
+                "user": {
+                    "email": owner.email,
+                    "display_name": owner.display_name,
+                    "company_name": owner.company_name,
+                    "odoo_url": owner.odoo_url
+                },
+                "seer": {
+                    "email": seer.email,
+                    "name": seer.name,
+                    "permissions": get_seer_permissions(seer),
+                    "expires_at": seer.expires_at.isoformat() if seer.expires_at else None,
+                },
+            }
+
         return {
             "auth_enabled": True,
-            "authenticated": user is not None,
+            "authenticated": False,
             "multi_tenant": True,
-            "user": {
-                "email": user.email,
-                "display_name": user.display_name,
-                "company_name": user.company_name,
-                "odoo_url": user.odoo_url
-            } if user else None
+            "user": None
         }
     else:
         # Legacy mode
@@ -3468,8 +3508,9 @@ async def auth_status(request: Request, db: Session = Depends(get_db)):
 
 @app.post("/api/auth/login")
 async def login(request: Request, response: Response, db: Session = Depends(get_db)):
-    """Login endpoint - handles both legacy and multi-tenant modes."""
+    """Login endpoint - handles legacy, multi-tenant and seer (observateur) modes."""
     body = await request.json()
+    seer = None
 
     if is_multi_tenant_mode():
         # Multi-tenant: expect Odoo credentials
@@ -3478,7 +3519,62 @@ async def login(request: Request, response: Response, db: Session = Depends(get_
         password = body.get("password", "")
         email = body.get("email", "").strip() or username
 
-        if not odoo_url or not username or not password:
+        if not username or not password:
+            raise HTTPException(status_code=400, detail="Nom d'utilisateur et mot de passe requis")
+
+        # Compte observateur (seer) ? Ces comptes se connectent avec email +
+        # mot de passe, sans identifiants Odoo. Un compte proprietaire avec le
+        # meme email garde la priorite (connexion Odoo classique).
+        seer_row = SeerAuthService.find_by_email(db, username)
+        owner_with_email = db.query(User).filter(User.email == email).first()
+        if seer_row and not owner_with_email:
+            seer, auth_error = SeerAuthService.authenticate(db, username, password)
+            if not seer:
+                SeerAuthService.log(
+                    db, "login_denied", actor=username, actor_type="seer",
+                    seer=seer_row, details={"reason": auth_error}, commit=True,
+                )
+                raise HTTPException(
+                    status_code=401 if auth_error == "invalid" else 403,
+                    detail=SeerAuthService.LOGIN_MESSAGES.get(auth_error, "Identifiants invalides"),
+                )
+
+            user = db.query(User).filter(User.id == seer.owner_user_id).first()
+            if not user:
+                raise HTTPException(status_code=403, detail="Compte proprietaire introuvable. Contactez l'administrateur.")
+
+            user_agent = request.headers.get("user-agent")
+            ip_address = request.client.host if request.client else None
+            token = SeerAuthService.create_session(db, seer, user_agent, ip_address)
+            SeerAuthService.log(db, "login", actor=seer.email, actor_type="seer", seer=seer, commit=True)
+
+            is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+            response.set_cookie(
+                key="session_token",
+                value=token,
+                httponly=True,
+                secure=is_https,
+                samesite="lax",
+                max_age=30 * 24 * 60 * 60  # 30 days
+            )
+            return {
+                "success": True,
+                "token": token,
+                "is_seer": True,
+                "user": {
+                    "email": user.email,
+                    "display_name": user.display_name,
+                    "company_name": user.company_name,
+                },
+                "seer": {
+                    "email": seer.email,
+                    "name": seer.name,
+                    "permissions": get_seer_permissions(seer),
+                    "expires_at": seer.expires_at.isoformat() if seer.expires_at else None,
+                },
+            }
+
+        if not odoo_url:
             raise HTTPException(status_code=400, detail="URL Odoo, nom d'utilisateur et mot de passe requis")
 
         # Validate against Odoo
@@ -3606,6 +3702,114 @@ async def register(request: Request, response: Response, db: Session = Depends(g
     }
 
 
+# Throttle des demandes d'acces observateur: {ip: [timestamps]}
+_seer_request_hits = {}
+_SEER_REQUEST_MAX_PER_HOUR = 5
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _seer_request_throttled(ip: str) -> bool:
+    """True if this IP already submitted too many access requests this hour."""
+    now = datetime.now(timezone.utc).timestamp()
+    hits = [t for t in _seer_request_hits.get(ip, []) if now - t < 3600]
+    if len(hits) >= _SEER_REQUEST_MAX_PER_HOUR:
+        _seer_request_hits[ip] = hits
+        return True
+    hits.append(now)
+    _seer_request_hits[ip] = hits
+    return False
+
+
+@app.post("/api/auth/seer-request")
+async def submit_seer_request(request: Request, db: Session = Depends(get_db)):
+    """Public: submit an access request as an observateur (seer).
+
+    The account stays 'pending' until an owner approves it from the Admin
+    panel. The password is chosen now so approval needs no further exchange.
+    """
+    if not is_multi_tenant_mode():
+        raise HTTPException(status_code=400, detail="Les demandes d'acces ne sont pas disponibles dans ce mode")
+
+    ip_address = request.client.host if request.client else "?"
+    if _seer_request_throttled(ip_address):
+        raise HTTPException(status_code=429, detail="Trop de demandes. Reessayez plus tard.")
+
+    body = await request.json()
+    name = (body.get("name") or "").strip()[:200]
+    email = (body.get("email") or "").strip().lower()
+    password = body.get("password") or ""
+    message = (body.get("message") or "").strip()[:2000] or None
+
+    if not name:
+        raise HTTPException(status_code=400, detail="Le nom est requis")
+    if not email or not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Adresse email invalide")
+    if len(password) < 8:
+        raise HTTPException(status_code=400, detail="Le mot de passe doit contenir au moins 8 caracteres")
+
+    # Un compte proprietaire existe deja avec cet email : connexion Odoo directe
+    if db.query(User).filter(func.lower(User.email) == email).first():
+        raise HTTPException(status_code=400, detail="Un compte proprietaire existe deja avec cet email. Connectez-vous directement.")
+
+    existing = SeerAuthService.find_by_email(db, email)
+    if existing:
+        if existing.status == "pending":
+            raise HTTPException(status_code=400, detail="Une demande est deja en attente pour cet email")
+        if existing.status == "approved":
+            raise HTTPException(status_code=400, detail="Un acces est deja actif pour cet email. Connectez-vous directement.")
+        if existing.status == "revoked":
+            raise HTTPException(status_code=403, detail="L'acces de cet email a ete revoque. Contactez l'administrateur.")
+        # refused: nouvelle demande autorisee, on reinitialise la fiche
+        existing.name = name
+        existing.password_hash = hash_seer_password(password)
+        existing.message = message
+        existing.status = "pending"
+        existing.refusal_reason = None
+        existing.decided_at = None
+        existing.created_at = datetime.now(timezone.utc)
+        SeerAuthService.log(
+            db, "request_resubmitted", actor=email, actor_type="seer",
+            seer=existing, details={"name": name, "ip": ip_address},
+        )
+        db.commit()
+        logger.info(f"[SEER] Access request re-submitted by {email}")
+        return {"success": True, "status": "pending",
+                "message": "Votre demande a ete renvoyee. Vous pourrez vous connecter une fois approuvee."}
+
+    seer = Seer(
+        email=email,
+        name=name,
+        password_hash=hash_seer_password(password),
+        message=message,
+        status="pending",
+        permissions=json.dumps(normalize_permissions(PERMISSION_PRESETS[DEFAULT_PRESET])),
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(seer)
+    db.flush()  # assigne l'id pour le journal
+    SeerAuthService.log(
+        db, "request_submitted", actor=email, actor_type="seer",
+        seer=seer, details={"name": name, "ip": ip_address, "message": message},
+    )
+    db.commit()
+    logger.info(f"[SEER] New access request from {email} ({name})")
+
+    # Notifier le(s) proprietaire(s) qu'une demande attend une decision
+    try:
+        await push_service.send_to_all(
+            db,
+            title="Nouvelle demande d'acces",
+            body=f"{name} ({email}) demande un acces observateur",
+            tag="seer-request",
+            data={"type": "seer_request", "url": "/admin"},
+        )
+    except Exception as e:
+        logger.warning(f"[SEER] Push notification failed: {e}")
+
+    return {"success": True, "status": "pending",
+            "message": "Votre demande a ete envoyee. Vous pourrez vous connecter une fois approuvee."}
+
+
 @app.post("/api/auth/logout")
 async def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     """Logout and invalidate session."""
@@ -3614,6 +3818,7 @@ async def logout(request: Request, response: Response, db: Session = Depends(get
     if token:
         if is_multi_tenant_mode():
             OdooAuthService.invalidate_session(db, token)
+            SeerAuthService.invalidate_session(db, token)
         else:
             invalidate_legacy_session(token)
 

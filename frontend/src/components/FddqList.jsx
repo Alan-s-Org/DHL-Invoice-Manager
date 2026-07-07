@@ -5,8 +5,10 @@ import { fetchFddqInvoices, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProo
 import PdfViewerModal from './PdfViewerModal'
 import InvoiceLink from './InvoiceLink'
 import AWBLink from './AWBLink'
+import { usePermissions } from '../lib/permissions'
 
 function FddqList() {
+  const { can } = usePermissions()
   const [searchParams, setSearchParams] = useSearchParams()
   const [search, setSearch] = useState(searchParams.get('search') || '')
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
@@ -406,7 +408,7 @@ function FddqList() {
                       {doc.document_type === 'declaration' ? 'D' : doc.document_type === 'awb' ? 'A' : 'F'}
                     </button>
                   ))}
-                  {invoice.odoo_id && invoice.status !== 'paid' && (
+                  {can('pay') && invoice.odoo_id && invoice.status !== 'paid' && (
                     <button
                       onClick={() => handlePay(invoice)}
                       disabled={paymentLoading === invoice.id}
@@ -608,7 +610,7 @@ function FddqList() {
                     </td>
                     <td>
                       <div className="flex items-center gap-2">
-                        {invoice.odoo_id && invoice.status !== 'paid' && (
+                        {can('pay') && invoice.odoo_id && invoice.status !== 'paid' && (
                           <button
                             onClick={() => handlePay(invoice)}
                             disabled={paymentLoading === invoice.id}

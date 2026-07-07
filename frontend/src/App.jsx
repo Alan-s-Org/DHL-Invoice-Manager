@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { Routes, Route, Link, useLocation } from 'react-router-dom'
+import { Routes, Route, Link, Navigate, useLocation } from 'react-router-dom'
 import Dashboard from './components/Dashboard'
 import InvoiceList from './components/InvoiceList'
 import InvoiceDetail from './components/InvoiceDetail'
@@ -13,7 +13,19 @@ import AllInvoices from './components/AllInvoices'
 import Tracking from './components/Tracking'
 import LoginPage from './components/LoginPage'
 import PaymentReturn from './components/PaymentReturn'
-import { getAuthStatus, logout } from './api'
+import Admin from './components/Admin'
+import { getAuthStatus, logout, adminFetchSeers } from './api'
+import { PermissionsProvider } from './lib/permissions'
+
+// Section de permission requise pour chaque onglet (observateurs)
+const NAV_LINKS = [
+  { path: '/', label: 'Accueil', icon: '📊', section: 'dashboard' },
+  { path: '/tracking', label: 'Tracking', icon: '📍', section: 'tracking' },
+  { path: '/invoices', label: 'Factures', icon: '📄', section: 'invoices' },
+  { path: '/shipments', label: 'Expeditions', icon: '📦', section: 'shipments' },
+  { path: '/outgoing', label: 'Envois', icon: '📤', section: 'shipments' },
+  { path: '/accounting', label: 'Comptabilite', icon: '💰', section: 'accounting' },
+]
 
 function App() {
   const location = useLocation()
@@ -22,8 +34,10 @@ function App() {
   const [authState, setAuthState] = useState({
     loading: true,
     authEnabled: false,
-    authenticated: false
+    authenticated: false,
+    status: null
   })
+  const [pendingSeerCount, setPendingSeerCount] = useState(0)
 
   // Pull-to-refresh state
   const [pullDistance, setPullDistance] = useState(0)
@@ -116,7 +130,8 @@ function App() {
       setAuthState({
         loading: false,
         authEnabled: status.auth_enabled,
-        authenticated: status.authenticated
+        authenticated: status.authenticated,
+        status
       })
     } catch (error) {
       // If we get a 401, auth is required
@@ -124,22 +139,52 @@ function App() {
         setAuthState({
           loading: false,
           authEnabled: true,
-          authenticated: false
+          authenticated: false,
+          status: null
         })
       } else {
         // Network error or server down - assume no auth
         setAuthState({
           loading: false,
           authEnabled: false,
-          authenticated: true
+          authenticated: true,
+          status: null
         })
       }
     }
   }
 
+  const isSeer = authState.status?.is_seer === true
+  const seerSections = authState.status?.seer?.permissions?.sections || []
+  // Un proprietaire connecte en mode multi-comptes administre les observateurs
+  const isOwnerAdmin = authState.authenticated && authState.status?.multi_tenant && !isSeer
+
+  // Badge : nombre de demandes d'acces en attente (proprietaires uniquement)
+  useEffect(() => {
+    if (!isOwnerAdmin) {
+      setPendingSeerCount(0)
+      return
+    }
+    let cancelled = false
+    const loadPending = async () => {
+      try {
+        const data = await adminFetchSeers({ limit: 1 })
+        if (!cancelled) setPendingSeerCount(data.stats?.pending || 0)
+      } catch {
+        // silencieux : badge best-effort
+      }
+    }
+    loadPending()
+    const interval = setInterval(loadPending, 60000)
+    return () => {
+      cancelled = true
+      clearInterval(interval)
+    }
+  }, [isOwnerAdmin, location.pathname])
+
   const handleLogout = async () => {
     await logout()
-    setAuthState(prev => ({ ...prev, authenticated: false }))
+    setAuthState(prev => ({ ...prev, authenticated: false, status: null }))
   }
 
   // Show loading while checking auth
@@ -153,17 +198,33 @@ function App() {
 
   // Show login page if auth is required and not authenticated
   if (authState.authEnabled && !authState.authenticated) {
-    return <LoginPage onLoginSuccess={() => setAuthState(prev => ({ ...prev, authenticated: true }))} />
+    return <LoginPage onLoginSuccess={checkAuth} />
   }
 
-  const navLinks = [
-    { path: '/', label: 'Accueil', icon: '📊' },
-    { path: '/tracking', label: 'Tracking', icon: '📍' },
-    { path: '/invoices', label: 'Factures', icon: '📄' },
-    { path: '/shipments', label: 'Expeditions', icon: '📦' },
-    { path: '/outgoing', label: 'Envois', icon: '📤' },
-    { path: '/accounting', label: 'Comptabilite', icon: '💰' },
-  ]
+  // Onglets visibles : filtres par permissions pour les observateurs
+  const navLinks = NAV_LINKS.filter(link => !isSeer || seerSections.includes(link.section))
+  if (isOwnerAdmin) {
+    navLinks.push({ path: '/admin', label: 'Admin', icon: '🛡️', section: null, badge: pendingSeerCount })
+  }
+
+  const firstAllowedPath = navLinks.length > 0 ? navLinks[0].path : null
+
+  // Garde d'acces par section pour les observateurs
+  const guard = (section, element) => {
+    if (isSeer && section && !seerSections.includes(section)) {
+      if (firstAllowedPath && firstAllowedPath !== location.pathname) {
+        return <Navigate to={firstAllowedPath} replace />
+      }
+      return (
+        <div className="bg-white rounded-lg shadow p-8 text-center text-gray-500">
+          <div className="text-4xl mb-3">🔒</div>
+          <p className="font-medium text-gray-700 mb-1">Acces non autorise</p>
+          <p className="text-sm">Votre compte observateur n'a pas la permission d'afficher cette section.</p>
+        </div>
+      )
+    }
+    return element
+  }
 
   const isActive = (path) => {
     if (path === '/') return location.pathname === '/'
@@ -171,6 +232,7 @@ function App() {
   }
 
   return (
+    <PermissionsProvider authStatus={authState.status}>
     <div className="min-h-screen flex flex-col">
       {/* Pull-to-refresh indicator (PWA only) */}
       {isPWA && pullDistance > 0 && (
@@ -233,6 +295,21 @@ function App() {
         </div>
       </header>
 
+      {/* Bandeau observateur */}
+      {isSeer && (
+        <div className="bg-amber-100 border-b border-amber-300 text-amber-900 text-xs md:text-sm px-3 md:px-4 py-1.5">
+          <div className="max-w-7xl mx-auto flex items-center gap-2">
+            <span>👁️</span>
+            <span className="truncate">
+              Mode consultation — {authState.status?.seer?.name || authState.status?.seer?.email}
+              {authState.status?.user?.display_name && (
+                <> · donnees de <strong>{authState.status.user.display_name}</strong></>
+              )}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Desktop Navigation */}
       <nav className="bg-white shadow-sm hidden md:block sticky top-[60px] z-30">
         <div className="max-w-7xl mx-auto px-4">
@@ -241,13 +318,18 @@ function App() {
               <Link
                 key={link.path}
                 to={link.path}
-                className={`px-4 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+                className={`px-4 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
                   isActive(link.path)
                     ? 'border-dhl-red text-dhl-red'
                     : 'border-transparent text-gray-600 hover:text-gray-900 hover:border-gray-300'
                 }`}
               >
                 {link.label}
+                {link.badge > 0 && (
+                  <span className="bg-dhl-red text-white text-[10px] font-bold rounded-full px-1.5 py-0.5 leading-none">
+                    {link.badge}
+                  </span>
+                )}
               </Link>
             ))}
           </div>
@@ -263,7 +345,7 @@ function App() {
                 key={link.path}
                 to={link.path}
                 onClick={() => setMobileMenuOpen(false)}
-                className={`flex flex-col items-center justify-center p-3 rounded-lg text-xs font-medium ${
+                className={`relative flex flex-col items-center justify-center p-3 rounded-lg text-xs font-medium ${
                   isActive(link.path)
                     ? 'bg-dhl-yellow text-gray-900'
                     : 'text-gray-600 hover:bg-gray-100'
@@ -271,6 +353,11 @@ function App() {
               >
                 <span className="text-lg mb-1">{link.icon}</span>
                 {link.label}
+                {link.badge > 0 && (
+                  <span className="absolute top-1 right-1 bg-dhl-red text-white text-[10px] font-bold rounded-full px-1.5 py-0.5 leading-none">
+                    {link.badge}
+                  </span>
+                )}
               </Link>
             ))}
             {/* Logout button in mobile menu */}
@@ -290,28 +377,37 @@ function App() {
       {/* Main content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 md:px-4 py-4 md:py-6">
         <Routes>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/tracking" element={<Tracking />} />
-          <Route path="/invoices" element={<AllInvoices />} />
-          <Route path="/shipments" element={<ShipmentList />} />
-          <Route path="/outgoing" element={<OutgoingShipments />} />
-          <Route path="/fret" element={<InvoiceList />} />
-          <Route path="/fret/:id" element={<InvoiceDetail />} />
-          <Route path="/fddq" element={<FddqList />} />
-          <Route path="/fddq/:id" element={<FddqInvoiceDetail />} />
-          <Route path="/accounting" element={<Accounting />} />
+          <Route path="/" element={guard('dashboard', <Dashboard />)} />
+          <Route path="/tracking" element={guard('tracking', <Tracking />)} />
+          <Route path="/invoices" element={guard('invoices', <AllInvoices />)} />
+          <Route path="/shipments" element={guard('shipments', <ShipmentList />)} />
+          <Route path="/outgoing" element={guard('shipments', <OutgoingShipments />)} />
+          <Route path="/fret" element={guard('invoices', <InvoiceList />)} />
+          <Route path="/fret/:id" element={guard('invoices', <InvoiceDetail />)} />
+          <Route path="/fddq" element={guard('invoices', <FddqList />)} />
+          <Route path="/fddq/:id" element={guard('invoices', <FddqInvoiceDetail />)} />
+          <Route path="/accounting" element={guard('accounting', <Accounting />)} />
           <Route path="/payment-return" element={<PaymentReturn />} />
+          <Route
+            path="/admin"
+            element={isOwnerAdmin
+              ? <Admin onPendingCountChange={setPendingSeerCount} />
+              : <Navigate to="/" replace />}
+          />
         </Routes>
       </main>
 
       {/* Mobile Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg z-40 safe-bottom-nav">
-        <div className="grid grid-cols-6 gap-0">
+        <div
+          className="grid gap-0"
+          style={{ gridTemplateColumns: `repeat(${navLinks.length}, minmax(0, 1fr))` }}
+        >
           {navLinks.map((link) => (
             <Link
               key={link.path}
               to={link.path}
-              className={`flex flex-col items-center justify-center py-2 text-xs ${
+              className={`relative flex flex-col items-center justify-center py-2 text-xs ${
                 isActive(link.path)
                   ? 'text-dhl-red'
                   : 'text-gray-500'
@@ -319,6 +415,11 @@ function App() {
             >
               <span className="text-base mb-0.5">{link.icon}</span>
               <span className="truncate w-full text-center px-1">{link.label}</span>
+              {link.badge > 0 && (
+                <span className="absolute top-0.5 right-1/2 translate-x-4 bg-dhl-red text-white text-[9px] font-bold rounded-full px-1 py-0.5 leading-none">
+                  {link.badge}
+                </span>
+              )}
             </Link>
           ))}
         </div>
@@ -337,6 +438,7 @@ function App() {
       {/* Notification Toast */}
       <NotificationToast />
     </div>
+    </PermissionsProvider>
   )
 }
 

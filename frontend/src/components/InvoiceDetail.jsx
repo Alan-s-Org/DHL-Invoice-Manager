@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link } from 'react-router-dom'
 import { fetchFretInvoice, fetchFretShipments, getFretPdfUrl, getDocumentPdfUrl, getFddqPdfUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, getPaymentUrl, refreshPaymentStatus, checkInvoiceOdooStatus } from '../api'
+import { usePermissions } from '../lib/permissions'
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
 import InvoiceLink from './InvoiceLink'
@@ -10,6 +11,7 @@ import AWBLink from './AWBLink'
 function InvoiceDetail() {
   const { id } = useParams()
   const queryClient = useQueryClient()
+  const { can } = usePermissions()
 
   // PDF viewer modal state
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
@@ -180,7 +182,7 @@ function InvoiceDetail() {
         </div>
         <div className="flex items-center gap-2 no-print">
           {/* Pay button - only show for unpaid invoices with Odoo ID */}
-          {invoice.status !== 'paid' && invoice.odoo_id && (
+          {can('pay') && invoice.status !== 'paid' && invoice.odoo_id && (
             <button
               onClick={handlePay}
               disabled={paymentLoading}
@@ -196,6 +198,8 @@ function InvoiceDetail() {
               {paymentLoading ? 'Chargement...' : 'Payer'}
             </button>
           )}
+          {can('view_pdf') && (
+          <>
           <button
             onClick={() => {
               const pdfUrl = getFretPdfUrl(invoice.id)
@@ -218,6 +222,8 @@ function InvoiceDetail() {
           >
             Voir PDF
           </button>
+          </>
+          )}
         </div>
       </div>
 
@@ -319,6 +325,7 @@ function InvoiceDetail() {
       <div className="card">
         <div className="card-header flex items-center justify-between">
           <span>Preuves de paiement</span>
+          {can('upload') && (
           <label className="px-3 py-1.5 bg-dhl-yellow text-gray-900 rounded-lg text-sm hover:bg-yellow-400 cursor-pointer transition-colors">
             {uploading ? 'Upload...' : 'Ajouter'}
             <input
@@ -329,6 +336,7 @@ function InvoiceDetail() {
               disabled={uploading}
             />
           </label>
+          )}
         </div>
         <div className="card-body">
           {(!payment_proofs || payment_proofs.length === 0) ? (
@@ -337,6 +345,7 @@ function InvoiceDetail() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               {payment_proofs.map((proof) => (
                 <div key={proof.id} className="border rounded-lg p-3 relative group">
+                  {can('upload') && (
                   <button
                     onClick={() => handleDeleteProof(proof.id)}
                     className="absolute top-1 right-1 p-1 bg-red-100 text-red-600 rounded-full opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-200"
@@ -345,6 +354,7 @@ function InvoiceDetail() {
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                     </svg>
                   </button>
+                  )}
                   {proof.file_type === 'pdf' ? (
                     <button
                       onClick={() => openPdf(getPaymentProofUrl(proof.id), proof.filename)}
