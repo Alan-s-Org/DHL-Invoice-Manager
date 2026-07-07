@@ -3,6 +3,8 @@ Odoo API client using XML-RPC for invoice sync.
 """
 import asyncio
 import base64
+import io
+import zipfile
 import logging
 import os
 import xmlrpc.client
@@ -18,6 +20,59 @@ ODOO_DB = os.getenv("ODOO_DB", "irokoo-antelope-main-8818808")
 
 # PDF storage directory
 PDF_DIR = Path(os.getenv("PDF_DIR", "/app/data/pdfs"))
+
+
+def _extract_main_pdf_from_zip(zip_bytes: bytes, invoice_number: str) -> Optional[bytes]:
+    """Pull the main invoice PDF out of Odoo 19's portal ZIP bundle.
+
+    The bundle contains the rendered report plus every linked attachment
+    (declaration, AWB, etc.). Pick the one that matches the invoice number;
+    fall back to a Facture/Invoice/Antelope-keyword PDF, then the largest PDF.
+    """
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    except zipfile.BadZipFile:
+        return None
+
+    pdf_entries = [info for info in zf.infolist() if info.filename.lower().endswith('.pdf')]
+    if not pdf_entries:
+        return None
+
+    inv_lower = invoice_number.lower()
+    inv_normalized = inv_lower.replace('-', '').replace('_', '').replace(' ', '')
+
+    def _normalized_name(info: zipfile.ZipInfo) -> str:
+        return Path(info.filename).name.lower().replace('-', '').replace('_', '').replace(' ', '')
+
+    # 1. Exact invoice number in the filename
+    for info in pdf_entries:
+        if inv_lower in Path(info.filename).name.lower():
+            return zf.read(info)
+
+    # 2. Dash/underscore-normalized invoice number
+    for info in pdf_entries:
+        if inv_normalized in _normalized_name(info):
+            return zf.read(info)
+
+    # 3. Looks like an invoice report (don't accept declaration/AWB filenames)
+    attachment_kws = ('declaration', 'bordereau', 'ddq', 'awb', '_ob', '_ib')
+    for info in pdf_entries:
+        name = Path(info.filename).name.lower()
+        if any(kw in name for kw in attachment_kws):
+            continue
+        if any(kw in name for kw in ('facture', 'invoice', 'antelope')):
+            return zf.read(info)
+
+    # 4. Largest PDF that doesn't look like a known attachment
+    non_attachment = [
+        info for info in pdf_entries
+        if not any(kw in Path(info.filename).name.lower() for kw in attachment_kws)
+    ]
+    if non_attachment:
+        biggest = max(non_attachment, key=lambda i: i.file_size)
+        return zf.read(biggest)
+
+    return None
 
 
 class OdooAPIClient:
@@ -328,26 +383,28 @@ class OdooAPIClient:
             Path to downloaded PDF, or None if failed
         """
         attachments = self.get_invoice_attachments(invoice_id)
+        pdf_atts = [a for a in attachments if a.get('mimetype') == 'application/pdf']
 
-        # Find the main invoice PDF
-        invoice_pdf = None
-        for att in attachments:
-            name = att['name'].lower()
-            if att['mimetype'] == 'application/pdf':
-                # Prefer files named exactly like the invoice or "Facture_XXX.pdf"
-                if invoice_number.lower() in name or 'facture' in name:
-                    invoice_pdf = att
-                    break
+        # Match the main invoice PDF strictly. Picking "any PDF" silently grabs
+        # supplementary docs (customs declarations, AWBs) and serves them as the
+        # invoice — see the Antelope FDDQ bug. If no attachment clearly matches,
+        # the caller should fall back to portal report rendering instead.
+        inv_lower = invoice_number.lower()
+        inv_normalized = inv_lower.replace('-', '').replace('_', '').replace(' ', '')
 
-        if not invoice_pdf:
-            # Fallback: first PDF
-            for att in attachments:
-                if att['mimetype'] == 'application/pdf':
-                    invoice_pdf = att
-                    break
+        def _normalize(s: str) -> str:
+            return s.lower().replace('-', '').replace('_', '').replace(' ', '')
+
+        invoice_pdf = next((a for a in pdf_atts if inv_lower in a['name'].lower()), None)
 
         if not invoice_pdf:
-            logger.warning(f"[ODOO-API] No PDF found for invoice {invoice_number}")
+            invoice_pdf = next(
+                (a for a in pdf_atts if inv_normalized in _normalize(a['name'])),
+                None,
+            )
+
+        if not invoice_pdf:
+            logger.warning(f"[ODOO-API] No PDF attachment matched invoice {invoice_number}")
             return None
 
         # Download content
@@ -434,6 +491,94 @@ class OdooAPIClient:
         except Exception as e:
             logger.warning(f"[ODOO-API] Could not get/generate access_token for invoice {invoice_id}: {e}")
             return None
+
+    def render_portal_invoice_pdf(
+        self,
+        invoice_id: int,
+        invoice_number: str,
+        subfolder: str = None,
+    ) -> Optional[str]:
+        """Render the main Antelope invoice PDF via the Odoo portal.
+
+        Mirrors the exact request the browser makes when the user clicks
+        "Télécharger" on /my/invoices/<id>: an unauthenticated GET with just
+        the per-invoice access_token plus browser-y headers. Antelope's
+        Odoo 19 returns a single merged PDF for this; if it ever returns a
+        ZIP bundle (older response format), we extract the main invoice PDF
+        from it.
+        """
+        import requests as http_requests
+
+        access_token = self.ensure_invoice_access_token(invoice_id)
+        if not access_token:
+            logger.warning(f"[ODOO-API] No access_token for invoice {invoice_id}, cannot render portal PDF")
+            return None
+
+        url = f"{self.url}/my/invoices/{invoice_id}"
+        params = {
+            'access_token': access_token,
+            'report_type': 'pdf',
+            'download': 'true',
+        }
+        headers = {
+            'User-Agent': (
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 '
+                '(KHTML, like Gecko) Version/17.0 Safari/605.1.15'
+            ),
+            'Accept': 'application/pdf,*/*;q=0.8',
+            'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8',
+            'Referer': f"{self.url}/my/invoices/{invoice_id}?access_token={access_token}",
+        }
+
+        try:
+            response = http_requests.get(
+                url, params=params, headers=headers, timeout=60, allow_redirects=True
+            )
+        except Exception as e:
+            logger.warning(f"[ODOO-API] Portal PDF request failed for invoice {invoice_id}: {e}")
+            return None
+
+        if response.status_code != 200:
+            logger.warning(
+                f"[ODOO-API] Portal PDF returned HTTP {response.status_code} for invoice {invoice_id} "
+                f"(final URL: {response.url})"
+            )
+            return None
+
+        content = response.content
+        content_type = response.headers.get('Content-Type', '').lower()
+
+        if content.startswith(b'%PDF'):
+            pdf_bytes = content
+        elif content.startswith(b'PK\x03\x04'):
+            pdf_bytes = _extract_main_pdf_from_zip(content, invoice_number)
+            if not pdf_bytes:
+                logger.warning(
+                    f"[ODOO-API] ZIP bundle from portal for invoice {invoice_id} "
+                    f"({len(content)} bytes) had no main invoice PDF inside"
+                )
+                return None
+            logger.info(
+                f"[ODOO-API] Extracted main invoice PDF from portal ZIP bundle "
+                f"for {invoice_number} ({len(pdf_bytes)} of {len(content)} bytes)"
+            )
+        else:
+            logger.warning(
+                f"[ODOO-API] Portal did not return a PDF or ZIP for invoice {invoice_id} "
+                f"(content-type='{content_type}', size={len(content)}, "
+                f"head={content[:16]!r})"
+            )
+            return None
+
+        if subfolder:
+            save_dir = PDF_DIR / subfolder / invoice_number
+        else:
+            save_dir = PDF_DIR / invoice_number
+        save_dir.mkdir(parents=True, exist_ok=True)
+        save_path = save_dir / f"{invoice_number}.pdf"
+        save_path.write_bytes(pdf_bytes)
+        logger.info(f"[ODOO-API] Saved portal-rendered PDF for {invoice_number} ({len(pdf_bytes)} bytes)")
+        return str(save_path)
 
     def _log_payment_html_diagnostics(self, page_html: str, invoice_id: int) -> None:
         """Dump structured info about the o_payment_form contents so we can
@@ -866,6 +1011,198 @@ class OdooAPIClient:
             logger.error(f"[ODOO-API] Payment transaction creation failed for invoice {invoice_id}: {e}")
             return None
 
+    def get_overdue_payment_link(self, app_return_url: str = None) -> Optional[Dict[str, Any]]:
+        """Create a group payment transaction for all overdue invoices and
+        return the PayZen redirect form.
+
+        Mirrors the browser flow on /my/invoices/overdue: Odoo aggregates the
+        logged-in partner's overdue invoices into a single account.payment.group
+        when that page is rendered, exposes the form data via data-attributes
+        (data-transaction-route="/invoice/transaction/overdue",
+        data-payment-reference, data-amount, data-provider-id,
+        data-payment-option-id), and the "Payer" button posts a strict-whitelist
+        JSON-RPC payload to that route.
+
+        Returns dict with 'redirect_form_html' on success, or None on failure.
+        """
+        import requests as http_requests
+        import re
+
+        try:
+            # Step 1: Authenticate to Odoo web session
+            session = http_requests.Session()
+            auth_response = session.post(
+                f'{self.url}/web/session/authenticate',
+                json={
+                    'jsonrpc': '2.0',
+                    'method': 'call',
+                    'params': {
+                        'db': self.db,
+                        'login': self.username,
+                        'password': self.password,
+                    }
+                },
+                headers={'Content-Type': 'application/json'},
+                timeout=30,
+            )
+
+            if auth_response.status_code != 200:
+                logger.error(f"[ODOO-API] Group pay: web auth failed HTTP {auth_response.status_code}")
+                return None
+
+            auth_data = auth_response.json()
+            if auth_data.get('error'):
+                logger.error(f"[ODOO-API] Group pay: web auth error: {auth_data['error']}")
+                return None
+
+            # Step 2: Fetch /my/invoices/overdue to harvest form data.
+            # Visiting this page server-side creates an account.payment.group
+            # covering every overdue residual for the logged-in partner.
+            overdue_url = f"{self.url}/my/invoices/overdue"
+            page_response = session.get(overdue_url, timeout=30)
+            if page_response.status_code != 200:
+                logger.error(f"[ODOO-API] Group pay: overdue page returned HTTP {page_response.status_code}")
+                return None
+
+            page_html = page_response.text
+
+            # CSRF token from the page's `odoo = { csrf_token: "..." }` snippet
+            csrf_token = None
+            m = re.search(r'csrf_token\s*:\s*["\']([^"\']+)["\']', page_html)
+            if m:
+                csrf_token = m.group(1)
+
+            # Extract form data-attributes
+            provider_id = None
+            payment_method_id = None
+            amount = None
+            payment_reference = None
+            transaction_route = "/invoice/transaction/overdue"
+            landing_route = "/my/invoices/"
+
+            m = re.search(r'data-provider-id=["\'](\d+)["\']', page_html)
+            if m:
+                provider_id = int(m.group(1))
+
+            for pattern in (
+                r'data-payment-option-id=["\'](\d+)["\']',
+                r'id=["\']o_payment_method_(\d+)["\']',
+                r'data-payment-method-id=["\'](\d+)["\']',
+            ):
+                m = re.search(pattern, page_html)
+                if m:
+                    payment_method_id = int(m.group(1))
+                    break
+
+            m = re.search(r'data-amount=["\']([0-9.]+)["\']', page_html)
+            if m:
+                amount = float(m.group(1))
+
+            m = re.search(r'data-payment-reference=["\']([^"\']+)["\']', page_html)
+            if m:
+                payment_reference = m.group(1)
+
+            m = re.search(r'data-transaction-route=["\']([^"\']+)["\']', page_html)
+            if m:
+                transaction_route = m.group(1)
+
+            m = re.search(r'data-landing-route=["\']([^"\']+)["\']', page_html)
+            if m:
+                landing_route = m.group(1)
+
+            logger.info(
+                f"[ODOO-API] Group pay scrape: ref={payment_reference!r}, amount={amount}, "
+                f"provider_id={provider_id}, payment_method_id={payment_method_id}, "
+                f"route={transaction_route}, csrf={'set' if csrf_token else 'MISSING'}"
+            )
+
+            if not provider_id or amount is None or not payment_reference:
+                # Most common cause: no overdue invoices for this partner, so
+                # the page rendered an empty state without the o_payment_form.
+                form_present = '<form' in page_html and 'o_payment_form' in page_html
+                logger.warning(
+                    f"[ODOO-API] Group pay: o_payment_form not fully populated "
+                    f"(form_present={form_present}). No overdue invoices to pay?"
+                )
+                return None
+
+            if amount <= 0:
+                logger.warning(f"[ODOO-API] Group pay: amount {amount} is non-positive, nothing to pay")
+                return None
+
+            if app_return_url:
+                landing_route = app_return_url
+                logger.info(f"[ODOO-API] Group pay: overriding landing_route to {app_return_url}")
+
+            # Step 3: POST the strict-whitelist JSON-RPC payload
+            # /invoice/transaction/overdue rejects access_token, currency_id,
+            # payment_option_id, partner_id — only the keys below survive.
+            tx_params = {
+                'payment_reference': payment_reference,
+                'flow': 'redirect',
+                'tokenization_requested': False,
+                'landing_route': landing_route,
+                'amount': amount,
+                'provider_id': provider_id,
+                'payment_method_id': payment_method_id,
+                'token_id': None,
+            }
+            if csrf_token:
+                tx_params['csrf_token'] = csrf_token
+
+            tx_response = session.post(
+                f'{self.url}{transaction_route}',
+                json={
+                    'jsonrpc': '2.0',
+                    'method': 'call',
+                    'params': tx_params,
+                    'id': 1,
+                },
+                headers={'Content-Type': 'application/json'},
+                timeout=30,
+            )
+
+            if tx_response.status_code != 200:
+                logger.error(
+                    f"[ODOO-API] Group pay transaction HTTP {tx_response.status_code}: "
+                    f"{tx_response.text[:500]}"
+                )
+                return None
+
+            tx_data = tx_response.json()
+            if tx_data.get('error'):
+                error_data = tx_data['error'].get('data', {}) or {}
+                logger.error(
+                    f"[ODOO-API] Group pay error: "
+                    f"{error_data.get('message') or tx_data['error']}"
+                )
+                return None
+
+            result = tx_data.get('result', {}) or {}
+            redirect_form_html = result.get('redirect_form_html')
+            if redirect_form_html:
+                logger.info(
+                    f"[ODOO-API] Group pay redirect form ({len(redirect_form_html)} chars), "
+                    f"reference={result.get('reference')}, amount={result.get('amount')}"
+                )
+                return {
+                    'redirect_form_html': redirect_form_html,
+                    'reference': result.get('reference'),
+                    'amount': result.get('amount'),
+                    'payment_reference': payment_reference,
+                }
+
+            redirect_url = result.get('redirect_url')
+            if redirect_url:
+                return {'redirect_url': redirect_url, 'payment_reference': payment_reference}
+
+            logger.warning(f"[ODOO-API] Group pay: no redirect data in result keys={list(result.keys())}")
+            return None
+
+        except Exception as e:
+            logger.error(f"[ODOO-API] Group pay failed: {e}")
+            return None
+
     @staticmethod
     def _parse_date(date_val) -> Optional[date]:
         """Parse date from Odoo format."""
@@ -1089,7 +1426,11 @@ class OdooAPIClient:
             'in_payment': 'paid',      # Odoo portal treats in_payment as paid
             'not_paid': 'unpaid',
             'partial': 'partial',
-            'reversed': 'reversed',
+            # An invoice fully offset by a credit note (avoir) — the customer
+            # owes nothing and Odoo's portal shows it as "Payé". Treat it as
+            # settled; its matching RDHL credit note is subtracted separately in
+            # the accounting totals, so the pair nets to zero.
+            'reversed': 'paid',
             'blocked': 'unpaid',       # Odoo 18: invoice flagged uncollectable
             'invoicing_legacy': 'unpaid',
         }
@@ -1279,6 +1620,18 @@ class AsyncOdooAPIClient:
         return await self._loop.run_in_executor(
             None,
             lambda: self._client.download_invoice_pdf(*args, **kwargs)
+        )
+
+    async def render_portal_invoice_pdf(self, *args, **kwargs) -> Optional[str]:
+        return await self._loop.run_in_executor(
+            None,
+            lambda: self._client.render_portal_invoice_pdf(*args, **kwargs)
+        )
+
+    async def get_overdue_payment_link(self, *args, **kwargs) -> Optional[Dict[str, Any]]:
+        return await self._loop.run_in_executor(
+            None,
+            lambda: self._client.get_overdue_payment_link(*args, **kwargs)
         )
 
     async def download_all_attachments(self, *args, **kwargs) -> Dict[str, str]:

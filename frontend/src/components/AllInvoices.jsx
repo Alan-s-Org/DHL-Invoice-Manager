@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams, useNavigate } from 'react-router-dom'
-import { getFretPdfUrl, getFddqPdfUrl, getPaymentUrl, refreshPaymentStatus } from '../api'
+import { getFretPdfUrl, getFddqPdfUrl, getPaymentUrl, getOverduePaymentUrl, refreshPaymentStatus } from '../api'
+import { isOverdue } from '../lib/utils'
 import PdfViewerModal from './PdfViewerModal'
 import AWBLink from './AWBLink'
 
@@ -30,6 +31,7 @@ function AllInvoices() {
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
   const [showFilters, setShowFilters] = useState(false)
   const [paymentLoading, setPaymentLoading] = useState(null) // Track which invoice is loading
+  const [groupPayLoading, setGroupPayLoading] = useState(false)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
 
@@ -49,6 +51,29 @@ function AllInvoices() {
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [queryClient])
+
+  const handleGroupPay = async () => {
+    if (!confirm('Payer toutes les factures en retard sur Odoo en une fois ?')) return
+    setGroupPayLoading(true)
+    try {
+      const result = await getOverduePaymentUrl()
+      if (result.redirect_form_html) {
+        const div = document.createElement('div')
+        div.innerHTML = result.redirect_form_html
+        document.body.appendChild(div)
+        const form = div.querySelector('form')
+        if (form) form.submit()
+      } else if (result.payment_url) {
+        window.location.href = result.payment_url
+      } else {
+        alert('Impossible de récupérer le lien de paiement groupé')
+        setGroupPayLoading(false)
+      }
+    } catch (e) {
+      alert('Erreur: ' + e.message)
+      setGroupPayLoading(false)
+    }
+  }
 
   const handlePay = async (invoice) => {
     setPaymentLoading(invoice.id)
@@ -100,7 +125,10 @@ function AllInvoices() {
 
   const formatDate = (dateStr) => {
     if (!dateStr) return '-'
-    return new Date(dateStr).toLocaleDateString('fr-FR')
+    // Date-only strings (YYYY-MM-DD) parse as UTC midnight, which shifts the
+    // day back in negative-offset timezones (St Barth = UTC-4). Parse as local.
+    const s = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
+    return new Date(s).toLocaleDateString('fr-FR')
   }
 
   const handleFilterChange = (key, value) => {
@@ -163,6 +191,24 @@ function AllInvoices() {
       <div className="flex items-center justify-between">
         <h2 className="text-lg md:text-xl font-semibold no-print">Toutes les Factures</h2>
         <div className="flex items-center gap-2">
+          {totals.unpaid > 0 && (
+            <button
+              onClick={handleGroupPay}
+              disabled={groupPayLoading}
+              className="no-print btn-pay text-sm flex items-center gap-1.5 disabled:opacity-50"
+              title="Payer toutes les factures en retard sur Odoo en une seule transaction"
+            >
+              {groupPayLoading ? (
+                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+                </svg>
+              )}
+              <span className="hidden md:inline">{groupPayLoading ? 'Chargement...' : 'Payer en retard'}</span>
+              <span className="md:hidden">{groupPayLoading ? '...' : 'Payer'}</span>
+            </button>
+          )}
           <button
             onClick={() => window.print()}
             className="no-print inline-flex items-center gap-1.5 px-3 py-2 text-sm text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
@@ -464,7 +510,7 @@ function AllInvoices() {
                     <td className="text-gray-600 whitespace-nowrap">
                       {invoice.due_date ? (
                         <span className={
-                          new Date(invoice.due_date) < new Date() && invoice.status !== 'paid'
+                          isOverdue(invoice.due_date) && invoice.status !== 'paid'
                             ? 'text-red-600 font-medium'
                             : ''
                         }>

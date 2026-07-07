@@ -83,7 +83,10 @@ function FddqInvoiceDetail() {
 
   const formatDate = (dateStr) => {
     if (!dateStr) return '-'
-    return new Date(dateStr).toLocaleDateString('fr-FR')
+    // Date-only strings (YYYY-MM-DD) parse as UTC midnight, which shifts the
+    // day back in negative-offset timezones (St Barth = UTC-4). Parse as local.
+    const s = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
+    return new Date(s).toLocaleDateString('fr-FR')
   }
 
   const openPdf = (url, title) => {

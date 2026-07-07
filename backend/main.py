@@ -2038,6 +2038,41 @@ def update_fddq_invoice(invoice_id: int, data: FddqUpdateRequest, db: Session = 
     }
 
 
+async def _resolve_landing_route(request: Request, query: str) -> Optional[str]:
+    """Resolve the absolute URL PayZen → Odoo → our app should redirect to.
+
+    Priority:
+    1. `landing_route` in the request's JSON body — the browser always knows
+       its own origin, so this is the most reliable source.
+    2. APP_BASE_URL env var — deterministic, useful when the body is missing
+       (e.g. direct API calls, mobile webview without JS).
+    3. Request's Origin / Referer header — last-resort browser fallback.
+    Returns None when none of the above is available; Odoo then keeps its
+    default landing_route ("/my/invoices/").
+    """
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = None
+    if isinstance(payload, dict):
+        explicit = (payload.get("landing_route") or "").strip()
+        if explicit:
+            return explicit
+
+    env_base = os.getenv("APP_BASE_URL", "").strip().rstrip("/")
+    if env_base:
+        return f"{env_base}/payment-return?{query}"
+
+    origin = request.headers.get('origin') or request.headers.get('referer', '')
+    if origin:
+        from urllib.parse import urlparse
+        parsed = urlparse(origin)
+        if parsed.scheme and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}/payment-return?{query}"
+
+    return None
+
+
 @app.post("/api/invoices/{invoice_type}/{invoice_id}/payment-url")
 async def get_payment_url(
     invoice_type: str,
@@ -2105,16 +2140,15 @@ async def get_payment_url(
     if not odoo_username or not odoo_password:
         raise HTTPException(status_code=500, detail="Odoo credentials not configured")
 
-    # Build return URL so PayZen redirects back to our app
-    origin = request.headers.get('origin') or request.headers.get('referer', '')
-    if origin:
-        # Strip path from referer to get base URL
-        from urllib.parse import urlparse
-        parsed = urlparse(origin)
-        app_base = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme else origin.split('/')[0]
+    # Build return URL so PayZen → Odoo redirects back to our app's
+    # payment-return page, which polls Odoo for the new status and confirms.
+    app_return_url = await _resolve_landing_route(
+        request, f"type={invoice_type}&id={invoice_id}"
+    )
+    if app_return_url:
+        logger.info(f"[PAYMENT] Will request landing_route={app_return_url}")
     else:
-        app_base = ''
-    app_return_url = f"{app_base}/payment-return?type={invoice_type}&id={invoice_id}" if app_base else None
+        logger.warning(f"[PAYMENT] No landing_route in body / APP_BASE_URL / Referer — falling back to Odoo's default")
 
     # Connect to Odoo and create payment transaction
     try:
@@ -2172,6 +2206,88 @@ def _build_portal_fallback_url(client, odoo_url: str, invoice) -> str:
     if access_token:
         fallback_url += f"?access_token={access_token}"
     return fallback_url
+
+
+@app.post("/api/invoices/overdue/payment-url")
+async def get_overdue_group_payment_url(
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """Create a PayZen group payment for every overdue invoice on the
+    logged-in partner's Odoo account.
+
+    Mirrors clicking "Payer" on /my/invoices/overdue: Odoo aggregates the
+    partner's overdue residuals into an account.payment.group server-side and
+    returns a PayZen redirect form. The frontend auto-submits the form, exactly
+    like single-invoice pay.
+    """
+    from .odoo_api_client import OdooAPIClient
+
+    logger.info(f"[PAYMENT] Group pay: getting overdue payment URL")
+
+    odoo_url = None
+    odoo_username = None
+    odoo_password = None
+
+    if is_multi_tenant_mode():
+        user = get_current_user(request)
+        if user and user.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_url = user.odoo_url
+            odoo_username = user.odoo_username
+            odoo_password = decrypt_credential(user.odoo_password_encrypted)
+        else:
+            raise HTTPException(status_code=401, detail="Authentication required")
+    else:
+        odoo_url = os.getenv("ODOO_URL", "https://dhl.antelopesbh.fr")
+        odoo_username = os.getenv("ODOO_USER")
+        odoo_password = os.getenv("ODOO_PASSWORD")
+
+    if not odoo_username or not odoo_password:
+        raise HTTPException(status_code=500, detail="Odoo credentials not configured")
+
+    app_return_url = await _resolve_landing_route(request, "type=overdue")
+    if app_return_url:
+        logger.info(f"[PAYMENT] Group pay will request landing_route={app_return_url}")
+    else:
+        logger.warning(f"[PAYMENT] Group pay: no landing_route in body / APP_BASE_URL / Referer")
+
+    try:
+        client = OdooAPIClient(
+            url=odoo_url,
+            username=odoo_username,
+            password=odoo_password,
+        )
+        client.authenticate()
+
+        result = client.get_overdue_payment_link(app_return_url=app_return_url)
+
+        if result and result.get('redirect_form_html'):
+            logger.info(f"[PAYMENT] Group pay: got PayZen redirect form for {result.get('payment_reference')}")
+            return {
+                "redirect_form_html": result['redirect_form_html'],
+                "payment_reference": result.get('payment_reference'),
+                "amount": result.get('amount'),
+            }
+
+        if result and result.get('redirect_url'):
+            return {
+                "payment_url": result['redirect_url'],
+                "payment_reference": result.get('payment_reference'),
+            }
+
+        # No PayZen form back — usually means no overdue invoices, or Odoo
+        # didn't render the o_payment_form for this partner.
+        raise HTTPException(
+            status_code=404,
+            detail="Aucune facture en retard à payer sur Odoo",
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[PAYMENT] Group pay failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Erreur paiement groupé: {e}")
 
 
 @app.post("/api/invoices/refresh-payment-status")
@@ -2953,42 +3069,131 @@ async def resync_all_fddq_documents(
 
 # ============== PDF Download Endpoints ==============
 
+def _pdf_path_looks_like_main_invoice(pdf_path: Optional[str], invoice_number: str) -> bool:
+    """Heuristic: does the stored pdf_path actually point to the main invoice?
+
+    A previous bug picked any PDF attachment (e.g. customs declaration) as the
+    main invoice and cached its path. This catches those entries by filename so
+    the endpoint can re-render the real invoice from Odoo's portal report.
+    """
+    if not pdf_path:
+        return False
+    name = Path(pdf_path).name.lower()
+    inv_lower = invoice_number.lower()
+    inv_normalized = inv_lower.replace('-', '').replace('_', '').replace(' ', '')
+    if inv_lower in name:
+        return True
+    if inv_normalized in name.replace('-', '').replace('_', '').replace(' ', ''):
+        return True
+    from .api_sync import _ATTACHMENT_FILENAME_HINTS
+    if any(kw in name for kw in _ATTACHMENT_FILENAME_HINTS):
+        return False
+    return True
+
+
+def _fetch_invoice_pdf_on_demand(inv, subfolder: str, request: Request, db: Session) -> Optional[Path]:
+    """Recovery path: render the invoice PDF from Odoo and persist the path.
+
+    Normal sync writes the proper PDF to disk via the portal report. This is
+    only triggered by the view endpoint when the on-disk file is missing or
+    the cached path is suspicious — e.g. the user deleted the file or the row
+    predates the portal-render sync.
+    """
+    if not getattr(inv, 'odoo_id', None):
+        return None
+
+    odoo_url = None
+    odoo_username = None
+    odoo_password = None
+
+    if is_multi_tenant_mode():
+        owner = None
+        if getattr(inv, 'user_id', None):
+            owner = db.query(User).filter(User.id == inv.user_id).first()
+        if not owner:
+            owner = get_current_user(request)
+        if owner and owner.odoo_password_encrypted:
+            from .crypto import decrypt_credential
+            odoo_url = owner.odoo_url
+            odoo_username = owner.odoo_username
+            odoo_password = decrypt_credential(owner.odoo_password_encrypted)
+    else:
+        odoo_url = os.getenv("ODOO_URL")
+        odoo_username = os.getenv("ODOO_USER")
+        odoo_password = os.getenv("ODOO_PASSWORD")
+
+    if not odoo_username or not odoo_password:
+        return None
+
+    try:
+        from .odoo_api_client import OdooAPIClient
+        client = OdooAPIClient(url=odoo_url, username=odoo_username, password=odoo_password)
+        client.authenticate()
+
+        saved_path = client.render_portal_invoice_pdf(
+            inv.odoo_id, inv.invoice_number, subfolder=subfolder
+        )
+
+        if not saved_path:
+            # Last resort: try a strict attachment match (no "first PDF"
+            # fallback — that's how we wrongly served declarations before).
+            saved_path = client.download_invoice_pdf(
+                inv.odoo_id, inv.invoice_number, subfolder=subfolder
+            )
+
+        if not saved_path:
+            return None
+
+        inv.pdf_path = saved_path
+        db.commit()
+        logger.info(f"[PDF] On-demand fetched {inv.invoice_number} -> {saved_path}")
+        return Path(saved_path)
+    except Exception as e:
+        logger.warning(f"[PDF] On-demand fetch failed for {inv.invoice_number}: {e}")
+        return None
+
+
+def _serve_invoice_pdf(inv, subfolder: str, request: Request, db: Session) -> FileResponse:
+    # Sync writes the proper Antelope invoice PDF to disk for each invoice via
+    # the Odoo portal report. Serve straight from disk when we have it. Only
+    # fall back to an on-demand render when the file is missing (e.g. user
+    # deleted it, or the row predates the portal-render sync).
+    if inv.pdf_path and _pdf_path_looks_like_main_invoice(inv.pdf_path, inv.invoice_number):
+        cached = Path(inv.pdf_path)
+        if cached.exists():
+            return FileResponse(
+                cached,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
+            )
+
+    fresh = _fetch_invoice_pdf_on_demand(inv, subfolder, request, db)
+    if fresh and fresh.exists():
+        return FileResponse(
+            fresh,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
+        )
+
+    raise HTTPException(status_code=404, detail="PDF not found")
+
+
 @app.get("/api/pdf/fret/{invoice_id}")
-def download_fret_pdf(invoice_id: int, db: Session = Depends(get_db)):
+def download_fret_pdf(invoice_id: int, request: Request, db: Session = Depends(get_db)):
     """Download FRET invoice PDF."""
     inv = db.query(FretInvoice).filter(FretInvoice.id == invoice_id).first()
-
-    if not inv or not inv.pdf_path:
+    if not inv:
         raise HTTPException(status_code=404, detail="PDF not found")
-
-    path = Path(inv.pdf_path)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="PDF file not found")
-
-    return FileResponse(
-        path,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
-    )
+    return _serve_invoice_pdf(inv, "fret", request, db)
 
 
 @app.get("/api/pdf/fddq/{invoice_id}")
-def download_fddq_pdf(invoice_id: int, db: Session = Depends(get_db)):
+def download_fddq_pdf(invoice_id: int, request: Request, db: Session = Depends(get_db)):
     """Download FDDQ invoice PDF."""
     inv = db.query(FddqInvoice).filter(FddqInvoice.id == invoice_id).first()
-
-    if not inv or not inv.pdf_path:
+    if not inv:
         raise HTTPException(status_code=404, detail="PDF not found")
-
-    path = Path(inv.pdf_path)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="PDF file not found")
-
-    return FileResponse(
-        path,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f"inline; filename=\"{inv.invoice_number}.pdf\""}
-    )
+    return _serve_invoice_pdf(inv, "fddq", request, db)
 
 
 @app.get("/api/pdf/document/{document_id}")

@@ -56,7 +56,8 @@ function NotesSection({ invoiceType, invoiceId }) {
 
   const formatDate = (dateStr) => {
     if (!dateStr) return ''
-    const date = new Date(dateStr)
+    const s = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
+    const date = new Date(s)
     return date.toLocaleDateString('fr-FR') + ' ' + date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
   }
 

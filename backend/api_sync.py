@@ -3,14 +3,75 @@ API-based sync module using Odoo XML-RPC API.
 """
 import asyncio
 import logging
+import os
+import re
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Dict, Any, Optional, List
+
+from sqlalchemy import or_
 
 from .odoo_api_client import AsyncOdooAPIClient
 from .sync_manager import sync_manager
 
 logger = logging.getLogger("api-sync")
+
+
+_ATTACHMENT_FILENAME_HINTS = ("declaration", "bordereau", "ddq", "awb", "_ob", "_ib")
+
+# How far back the incremental sync re-scans, relative to the newest invoice
+# date already in our DB. A 1-day buffer misses invoices that are *created*
+# in Odoo after newer-dated ones (e.g. credit notes dated today push the
+# watermark forward, then a backdated DHL invoice posted later falls behind
+# it and is never fetched). Re-scanning a wide window is cheap because
+# already-synced invoices are skipped, and it also refreshes their payment
+# status. Override with SYNC_LOOKBACK_DAYS if needed.
+SYNC_LOOKBACK_DAYS = int(os.getenv("SYNC_LOOKBACK_DAYS", "90"))
+
+
+_AWB_10_DIGITS = re.compile(r'(?<!\d)(\d{10})(?!\d)')
+
+
+def _extract_awb_from_document_names(doc_names: List[str]) -> Optional[str]:
+    """Pull the 10-digit AWB out of FDDQ attachment filenames.
+
+    Antelope's rendered invoice lays AWB out in a column (header row + value
+    row) that the text-based AWB regex can't follow, but the attachments are
+    named like ``1722971445_AWB.pdf`` / ``1722971445_invoices.pdf`` — the AWB
+    is right there in the filename. Prefer the AWB document, then any name with
+    a standalone 10-digit number.
+    """
+    awb_docs = [n for n in doc_names if n and 'awb' in n.lower()]
+    ordered = awb_docs + [n for n in doc_names if n and n not in awb_docs]
+    for name in ordered:
+        m = _AWB_10_DIGITS.search(name)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _needs_main_invoice_pdf(pdf_path: Optional[str], invoice_number: str) -> bool:
+    """True when we should (re-)render the main invoice PDF for this row.
+
+    Triggers when pdf_path is unset, the file was deleted from disk, or the
+    cached filename looks like a supplementary attachment (customs declaration,
+    AWB, OB/IB) — a residue of earlier matchers that wrote the wrong content
+    under the main-invoice slot.
+    """
+    if not pdf_path:
+        return True
+    p = Path(pdf_path)
+    if not p.exists():
+        return True
+    name = p.name.lower()
+    inv_lower = invoice_number.lower()
+    if inv_lower in name:
+        return False
+    inv_norm = inv_lower.replace('-', '').replace('_', '').replace(' ', '')
+    if inv_norm in name.replace('-', '').replace('_', '').replace(' ', ''):
+        return False
+    return any(kw in name for kw in _ATTACHMENT_FILENAME_HINTS)
 
 
 async def api_sync_invoices(
@@ -97,13 +158,15 @@ async def api_sync_invoices(
                     FddqInvoice.user_id == user_id if user_id else True
                 ).order_by(FddqInvoice.invoice_date.desc()).first()
 
-                # Use separate since_dates for each type
+                # Use separate since_dates for each type. Re-scan a wide
+                # window so invoices posted out of date order (backdated) are
+                # still caught and their payment status refreshed.
                 if latest_fret and latest_fret[0]:
-                    fret_since_date = latest_fret[0] - timedelta(days=1)
+                    fret_since_date = latest_fret[0] - timedelta(days=SYNC_LOOKBACK_DAYS)
                     logger.info(f"[API-SYNC] FRET incremental sync from {fret_since_date}")
 
                 if latest_fddq and latest_fddq[0]:
-                    fddq_since_date = latest_fddq[0] - timedelta(days=1)
+                    fddq_since_date = latest_fddq[0] - timedelta(days=SYNC_LOOKBACK_DAYS)
                     logger.info(f"[API-SYNC] FDDQ incremental sync from {fddq_since_date}")
 
             # Fetch FRET invoices
@@ -176,36 +239,46 @@ async def api_sync_invoices(
                             FretDocument.fret_invoice_id == existing.id
                         ).first() is not None
 
-                        if not existing.pdf_path or not has_documents:
-                            # Download all attachments (invoice + OB/IB)
+                        needs_main_pdf = _needs_main_invoice_pdf(existing.pdf_path, existing.invoice_number)
+
+                        if needs_main_pdf or not has_documents:
+                            if needs_main_pdf:
+                                rendered = await client.render_portal_invoice_pdf(
+                                    inv_data["odoo_id"],
+                                    inv_data["invoice_number"],
+                                    subfolder="fret",
+                                )
+                                if rendered:
+                                    existing.pdf_path = rendered
+                                    stats["pdfs_downloaded"] += 1
+                                else:
+                                    logger.warning(f"[API-SYNC] Portal render failed for FRET {inv_data['invoice_number']}")
+
+                            # Download supplementary attachments (OB/IB, customs docs)
                             attachments = await client.download_all_attachments(
                                 inv_data["odoo_id"],
                                 inv_data["invoice_number"],
                                 subfolder="fret"
                             )
 
+                            main_attachment_name = pick_main_invoice_pdf(attachments, inv_data["invoice_number"])
                             for name, path in attachments.items():
-                                # Main invoice PDF (Antelope)
-                                if 'antelope' in name.lower() or inv_data["invoice_number"].lower() in name.lower():
-                                    if not existing.pdf_path:
-                                        existing.pdf_path = path
-                                        stats["pdfs_downloaded"] += 1
-                                else:
-                                    # OB/IB document
-                                    doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
-                                    existing_doc = db.query(FretDocument).filter(
-                                        FretDocument.fret_invoice_id == existing.id,
-                                        FretDocument.document_name == name
-                                    ).first()
-                                    if not existing_doc:
-                                        doc = FretDocument(
-                                            fret_invoice_id=existing.id,
-                                            document_name=name,
-                                            document_type=doc_type,
-                                            pdf_path=path,
-                                        )
-                                        db.add(doc)
-                                        stats["pdfs_downloaded"] += 1
+                                if name == main_attachment_name:
+                                    continue
+                                doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
+                                existing_doc = db.query(FretDocument).filter(
+                                    FretDocument.fret_invoice_id == existing.id,
+                                    FretDocument.document_name == name
+                                ).first()
+                                if not existing_doc:
+                                    doc = FretDocument(
+                                        fret_invoice_id=existing.id,
+                                        document_name=name,
+                                        document_type=doc_type,
+                                        pdf_path=path,
+                                    )
+                                    db.add(doc)
+                                    stats["pdfs_downloaded"] += 1
 
                             stats["fret_updated"] += 1
                         else:
@@ -235,29 +308,38 @@ async def api_sync_invoices(
                         db.add(fret)
                         db.flush()  # Get ID for documents
 
-                        # Download all attachments (invoice + OB/IB)
+                        # Render the main Antelope invoice via the Odoo portal report
+                        rendered = await client.render_portal_invoice_pdf(
+                            inv_data["odoo_id"],
+                            inv_data["invoice_number"],
+                            subfolder="fret",
+                        )
+                        if rendered:
+                            fret.pdf_path = rendered
+                            stats["pdfs_downloaded"] += 1
+                        else:
+                            logger.warning(f"[API-SYNC] Portal render failed for FRET {inv_data['invoice_number']}")
+
+                        # Download supplementary attachments (OB/IB, customs docs)
                         attachments = await client.download_all_attachments(
                             inv_data["odoo_id"],
                             inv_data["invoice_number"],
                             subfolder="fret"
                         )
 
+                        main_attachment_name = pick_main_invoice_pdf(attachments, inv_data["invoice_number"])
                         for name, path in attachments.items():
-                            # Main invoice PDF (Antelope)
-                            if 'antelope' in name.lower() or inv_data["invoice_number"].lower() in name.lower():
-                                fret.pdf_path = path
-                                stats["pdfs_downloaded"] += 1
-                            else:
-                                # OB/IB document
-                                doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
-                                doc = FretDocument(
-                                    fret_invoice_id=fret.id,
-                                    document_name=name,
-                                    document_type=doc_type,
-                                    pdf_path=path,
-                                )
-                                db.add(doc)
-                                stats["pdfs_downloaded"] += 1
+                            if name == main_attachment_name:
+                                continue
+                            doc_type = "OB" if "OB" in name.upper() else ("IB" if "IB" in name.upper() else "other")
+                            doc = FretDocument(
+                                fret_invoice_id=fret.id,
+                                document_name=name,
+                                document_type=doc_type,
+                                pdf_path=path,
+                            )
+                            db.add(doc)
+                            stats["pdfs_downloaded"] += 1
 
                         # Parse Antelope PDF to extract exchange rate
                         if fret.pdf_path:
@@ -328,39 +410,46 @@ async def api_sync_invoices(
                         if inv_data.get("amount"):
                             existing.amount = inv_data["amount"]
 
-                        if not existing.pdf_path or not existing.awb_number:
-                            # Download all attachments
+                        needs_main_pdf = _needs_main_invoice_pdf(existing.pdf_path, existing.invoice_number)
+
+                        if needs_main_pdf or not existing.awb_number:
+                            if needs_main_pdf:
+                                rendered = await client.render_portal_invoice_pdf(
+                                    inv_data["odoo_id"],
+                                    inv_data["invoice_number"],
+                                    subfolder="fddq",
+                                )
+                                if rendered:
+                                    existing.pdf_path = rendered
+                                    fddq_to_parse.append(existing)
+                                    stats["pdfs_downloaded"] += 1
+                                else:
+                                    logger.warning(f"[API-SYNC] Portal render failed for FDDQ {inv_data['invoice_number']}")
+
+                            # Download supplementary attachments (declaration, AWB, etc.)
                             attachments = await client.download_all_attachments(
                                 inv_data["odoo_id"],
                                 inv_data["invoice_number"],
                                 subfolder="fddq"
                             )
 
-                            # Find main invoice PDF
+                            main_attachment_name = pick_main_invoice_pdf(attachments, inv_data["invoice_number"])
                             for name, path in attachments.items():
-                                if inv_data["invoice_number"].lower() in name.lower():
-                                    existing.pdf_path = path
-                                    fddq_to_parse.append(existing)
-                                    stats["pdfs_downloaded"] += 1
-                                    break
-
-                            # Store other documents
-                            for name, path in attachments.items():
-                                if inv_data["invoice_number"].lower() not in name.lower():
-                                    # Create document record
-                                    doc_type = _detect_document_type(name)
-                                    existing_doc = db.query(FddqDocument).filter(
-                                        FddqDocument.fddq_invoice_id == existing.id,
-                                        FddqDocument.document_name == name
-                                    ).first()
-                                    if not existing_doc:
-                                        doc = FddqDocument(
-                                            fddq_invoice_id=existing.id,
-                                            document_name=name,
-                                            document_type=doc_type,
-                                            pdf_path=path,
-                                        )
-                                        db.add(doc)
+                                if name == main_attachment_name:
+                                    continue
+                                doc_type = _detect_document_type(name)
+                                existing_doc = db.query(FddqDocument).filter(
+                                    FddqDocument.fddq_invoice_id == existing.id,
+                                    FddqDocument.document_name == name
+                                ).first()
+                                if not existing_doc:
+                                    doc = FddqDocument(
+                                        fddq_invoice_id=existing.id,
+                                        document_name=name,
+                                        document_type=doc_type,
+                                        pdf_path=path,
+                                    )
+                                    db.add(doc)
 
                             stats["fddq_updated"] += 1
                         else:
@@ -380,27 +469,38 @@ async def api_sync_invoices(
                         db.add(fddq)
                         db.flush()  # Get ID
 
-                        # Download all attachments
+                        # Render the main Antelope invoice via the Odoo portal report
+                        rendered = await client.render_portal_invoice_pdf(
+                            inv_data["odoo_id"],
+                            inv_data["invoice_number"],
+                            subfolder="fddq",
+                        )
+                        if rendered:
+                            fddq.pdf_path = rendered
+                            fddq_to_parse.append(fddq)
+                            stats["pdfs_downloaded"] += 1
+                        else:
+                            logger.warning(f"[API-SYNC] Portal render failed for FDDQ {inv_data['invoice_number']}")
+
+                        # Download supplementary attachments (declaration, AWB, etc.)
                         attachments = await client.download_all_attachments(
                             inv_data["odoo_id"],
                             inv_data["invoice_number"],
                             subfolder="fddq"
                         )
 
+                        main_attachment_name = pick_main_invoice_pdf(attachments, inv_data["invoice_number"])
                         for name, path in attachments.items():
-                            if inv_data["invoice_number"].lower() in name.lower():
-                                fddq.pdf_path = path
-                                fddq_to_parse.append(fddq)
-                                stats["pdfs_downloaded"] += 1
-                            else:
-                                doc_type = _detect_document_type(name)
-                                doc = FddqDocument(
-                                    fddq_invoice_id=fddq.id,
-                                    document_name=name,
-                                    document_type=doc_type,
-                                    pdf_path=path,
-                                )
-                                db.add(doc)
+                            if name == main_attachment_name:
+                                continue
+                            doc_type = _detect_document_type(name)
+                            doc = FddqDocument(
+                                fddq_invoice_id=fddq.id,
+                                document_name=name,
+                                document_type=doc_type,
+                                pdf_path=path,
+                            )
+                            db.add(doc)
 
                         stats["fddq_new"] += 1
 
@@ -540,6 +640,32 @@ async def api_sync_invoices(
                 except Exception as e:
                     logger.warning(f"[API-SYNC] Payment status refresh failed: {e}")
 
+            # Backfill AWB from attachment filenames for FDDQs the parser
+            # couldn't read. Antelope's rendered invoice uses a column layout
+            # the AWB regex misses, but attachments (e.g. 1722971445_AWB.pdf)
+            # embed the AWB — without it the FDDQ can't match its FRET invoice.
+            fddq_missing_awb = db.query(FddqInvoice).filter(
+                or_(FddqInvoice.awb_number.is_(None), FddqInvoice.awb_number == '')
+            )
+            if user_id is not None:
+                fddq_missing_awb = fddq_missing_awb.filter(FddqInvoice.user_id == user_id)
+            fddq_missing_awb = fddq_missing_awb.all()
+
+            awb_backfilled = 0
+            for fddq in fddq_missing_awb:
+                doc_names = [
+                    d.document_name for d in db.query(FddqDocument).filter(
+                        FddqDocument.fddq_invoice_id == fddq.id
+                    ).all()
+                ]
+                awb = _extract_awb_from_document_names(doc_names)
+                if awb:
+                    fddq.awb_number = awb
+                    awb_backfilled += 1
+            if awb_backfilled:
+                db.commit()
+                logger.info(f"[API-SYNC] Backfilled AWB from document names for {awb_backfilled} FDDQ(s)")
+
             # Run matching
             phase = "matching"
             logger.info("[API-SYNC] Starting AWB matching...")
@@ -580,3 +706,31 @@ def _detect_document_type(filename: str) -> str:
         return 'IB'
     else:
         return 'OTHER'
+
+
+def pick_main_invoice_pdf(attachments: Dict[str, str], invoice_number: str) -> Optional[str]:
+    """Identify the main invoice PDF from a dict of {attachment_name: saved_path}.
+
+    Match strictly by invoice number — direct, then normalized (dashes /
+    underscores stripped) for Odoo upgrades that change the auto-generated
+    name. Never pick the first/single PDF here: attachments often contain
+    supplementary docs (customs declarations, AWBs) that look nothing like the
+    main invoice. When no match is found, the PDF endpoint falls back to
+    rendering the invoice via Odoo's portal report.
+    """
+    if not attachments:
+        return None
+
+    inv_lower = invoice_number.lower()
+    inv_normalized = inv_lower.replace('-', '').replace('_', '').replace(' ', '')
+
+    for name in attachments:
+        if inv_lower in name.lower():
+            return name
+
+    for name in attachments:
+        normalized = name.lower().replace('-', '').replace('_', '').replace(' ', '')
+        if inv_normalized in normalized:
+            return name
+
+    return None

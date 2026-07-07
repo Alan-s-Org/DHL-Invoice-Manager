@@ -11,6 +11,7 @@ from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime
 
 from .sync_manager import sync_manager
+from .api_sync import _needs_main_invoice_pdf
 
 logger = logging.getLogger("fast-sync")
 
@@ -357,13 +358,15 @@ async def fast_sync_fret(
         if details.get("partner_name"):
             fret.partner_name = details["partner_name"]
 
-        # Queue invoice PDF download only if missing
-        if not fret.pdf_path:
+        # Queue invoice PDF render only if missing/stale on disk. The portal
+        # report is the source of truth — relying on attachments wrongly picked
+        # supplementary docs (declarations, AWBs) on Antelope's upgraded Odoo.
+        if _needs_main_invoice_pdf(fret.pdf_path, fret.invoice_number):
             inv_number = fret.invoice_number
             download_tasks.append({
                 "key": f"fret:{odoo_id}",
-                "func": client.download_invoice_pdf,
-                "args": [odoo_id, inv_number]
+                "func": client.render_portal_invoice_pdf,
+                "args": [odoo_id, inv_number, "fret"]
             })
 
             # Queue document PDF downloads (only for invoices we're downloading)
@@ -656,12 +659,12 @@ async def fast_sync_fddq(
         if details.get("payment_link"):
             fddq.payment_link = details["payment_link"]
 
-        # Queue main invoice PDF download only if missing
-        if not fddq.pdf_path:
+        # Queue main invoice render only if missing/stale on disk.
+        if _needs_main_invoice_pdf(fddq.pdf_path, fddq.invoice_number):
             download_tasks.append({
                 "key": f"fddq:{odoo_id}",
-                "func": client.download_invoice_pdf,
-                "args": [odoo_id, fddq.invoice_number]
+                "func": client.render_portal_invoice_pdf,
+                "args": [odoo_id, fddq.invoice_number, "fddq"]
             })
 
         # Queue attached documents (all FDDQ documents except OB/IB which are FRET-specific)
