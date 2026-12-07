@@ -5,7 +5,7 @@ import { toast } from '../lib/feedback'
 import { Btn, CloseBtn, cx } from './ui/mk'
 
 const refresh = (queryClient) => {
-  for (const key of ['envois', 'envoi', 'home', 'parcels', 'trackedShipments']) {
+  for (const key of ['envois', 'envoi', 'envois-clients', 'home', 'parcels', 'trackedShipments']) {
     queryClient.invalidateQueries({ queryKey: [key] })
   }
 }

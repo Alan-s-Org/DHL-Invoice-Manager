@@ -182,6 +182,7 @@ function useEnvoiActions(e) {
     queryClient.invalidateQueries({ queryKey: ['tracked-shipment', id] })
     queryClient.invalidateQueries({ queryKey: ['envois'] })
     queryClient.invalidateQueries({ queryKey: ['envoi'] })
+    queryClient.invalidateQueries({ queryKey: ['envois-clients'] })
     queryClient.invalidateQueries({ queryKey: ['home'] })
   }
   const refresh = useMutation({
