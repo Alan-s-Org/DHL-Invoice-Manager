@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { login } from '../api'
 
 function LoginPage({ onLoginSuccess }) {
-  const odooUrl = 'https://dhl.antelopesbh.fr'  // Hardcoded Odoo URL
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -14,7 +13,7 @@ function LoginPage({ onLoginSuccess }) {
     setIsLoading(true)
 
     try {
-      await login({ odooUrl, username, password })
+      await login({ username, password })
       onLoginSuccess()
     } catch (err) {
       setError(err.message || 'Erreur de connexion')

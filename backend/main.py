@@ -37,8 +37,10 @@ from .sync_manager import sync_manager, SyncProgress, SyncPhase
 from .auth import (
     AuthMiddleware, is_auth_enabled, is_multi_tenant_mode,
     verify_legacy_password, create_legacy_session, validate_legacy_session,
-    invalidate_legacy_session, get_session_token, get_current_user
+    invalidate_legacy_session, get_session_token, get_current_user,
+    get_server_odoo_url, is_login_allowed,
 )
+from .tenancy import adopt_unowned_rows
 from .odoo_auth import OdooAuthService
 from .models import User, UserSession
 from pydantic import BaseModel
@@ -322,6 +324,17 @@ async def lifespan(app: FastAPI):
     # Load settings from database
     load_settings_from_db()
 
+    # Reads are filtered by user: give pre-multi-tenant rows their owner.
+    if is_multi_tenant_mode():
+        db = SessionLocal()
+        try:
+            adopt_unowned_rows(db)
+        except Exception as e:
+            db.rollback()
+            logger.warning(f"[TENANCY] Could not assign unowned rows: {e}")
+        finally:
+            db.close()
+
     # Start auto-sync scheduler
     async def auto_sync_callback():
         db = SessionLocal()
@@ -455,7 +468,10 @@ app = FastAPI(
 # CORS middleware for frontend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000", "*"],
+    # No "*": with credentials allowed, a wildcard would let any site call the
+    # API with the user's cookie. The app itself is served from the same origin.
+    allow_origins=["http://localhost:5173", "http://localhost:3000"]
+    + [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -3472,14 +3488,20 @@ async def login(request: Request, response: Response, db: Session = Depends(get_
     body = await request.json()
 
     if is_multi_tenant_mode():
-        # Multi-tenant: expect Odoo credentials
-        odoo_url = body.get("odoo_url", "").strip()
+        # Multi-tenant: expect Odoo credentials. The Odoo URL comes from the
+        # server config; a URL sent by the client is ignored, otherwise anyone
+        # could log in against an Odoo server they control.
+        odoo_url = get_server_odoo_url()
         username = body.get("username", "").strip()
         password = body.get("password", "")
-        email = body.get("email", "").strip() or username
+        # The Odoo login is the identity; an "email" field from the client is
+        # ignored (it was never checked against Odoo).
 
-        if not odoo_url or not username or not password:
-            raise HTTPException(status_code=400, detail="URL Odoo, nom d'utilisateur et mot de passe requis")
+        if not username or not password:
+            raise HTTPException(status_code=400, detail="Nom d'utilisateur et mot de passe requis")
+
+        if not is_login_allowed(username):
+            raise HTTPException(status_code=403, detail="Ce compte n'a pas accès à l'application")
 
         # Validate against Odoo
         success, error, user_info = await OdooAuthService.validate_odoo_credentials(
@@ -3493,7 +3515,7 @@ async def login(request: Request, response: Response, db: Session = Depends(get_
         odoo_db = os.getenv("ODOO_DB", "irokoo-antelope-main-8818808")
         user = OdooAuthService.create_or_update_user(
             db=db,
-            email=email,
+            email=username,
             odoo_url=odoo_url,
             odoo_db=odoo_db,
             odoo_username=username,
@@ -3546,18 +3568,18 @@ async def register(request: Request, response: Response, db: Session = Depends(g
         raise HTTPException(status_code=400, detail="Registration not available in legacy mode")
 
     body = await request.json()
-    odoo_url = body.get("odoo_url", "").strip()
+    odoo_url = get_server_odoo_url()  # never the client's
     username = body.get("username", "").strip()
     password = body.get("password", "")
-    email = body.get("email", "").strip() or username
 
-    if not odoo_url or not username or not password:
-        raise HTTPException(status_code=400, detail="URL Odoo, nom d'utilisateur et mot de passe requis")
+    if not username or not password:
+        raise HTTPException(status_code=400, detail="Nom d'utilisateur et mot de passe requis")
 
-    # Check if email already exists
-    existing = db.query(User).filter(User.email == email).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="Un compte existe deja avec cet email")
+    if not is_login_allowed(username):
+        raise HTTPException(status_code=403, detail="Ce compte n'a pas accès à l'application")
+
+    if OdooAuthService.find_user(db, username):
+        raise HTTPException(status_code=400, detail="Un compte existe deja pour cet identifiant")
 
     # Validate against Odoo
     success, error, user_info = await OdooAuthService.validate_odoo_credentials(
@@ -3570,11 +3592,12 @@ async def register(request: Request, response: Response, db: Session = Depends(g
     # Create user
     user = OdooAuthService.create_or_update_user(
         db=db,
-        email=email,
+        email=username,
         odoo_url=odoo_url,
+        odoo_db=os.getenv("ODOO_DB", "irokoo-antelope-main-8818808"),
         odoo_username=username,
         odoo_password=password,
-        user_info=user_info
+        display_name=user_info.get("name") if user_info else None
     )
 
     # Create session
@@ -4566,7 +4589,8 @@ async def list_all_invoices(
             })
 
     # Sort by date descending (most recent first)
-    invoices.sort(key=lambda x: x["sort_date"] or "", reverse=True)
+    # Invoices without a date go last (comparing "" with a date used to crash)
+    invoices.sort(key=lambda x: x["sort_date"] or datetime.min.date(), reverse=True)
 
     # Count by type
     fret_count = sum(1 for i in invoices if i["type"] == "fret")

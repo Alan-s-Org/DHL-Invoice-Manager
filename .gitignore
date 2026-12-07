@@ -29,3 +29,6 @@ dist/
 
 # Logs
 *.log
+
+# Real invoices and receipts must never be committed
+*.pdf

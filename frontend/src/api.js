@@ -438,17 +438,13 @@ export const subscribeReparseProgress = (parseType, onMessage, onError) => {
 export const getAuthStatus = () => fetchApi('/auth/status')
 
 /**
- * Login - supports both legacy (password only) and multi-tenant (Odoo credentials) modes
- * @param {Object} credentials - { password } for legacy, { odooUrl, username, password } for multi-tenant
+ * Login - supports both legacy (password only) and multi-tenant (Odoo credentials) modes.
+ * The Odoo server is chosen by the backend, never sent from here.
+ * @param {Object} credentials - { password } for legacy, { username, password } for multi-tenant
  */
 export const login = async (credentials) => {
-  // Build body based on what's provided
-  const body = credentials.odooUrl
-    ? {
-        odoo_url: credentials.odooUrl,
-        username: credentials.username,
-        password: credentials.password,
-      }
+  const body = credentials.username
+    ? { username: credentials.username, password: credentials.password }
     : { password: credentials.password }
 
   const response = await fetch(`${API_BASE}/auth/login`, {
@@ -466,7 +462,7 @@ export const login = async (credentials) => {
 
 /**
  * Register a new user (multi-tenant mode only)
- * @param {Object} credentials - { odooUrl, username, password, email? }
+ * @param {Object} credentials - { username, password, email? }
  */
 export const register = async (credentials) => {
   const response = await fetch(`${API_BASE}/auth/register`, {
@@ -474,7 +470,6 @@ export const register = async (credentials) => {
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
     body: JSON.stringify({
-      odoo_url: credentials.odooUrl,
       username: credentials.username,
       password: credentials.password,
       email: credentials.email,
