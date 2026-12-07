@@ -103,7 +103,7 @@ function ParcelCard({ parcel, selected, onOpen }) {
 function ParcelPanel({ id, onClose }) {
   const queryClient = useQueryClient()
   const fileInput = useRef(null)
-  const { data: p, isLoading } = useQuery({ queryKey: ['tracked-shipment', id], queryFn: () => fetchTrackedShipment(id) })
+  const { data: p, isLoading, error, refetch } = useQuery({ queryKey: ['tracked-shipment', id], queryFn: () => fetchTrackedShipment(id) })
 
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && onClose()
@@ -136,8 +136,24 @@ function ParcelPanel({ id, onClose }) {
     <>
       <div className="fixed inset-0 z-40 bg-gray-900/20 hidden lg:block no-print" onClick={onClose} />
       <aside aria-label="Détail du colis" className="fixed z-50 inset-0 lg:inset-y-0 lg:left-auto lg:right-0 lg:w-[480px] bg-white lg:border-l border-gray-200 shadow-2xl overflow-y-auto">
-        {isLoading || !p ? (
-          <div className="p-5"><SkeletonList items={4} /></div>
+        {error ? (
+          <div className="p-5 flex flex-col gap-4">
+            <div className="flex justify-end">
+              <button onClick={onClose} aria-label="Fermer le panneau" className="h-9 w-9 rounded-lg bg-gray-100 hover:bg-gray-200 flex items-center justify-center">✕</button>
+            </div>
+            <p className="text-sm text-gray-700">Ce colis n’a pas pu être chargé : {error.message}</p>
+            <div className="flex gap-2">
+              <button onClick={() => refetch()} className="h-9 px-3 rounded-lg border border-gray-200 text-sm font-medium hover:bg-gray-50">Réessayer</button>
+              <button onClick={onClose} className="h-9 px-3 rounded-lg border border-gray-200 text-sm font-medium hover:bg-gray-50">Fermer</button>
+            </div>
+          </div>
+        ) : isLoading || !p ? (
+          <div className="p-5 flex flex-col gap-3">
+            <div className="flex justify-end">
+              <button onClick={onClose} aria-label="Fermer le panneau" className="h-9 w-9 rounded-lg bg-gray-100 hover:bg-gray-200 flex items-center justify-center">✕</button>
+            </div>
+            <SkeletonList items={4} />
+          </div>
         ) : (
           <>
             <div className="p-5 border-b border-gray-200 flex flex-col gap-3">
@@ -211,7 +227,7 @@ function ParcelPanel({ id, onClose }) {
   )
 }
 
-function ClientGroups({ groups, onOpen }) {
+function ClientGroups({ groups, onOpen, onSearch }) {
   if (!groups.length) return <Empty text="Aucun colis." />
   return (
     <div className="flex flex-col gap-3">
@@ -239,6 +255,11 @@ function ClientGroups({ groups, onOpen }) {
               </li>
             ))}
           </ul>
+          {g.count > g.parcels.length && (
+            <button type="button" onClick={() => onSearch(g.name)} className="w-full text-left px-4 py-2.5 text-sm font-medium text-gray-600 hover:bg-gray-50 border-t border-gray-100">
+              + {g.count - g.parcels.length} autres colis de ce client
+            </button>
+          )}
         </section>
       ))}
     </div>
@@ -334,7 +355,7 @@ function Colis() {
         ) : error ? (
           <Empty text={`Impossible de charger les colis : ${error.message}`} />
         ) : view === 'clients' ? (
-          <ClientGroups groups={data.groups} onOpen={(id) => setParam('id', String(id))} />
+          <ClientGroups groups={data.groups} onOpen={(id) => setParam('id', String(id))} onSearch={setText} />
         ) : data.items.length === 0 ? (
           <Empty text={view === 'active' ? 'Aucun colis en cours.' : 'Aucun colis livré.'} />
         ) : (

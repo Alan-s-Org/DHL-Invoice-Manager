@@ -13,6 +13,7 @@ from .home import CUSTOMS_WORDS
 router = APIRouter()
 
 DELIVERED = "delivered"
+PER_CLIENT = 10  # parcels listed under each client in Par client
 
 
 def _blocked(p: TrackedShipment) -> bool:
@@ -85,8 +86,11 @@ def list_parcels(
     }
 
     if view == "clients":
+        # Totals over every matching parcel; each group lists its newest ones only
+        # (a search lists them all: "+ N autres" searches the client's name)
+        per_client = None if search and search.strip() else PER_CLIENT
         groups: "OrderedDict[str, dict]" = OrderedDict()
-        rows = base.order_by(desc(TrackedShipment.created_at)).limit(limit).all()
+        rows = base.order_by(desc(TrackedShipment.created_at)).all()
         for p in rows:
             name = (p.counterpart_name or p.label or "").strip() or "Sans client"
             g = groups.setdefault(name.lower(), {"name": name, "count": 0, "active": 0,
@@ -94,15 +98,17 @@ def list_parcels(
             g["count"] += 1
             g["active"] += p.tracking_status != DELIVERED
             g["quote_usd"] += float(p.quote_amount_usd or 0)
-            g["parcels"].append(_parcel(p))
+            if per_client is None or len(g["parcels"]) < per_client:
+                g["parcels"].append(_parcel(p))
         return {"view": view, "counts": counts, "groups": list(groups.values())}
 
     if view == "delivered":
         rows = base.filter(TrackedShipment.tracking_status == DELIVERED).order_by(
             desc(func.coalesce(TrackedShipment.actual_delivery, TrackedShipment.created_at))
         ).limit(limit).all()
-        items = [_parcel(p) for p in rows]
     else:
-        rows = base.filter(not_delivered).order_by(desc(TrackedShipment.created_at)).limit(limit).all()
-        items = sorted((_parcel(p) for p in rows), key=lambda i: not i["blocked"])
-    return {"view": view, "counts": counts, "items": items}
+        # Blocked parcels first, decided before the limit so an old parcel held
+        # in customs is never cut off by newer ones (newest first otherwise)
+        rows = base.filter(not_delivered).order_by(desc(TrackedShipment.created_at)).all()
+        rows = sorted(rows, key=lambda p: not _blocked(p))[:limit]
+    return {"view": view, "counts": counts, "items": [_parcel(p) for p in rows]}

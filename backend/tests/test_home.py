@@ -145,3 +145,28 @@ def test_parcels_views():
     groups = c.get("/api/parcels?view=clients").json()["groups"]
     assert sum(g["count"] for g in groups) == 3
     assert c.get("/api/parcels?search=7367").json()["counts"] == {"active": 1, "delivered": 0}
+
+
+def test_parcels_limits(monkeypatch):
+    from datetime import datetime
+    from ..routers import parcels as parcels_router
+
+    db = SessionLocal()
+    user = db.query(User).filter(User.email == "home@example.com").one()
+    # Newer than every other parcel, not blocked
+    db.add(TrackedShipment(user_id=user.id, awb_number="3333333333", shipment_type="incoming",
+                           tracking_status="in_transit", is_active=True,
+                           created_at=datetime(2099, 1, 1)))
+    db.commit()
+    token = OdooAuthService.create_session(db, user)
+    db.close()
+    c = TestClient(app)
+    c.cookies.set("session_token", token)
+
+    # The blocked parcel is chosen before the limit, not cut off by a newer one
+    assert [p["awb_number"] for p in c.get("/api/parcels?limit=1").json()["items"]] == ["7367301734"]
+
+    # Client totals cover every parcel even when the list under it is capped
+    monkeypatch.setattr(parcels_router, "PER_CLIENT", 1)
+    group = c.get("/api/parcels?view=clients").json()["groups"][0]
+    assert (group["name"], group["count"], len(group["parcels"])) == ("Sans client", 4, 1)
