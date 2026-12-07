@@ -37,15 +37,15 @@ function Kpi({ to, label, amount, sub, tone, action }) {
 
 function PayAllDialog({ items, total, onCancel, onConfirm, pending }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-gray-900/45 px-4 pt-24">
-      <div role="dialog" aria-modal="true" aria-labelledby="payall-title" className="w-full max-w-md rounded-2xl bg-white shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-gray-900/45 px-4 py-6 md:pt-24 overflow-y-auto">
+      <div role="dialog" aria-modal="true" aria-labelledby="payall-title" className="w-full max-w-md max-h-[calc(100dvh-3rem)] flex flex-col rounded-2xl bg-white shadow-xl">
         <div className="px-5 pt-5">
           <h2 id="payall-title" className="text-lg font-semibold text-gray-900">
             Payer {plural(items.length, 'facture en retard', 'factures en retard')}
           </h2>
           <p className="text-sm text-gray-500">Un seul paiement pour toutes.</p>
         </div>
-        <ul className="mx-5 mt-4 divide-y divide-gray-100 rounded-xl border border-gray-200">
+        <ul className="mx-5 mt-4 min-h-0 overflow-y-auto divide-y divide-gray-100 rounded-xl border border-gray-200">
           {items.map((t) => (
             <li key={`${t.invoice_type}-${t.id}`} className="flex justify-between gap-3 px-3 py-2 text-sm">
               <span>{t.invoice_number} <span className="text-gray-500">· {t.invoice_type === 'fret' ? 'FRET' : 'DDQ'}, J+{t.days_overdue}</span></span>
@@ -125,7 +125,7 @@ function Home() {
   const [payingId, setPayingId] = useState(null)
   const [confirmAll, setConfirmAll] = useState(false)
 
-  const { data: home, isLoading } = useQuery({ queryKey: ['home'], queryFn: fetchHome })
+  const { data: home, isLoading, error: homeError, refetch: refetchHome, isFetching: homeFetching } = useQuery({ queryKey: ['home'], queryFn: fetchHome })
   const { data: stats } = useQuery({ queryKey: ['stats'], queryFn: fetchStats })
 
   const payOne = async (item) => {
@@ -160,6 +160,18 @@ function Home() {
     onSuccess: () => queryClient.invalidateQueries(),
     onError: (e) => setError(e.message),
   })
+
+  if (!home && homeError && !isLoading) {
+    return (
+      <div role="alert" className="rounded-2xl border border-red-200 bg-white p-6 text-center">
+        <p className="font-medium text-gray-900">Impossible de charger l’accueil.</p>
+        <p className="mt-1 text-sm text-gray-500">{homeError.message}</p>
+        <button onClick={() => refetchHome()} disabled={homeFetching} className="mt-4 h-10 px-4 rounded-lg bg-gray-900 text-white text-sm font-semibold disabled:opacity-60">
+          {homeFetching ? 'Nouvel essai…' : 'Réessayer'}
+        </button>
+      </div>
+    )
+  }
 
   if (isLoading || !home) {
     return (
