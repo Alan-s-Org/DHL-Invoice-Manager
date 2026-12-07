@@ -1,0 +1,200 @@
+"""API routes: Colis by AWB. One entry per envoi with its FRET and DDQ invoices.
+
+FRET and DDQ for the same shipment arrive weeks apart. Each envoi joins what
+the DHL invoices say (Shipment + ShipmentCost, rebuilt at every sync) with the
+AWB followed by hand (TrackedShipment), so the Colis screen shows, per AWB,
+which invoice is there and which one is still awaited.
+"""
+from datetime import date, timedelta
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from ..database import get_db
+from ..models import FddqInvoice, FretInvoice, Shipment, ShipmentCost, TrackedShipment
+from .parcels import DELIVERED, _blocked, _step
+
+router = APIRouter()
+
+# A FRET without DDQ is "DDQ en attente" for this long after its invoice,
+# then simply "pas de DDQ" (small parcels have no customs duties)
+DDQ_GRACE_DAYS = 45
+VIEWS = ("active", "delivered", "pending")
+
+
+def _side(cost: ShipmentCost, invoice_id: Optional[int]) -> dict:
+    return {
+        "invoice_number": cost.invoice_number,
+        "id": invoice_id,
+        "status": cost.status,
+        "amount_eur": float(cost.amount_eur or cost.amount or 0),
+        "invoice_date": cost.invoice_date.isoformat() if cost.invoice_date else None,
+        "is_credit_note": bool(cost.invoice_number and cost.invoice_number.startswith("RDHL")),
+    }
+
+
+def _tracked_side(inv, kind: str) -> dict:
+    return {
+        "invoice_number": inv.invoice_number,
+        "id": inv.id,
+        "status": inv.status,
+        "amount_eur": float(inv.amount or 0),
+        "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
+        "is_credit_note": kind == "fret" and inv.invoice_number.startswith("RDHL"),
+    }
+
+
+def build_envois(db: Session) -> list:
+    """Every envoi of the current user, newest first, keyed by AWB."""
+    shipments = db.query(Shipment).all()
+    costs_by_shipment: dict = {}
+    if shipments:
+        for c in db.query(ShipmentCost).filter(
+            ShipmentCost.shipment_id.in_([s.id for s in shipments])
+        ).all():
+            costs_by_shipment.setdefault(c.shipment_id, []).append(c)
+    fret_ids = dict(db.query(FretInvoice.invoice_number, FretInvoice.id).all())
+    fddq_ids = dict(db.query(FddqInvoice.invoice_number, FddqInvoice.id).all())
+
+    envois: dict = {}
+    for s in shipments:
+        costs = costs_by_shipment.get(s.id, [])
+        outgoing = s.direction == "outgoing"
+        envois[s.awb_number] = {
+            "awb_number": s.awb_number,
+            "direction": "outgoing" if outgoing else "incoming",
+            "name": s.custom_name or (s.consignee_name if outgoing else s.shipper_name),
+            "counterpart": s.consignee_name if outgoing else s.shipper_name,
+            "route": " → ".join(x for x in (s.origin, s.destination) if x) or None,
+            "date": s.shipment_date.isoformat() if s.shipment_date else None,
+            "shipment_id": s.id,
+            "ddq_only": bool(s.is_ddq_only),
+            "total_eur": float(s.total_cost_eur or 0),
+            "fret": [_side(c, fret_ids.get(c.invoice_number)) for c in costs if c.cost_type == "fret"],
+            "ddq": [_side(c, fddq_ids.get(c.invoice_number)) for c in costs if c.cost_type == "fddq"],
+            "tracking": None,
+        }
+
+    for t in db.query(TrackedShipment).all():
+        e = envois.get(t.awb_number)
+        if e is None:
+            e = envois[t.awb_number] = {
+                "awb_number": t.awb_number,
+                "direction": "outgoing" if t.shipment_type == "outgoing" else "incoming",
+                "name": t.label or t.counterpart_name,
+                "counterpart": t.counterpart_name,
+                "route": None,
+                "date": t.created_at.date().isoformat() if t.created_at else None,
+                "shipment_id": None,
+                "ddq_only": False,
+                "total_eur": 0.0,
+                "fret": [],
+                "ddq": [],
+                "tracking": None,
+            }
+        else:
+            e["name"] = t.label or e["name"]
+        # Invoices linked to the tracked AWB that the shipment table has not seen yet
+        for kind, inv in (("fret", t.fret_invoice), ("ddq", t.fddq_invoice)):
+            if inv is not None and inv.invoice_number not in {x["invoice_number"] for x in e[kind]}:
+                e[kind].append(_tracked_side(inv, kind))
+        e["tracking"] = {
+            "id": t.id,
+            "status": t.tracking_status,
+            "detail": t.tracking_status_detail,
+            "location": t.tracking_location,
+            "estimated_delivery": t.estimated_delivery.isoformat() if t.estimated_delivery else None,
+            "delivered": t.tracking_status == DELIVERED,
+            "step": _step(t),
+            "blocked": _blocked(t),
+            "has_receipt": bool(t.receipt_pdf_path),
+        }
+
+    today = date.today()
+    for e in envois.values():
+        e["match"] = _match(e, today)
+    return sorted(envois.values(), key=_sort_key, reverse=True)
+
+
+def _match(e: dict, today: date) -> dict:
+    """What the envoi still waits for. fret / ddq: present | waiting | none."""
+    has_fret = any(not x["is_credit_note"] for x in e["fret"])
+    has_ddq = bool(e["ddq"])
+    in_transit = e["tracking"] is not None and not e["tracking"]["delivered"]
+
+    if has_fret:
+        fret = "present"
+    elif e["ddq_only"]:
+        fret = "none"
+    else:
+        fret = "waiting"
+
+    if has_ddq:
+        ddq = "present"
+    elif e["direction"] == "outgoing":
+        ddq = "none"
+    else:
+        dates = [x["invoice_date"] for x in e["fret"] if x["invoice_date"]]
+        latest = date.fromisoformat(max(dates)) if dates else None
+        recent = latest is None or latest >= today - timedelta(days=DDQ_GRACE_DAYS)
+        ddq = "waiting" if (in_transit or recent) else "none"
+
+    # Only a DDQ still waiting for its FRET, or a recent FRET waiting for its DDQ, needs a look
+    pending = (fret == "waiting" and has_ddq) or (ddq == "waiting" and has_fret)
+    return {"fret": fret, "ddq": ddq, "pending": pending}
+
+
+def _sort_key(e: dict) -> str:
+    dates = [x["invoice_date"] for x in e["fret"] + e["ddq"] if x["invoice_date"]]
+    return max(dates + [e["date"] or ""])
+
+
+def _in_view(e: dict, view: str) -> bool:
+    in_transit = e["tracking"] is not None and not e["tracking"]["delivered"]
+    if view == "active":
+        return in_transit
+    if view == "delivered":
+        return not in_transit
+    return e["match"]["pending"]
+
+
+@router.get("/api/envois")
+def list_envois(
+    view: str = Query("active", pattern="^(active|delivered|pending)$"),
+    search: Optional[str] = Query(None, description="AWB, name, client or invoice number"),
+    direction: Optional[str] = Query(None, pattern="^(incoming|outgoing)$"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(60, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
+    """Colis screen: En cours (tracked, not delivered), Livrés, À rapprocher."""
+    envois = build_envois(db)
+    if search and search.strip():
+        s = search.strip().lower()
+        envois = [e for e in envois if any(
+            s in (v or "").lower()
+            for v in [e["awb_number"], e["name"], e["counterpart"]]
+            + [x["invoice_number"] for x in e["fret"] + e["ddq"]]
+        )]
+    if direction:
+        envois = [e for e in envois if e["direction"] == direction]
+
+    counts = {v: sum(_in_view(e, v) for e in envois) for v in VIEWS}
+    rows = [e for e in envois if _in_view(e, view)]
+    if view == "active":
+        rows.sort(key=lambda e: not e["tracking"]["blocked"])  # blocked first, stable otherwise
+    return {
+        "view": view,
+        "counts": counts,
+        "total": len(rows),
+        "items": rows[skip:skip + limit],
+    }
+
+
+@router.get("/api/envois/{awb_number}")
+def get_envoi(awb_number: str, db: Session = Depends(get_db)):
+    for e in build_envois(db):
+        if e["awb_number"] == awb_number:
+            return e
+    raise HTTPException(status_code=404, detail="Envoi introuvable")
