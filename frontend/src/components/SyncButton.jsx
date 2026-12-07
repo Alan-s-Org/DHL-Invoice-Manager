@@ -134,6 +134,19 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     }
   }, [currentSync, syncId, subscribeToProgress, progress?.phase])
 
+  // Jobs started elsewhere (Réglages > Maintenance) announce their sync id so
+  // the header shows their progress, cancel button, errors and completion too.
+  useEffect(() => {
+    const onStarted = (e) => {
+      if (!e.detail) return
+      setSyncId(e.detail)
+      subscribeToProgress(e.detail)
+      setError(null)
+    }
+    window.addEventListener('sync-started', onStarted)
+    return () => window.removeEventListener('sync-started', onStarted)
+  }, [subscribeToProgress])
+
   const syncMutation = useMutation({
     mutationFn: startSync,
     onSuccess: (data) => {

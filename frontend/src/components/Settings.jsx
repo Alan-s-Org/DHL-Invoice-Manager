@@ -138,7 +138,10 @@ function Settings({ onLogout, authEnabled }) {
   // ---- Maintenance
   const matchParseMutation = useMutation({
     mutationFn: startMatchParse,
-    onSuccess: () => say('success', 'Analyse et association lancées. La progression s’affiche en haut à droite.'),
+    onSuccess: (data) => {
+      if (data?.sync_id) window.dispatchEvent(new CustomEvent('sync-started', { detail: data.sync_id }))
+      say('success', 'Analyse et association lancées. La progression s’affiche en haut à droite.')
+    },
     onError: (e) => say('error', e.message),
   })
   const addressesMutation = useMutation({
