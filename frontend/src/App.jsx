@@ -13,6 +13,7 @@ import PaymentReturn from './components/PaymentReturn'
 import Settings from './components/Settings'
 import SyncButton from './components/SyncButton'
 import ColisLayout from './components/ColisLayout'
+import Colis from './components/Colis'
 import CommandPalette, { useCommandPalette } from './components/CommandPalette'
 import { getAuthStatus, logout } from './api'
 
@@ -48,7 +49,7 @@ function NavIcon({ name, className = 'w-5 h-5' }) {
 const NAV_LINKS = [
   { path: '/', label: 'Accueil', icon: 'home', match: ['/'] },
   { path: '/invoices', label: 'Factures', icon: 'invoices', match: ['/invoices'] },
-  { path: '/tracking', label: 'Colis', icon: 'parcels', match: ['/tracking', '/shipments', '/outgoing', '/colis'] },
+  { path: '/colis', label: 'Colis', icon: 'parcels', match: ['/colis', '/tracking', '/shipments', '/outgoing'] },
   { path: '/accounting', label: 'Comptes', icon: 'accounts', match: ['/accounting'] },
 ]
 
@@ -297,7 +298,7 @@ function App() {
             <Route path="/shipments" element={<ShipmentList />} />
             <Route path="/outgoing" element={<OutgoingShipments />} />
           </Route>
-          <Route path="/colis" element={<Navigate to="/tracking" replace />} />
+          <Route path="/colis" element={<Colis />} />
           {/* Former FRET / DDQ screens, now part of Factures */}
           <Route path="/fret" element={<LegacyList type="fret" />} />
           <Route path="/fret/:id" element={<LegacyDetail type="fret" />} />

@@ -20,7 +20,7 @@ const BADGES = {
 }
 
 const invoicePath = (type, id) => `/invoices/${type}/${id}?status=all`
-const parcelPath = (awb) => `/tracking?search=${encodeURIComponent(awb)}`
+const parcelPath = (awb) => `/colis?search=${encodeURIComponent(awb)}`
 
 function Kpi({ to, label, amount, sub, tone, action }) {
   return (

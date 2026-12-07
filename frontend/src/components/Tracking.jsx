@@ -26,8 +26,9 @@ import { SkeletonList } from './ui'
 function Tracking() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [search, setSearch] = useState(searchParams.get('search') || '')
-  const [showAddForm, setShowAddForm] = useState(false)
-  const [showImportForm, setShowImportForm] = useState(false)
+  // Colis links here with ?add=1 or ?import=1 to open the matching form
+  const [showAddForm, setShowAddForm] = useState(searchParams.get('add') === '1')
+  const [showImportForm, setShowImportForm] = useState(searchParams.get('import') === '1')
   const [expandedId, setExpandedId] = useState(null)
   const [editingId, setEditingId] = useState(null)
   const [editData, setEditData] = useState({})

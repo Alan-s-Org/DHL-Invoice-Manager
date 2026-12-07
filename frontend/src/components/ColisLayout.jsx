@@ -1,12 +1,13 @@
 import { NavLink, Outlet } from 'react-router-dom'
 
 const TABS = [
-  { to: '/tracking', label: 'Suivi' },
+  { to: '/colis', label: '← Colis' },
+  { to: '/tracking', label: 'Suivi détaillé' },
   { to: '/shipments', label: 'Expéditions' },
   { to: '/outgoing', label: 'Envois clients' },
 ]
 
-/** Colis: the three parcel screens behind one tab, until they merge into one list. */
+/** The detailed parcel screens (Suivi, Expéditions, Envois), reached from Colis. */
 function ColisLayout() {
   return (
     <div>
