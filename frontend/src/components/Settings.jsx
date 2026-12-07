@@ -8,8 +8,9 @@ import {
   startMatchParse, resetSync, subscribeReparseProgress, reparseObAddresses, resyncDdqDocuments,
 } from '../api'
 import PushNotificationManager from './PushNotificationManager'
+import SyncButton from './SyncButton'
 import { toast } from '../lib/feedback'
-import { Btn, Card, MobileBar, Toggle, cx } from './ui/mk'
+import { Btn, Card, MobileBar, Toggle, cx, useIsDesktop } from './ui/mk'
 
 const SYNC_INTERVALS = [
   [5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [60, 'heure'],
@@ -109,6 +110,7 @@ function Settings({ onLogout, authEnabled }) {
   const queryClient = useQueryClient()
   const [params] = useSearchParams()
   const panel = params.get('panel')
+  const isDesktop = useIsDesktop()
   const [reparse, setReparse] = useState(null)
   const reparseSource = useRef(null)
 
@@ -317,6 +319,9 @@ function Settings({ onLogout, authEnabled }) {
       <MobileBar
         title={panel === 'maintenance' ? 'Maintenance' : panel === 'ship24' ? 'Usage API Ship24' : 'Réglages'}
         back={panel ? '/settings' : '/'}
+        // This bar replaces the default one on phones: keep a sync controller
+        // mounted so jobs started from Maintenance show their progress
+        right={isDesktop ? null : <SyncButton compact />}
       />
 
       {/* Phone */}

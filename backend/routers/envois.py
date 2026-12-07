@@ -202,6 +202,18 @@ def list_envois(
 OPEN = ("unpaid", "overdue")
 
 
+def client_envois(db: Session, search: Optional[str] = None):
+    """(client name, envoi) for outgoing envois, one per AWB. Shared with the search."""
+    needle = (search or "").strip().lower()
+    for e in build_envois(db):
+        if e["direction"] != "outgoing":
+            continue
+        client = (e["counterpart"] or e["name"] or "Sans client").strip()
+        if needle and needle not in client.lower():
+            continue
+        yield client, e
+
+
 def _client_row(e: dict) -> dict:
     fret = [x for x in e["fret"] if not x["is_credit_note"]]
     invoices = fret + e["ddq"]
@@ -233,12 +245,7 @@ def envois_by_client(
 ):
     """Colis · Par client: client shipments grouped by client, quote vs FRET + DDQ billed."""
     groups: dict = {}
-    for e in build_envois(db):
-        if e["direction"] != "outgoing":
-            continue
-        client = (e["counterpart"] or e["name"] or "Sans client").strip()
-        if search and search.strip().lower() not in client.lower():
-            continue
+    for client, e in client_envois(db, search):
         groups.setdefault(client, []).append(_client_row(e))
 
     out = []

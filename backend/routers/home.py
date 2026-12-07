@@ -195,7 +195,7 @@ def global_search(
             "type": kind,
             "id": inv.id,
             "invoice_number": inv.invoice_number,
-            "awb_number": getattr(inv, "awb_number", None) or fret_awb.get(inv.id),
+            "awb_number": getattr(inv, "awb_number", None) or (fret_awb.get(inv.id) if kind == "fret" else None),
             "amount": float(inv.amount or 0),
             "status": inv.status,
             "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
@@ -249,20 +249,11 @@ def global_search(
             "location": None,
         })
 
-    # Clients: names on outgoing envois (as in Colis > Par client)
+    # Clients: same AWB-merged envois and names as Colis > Par client
+    from .envois import client_envois
     counts = {}
-    for (name,) in db.query(TrackedShipment.counterpart_name).filter(
-        TrackedShipment.shipment_type == "outgoing",
-        icontains(TrackedShipment.counterpart_name, q),
-    ).all():
-        if name:
-            counts[name.strip()] = counts.get(name.strip(), 0) + 1
-    for (name,) in db.query(Shipment.consignee_name).filter(
-        Shipment.direction == "outgoing",
-        icontains(Shipment.consignee_name, q),
-    ).all():
-        if name:
-            counts[name.strip()] = counts.get(name.strip(), 0) + 1
+    for name, _ in client_envois(db, q):
+        counts[name] = counts.get(name, 0) + 1
     clients = [
         {"name": n, "count": c}
         for n, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))[:limit]
