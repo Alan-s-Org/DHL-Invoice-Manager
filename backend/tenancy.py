@@ -58,42 +58,44 @@ def set_tenant(session: Session, user_id):
 
 
 def _criteria(uid):
-    def fret_ids():
-        return select(FretInvoice.id).where(FretInvoice.user_id == uid)
-
-    def fddq_ids():
-        return select(FddqInvoice.id).where(FddqInvoice.user_id == uid)
-
-    def shipment_ids():
-        return select(Shipment.id).where(Shipment.user_id == uid)
-
-    def tracked_ids():
-        return select(TrackedShipment.id).where(TrackedShipment.user_id == uid)
-
-    def fret_document_ids():
-        return select(FretDocument.id).where(FretDocument.fret_invoice_id.in_(fret_ids()))
-
-    def by_invoice_type(cls):
-        return or_(
-            and_(cls.invoice_type == "fret", cls.invoice_id.in_(fret_ids())),
-            and_(cls.invoice_type == "fddq", cls.invoice_id.in_(fddq_ids())),
-        )
-
+    # Every lambda names ``uid`` itself. SQLAlchemy caches lambda criteria and
+    # only turns the closure variables it sees in the lambda into bound
+    # parameters: a uid hidden in a helper function would be frozen at the first
+    # user's value and silently reused for every later user.
     opts = [
         with_loader_criteria(model, lambda cls: cls.user_id == uid, include_aliases=True)
         for model in OWNED_MODELS
     ]
     opts += [
-        with_loader_criteria(FretDocument, lambda cls: cls.fret_invoice_id.in_(fret_ids()), include_aliases=True),
-        with_loader_criteria(AwbEntry, lambda cls: cls.fret_document_id.in_(fret_document_ids()), include_aliases=True),
-        with_loader_criteria(FddqDocument, lambda cls: cls.fddq_invoice_id.in_(fddq_ids()), include_aliases=True),
-        with_loader_criteria(InvoiceMatch, lambda cls: cls.fret_invoice_id.in_(fret_ids()), include_aliases=True),
-        with_loader_criteria(PaymentProof, by_invoice_type, include_aliases=True),
-        with_loader_criteria(InvoiceNote, by_invoice_type, include_aliases=True),
-        with_loader_criteria(ShipmentCost, lambda cls: cls.shipment_id.in_(shipment_ids()), include_aliases=True),
-        with_loader_criteria(ShipmentNote, lambda cls: cls.shipment_id.in_(shipment_ids()), include_aliases=True),
-        with_loader_criteria(TrackingEvent, lambda cls: cls.tracked_shipment_id.in_(tracked_ids()), include_aliases=True),
-        with_loader_criteria(DeliveryDateLog, lambda cls: cls.tracked_shipment_id.in_(tracked_ids()), include_aliases=True),
+        with_loader_criteria(FretDocument, lambda cls: cls.fret_invoice_id.in_(
+            select(FretInvoice.id).where(FretInvoice.user_id == uid)), include_aliases=True),
+        with_loader_criteria(AwbEntry, lambda cls: cls.fret_document_id.in_(
+            select(FretDocument.id).join(FretInvoice, FretDocument.fret_invoice_id == FretInvoice.id)
+            .where(FretInvoice.user_id == uid)), include_aliases=True),
+        with_loader_criteria(FddqDocument, lambda cls: cls.fddq_invoice_id.in_(
+            select(FddqInvoice.id).where(FddqInvoice.user_id == uid)), include_aliases=True),
+        with_loader_criteria(InvoiceMatch, lambda cls: cls.fret_invoice_id.in_(
+            select(FretInvoice.id).where(FretInvoice.user_id == uid)), include_aliases=True),
+        with_loader_criteria(PaymentProof, lambda cls: or_(
+            and_(cls.invoice_type == "fret", cls.invoice_id.in_(
+                select(FretInvoice.id).where(FretInvoice.user_id == uid))),
+            and_(cls.invoice_type == "fddq", cls.invoice_id.in_(
+                select(FddqInvoice.id).where(FddqInvoice.user_id == uid))),
+        ), include_aliases=True),
+        with_loader_criteria(InvoiceNote, lambda cls: or_(
+            and_(cls.invoice_type == "fret", cls.invoice_id.in_(
+                select(FretInvoice.id).where(FretInvoice.user_id == uid))),
+            and_(cls.invoice_type == "fddq", cls.invoice_id.in_(
+                select(FddqInvoice.id).where(FddqInvoice.user_id == uid))),
+        ), include_aliases=True),
+        with_loader_criteria(ShipmentCost, lambda cls: cls.shipment_id.in_(
+            select(Shipment.id).where(Shipment.user_id == uid)), include_aliases=True),
+        with_loader_criteria(ShipmentNote, lambda cls: cls.shipment_id.in_(
+            select(Shipment.id).where(Shipment.user_id == uid)), include_aliases=True),
+        with_loader_criteria(TrackingEvent, lambda cls: cls.tracked_shipment_id.in_(
+            select(TrackedShipment.id).where(TrackedShipment.user_id == uid)), include_aliases=True),
+        with_loader_criteria(DeliveryDateLog, lambda cls: cls.tracked_shipment_id.in_(
+            select(TrackedShipment.id).where(TrackedShipment.user_id == uid)), include_aliases=True),
     ]
     return opts
 

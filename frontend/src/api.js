@@ -357,6 +357,15 @@ export const fetchParcels = ({ view = 'active', search = '' } = {}) => {
 
 export const fetchTrackedShipment = (id) => fetchApi(`/tracking/${id}`)
 
+// Colis by AWB: FRET + DDQ per envoi (view: active | delivered | pending)
+export const fetchEnvois = ({ view = 'active', search = '', direction = '', limit = 60 } = {}) => {
+  const q = new URLSearchParams({ view, limit: String(limit) })
+  if (search) q.set('search', search)
+  if (direction) q.set('direction', direction)
+  return fetchApi(`/envois?${q}`)
+}
+export const fetchEnvoi = (awb) => fetchApi(`/envois/${encodeURIComponent(awb)}`)
+
 export const createTrackedShipment = (data) =>
   fetchApi('/tracking', {
     method: 'POST',

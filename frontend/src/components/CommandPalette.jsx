@@ -11,6 +11,7 @@ const PAGES = [
   { label: 'Colis en cours', path: '/colis', words: 'colis suivi tracking awb' },
   { label: 'Colis livrés', path: '/colis?view=delivered', words: 'colis livrés delivered' },
   { label: 'Colis par client', path: '/colis?view=clients', words: 'colis clients envois' },
+  { label: 'Envois à rapprocher (FRET / DDQ)', path: '/colis?view=pending', words: 'rapprocher rapprochement matching orphelines fret ddq attente envois' },
   { label: 'Suivi détaillé', path: '/tracking', words: 'suivi tracking détaillé ajouter awb' },
   { label: 'Expéditions', path: '/shipments', words: 'expéditions shipments colis' },
   { label: 'Envois clients', path: '/outgoing', words: 'envois clients outgoing colis' },
@@ -100,7 +101,7 @@ function CommandPalette({ open, onClose }) {
       meta: [p.label, STATUS_LABEL[p.tracking_status] || p.tracking_status].filter(Boolean).join(' · '),
       path: p.source === 'shipment'
         ? `${p.shipment_type === 'outgoing' ? '/outgoing' : '/shipments'}?search=${encodeURIComponent(p.awb_number)}`
-        : `/colis?id=${p.id}`,
+        : `/colis?awb=${encodeURIComponent(p.awb_number)}`,
     }))
     return [...invoices, ...parcels, ...pages]
   }, [data, query, text])

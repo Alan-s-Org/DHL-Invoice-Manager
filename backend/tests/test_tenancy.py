@@ -187,3 +187,17 @@ def test_login_email_field_cannot_take_over_another_account(world, monkeypatch):
         r = TestClient(app).post("/api/auth/login", json={
             "username": "intrus@example.com", "password": "y", "email": "alan@example.com"})
     assert r.status_code == 403
+
+
+def test_child_rows_follow_each_user_not_the_first_one(world):
+    """Child tables (documents, notes, matches...) are filtered through their
+    parent. SQLAlchemy caches those criteria: each user must still get their
+    own rows, whichever user queried first in this process."""
+    from ..models import InvoiceNote as Note
+    for tag in ("A", "B", "A", "B"):
+        db = SessionLocal()
+        set_tenant(db, world[tag]["user_id"])
+        assert [d.id for d in db.query(FretDocument).all()] == [world[tag]["doc"]]
+        assert [n.id for n in db.query(Note).all()] == [world[tag]["note"]]
+        assert [n.id for n in db.query(ShipmentNote).all()] == [world[tag]["snote"]]
+        db.close()
