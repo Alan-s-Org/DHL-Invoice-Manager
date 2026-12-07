@@ -16,7 +16,7 @@ from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.orm import sessionmaker
 
 # Add parent to path for imports
-sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 SQLITE_PATH = os.getenv("SQLITE_PATH", "./data/invoices.db")
 POSTGRESQL_URL = os.getenv("DATABASE_URL", "")
