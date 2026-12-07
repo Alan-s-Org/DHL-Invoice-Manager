@@ -364,6 +364,8 @@ export const fetchEnvois = ({ view = 'active', search = '', direction = '', limi
   if (direction) q.set('direction', direction)
   return fetchApi(`/envois?${q}`)
 }
+export const fetchEnvoisByClient = (search = '') =>
+  fetchApi(`/envois/clients${search ? `?search=${encodeURIComponent(search)}` : ''}`)
 export const fetchEnvoi = (awb) => fetchApi(`/envois/${encodeURIComponent(awb)}`)
 export const fetchInvoiceEnvois = (type, id) => fetchApi(`/envois/by-invoice/${type}/${id}`)
 

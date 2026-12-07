@@ -111,3 +111,44 @@ def test_envois_match_fret_and_ddq_per_awb():
     assert [e["awb_number"] for e in c.get(f"/api/envois/by-invoice/fddq/{ddq_id}").json()["envois"]] == ["1000000001"]
     assert c.get("/api/envois/by-invoice/fret/999999").status_code == 404
     assert c.get("/api/envois/by-invoice/autre/1").status_code == 404
+
+
+def test_envois_by_client_groups_client_shipments():
+    today = date.today()
+    db = SessionLocal()
+    user = User(email="clients@example.com", odoo_url="u", odoo_username="clients", odoo_password_encrypted="x")
+    db.add(user)
+    db.commit()
+    uid = user.id
+
+    def shipment(awb, client, days, costs, quote=None, direction="outgoing"):
+        s = Shipment(user_id=uid, awb_number=awb, direction=direction, consignee_name=client,
+                     shipper_name=client, shipment_date=today - timedelta(days=days), quote_amount_usd=quote)
+        db.add(s)
+        db.flush()
+        for kind, number, amount, status in costs:
+            db.add(ShipmentCost(shipment_id=s.id, cost_type=kind, invoice_number=number, amount_eur=amount,
+                                invoice_date=today - timedelta(days=days), status=status))
+
+    shipment("3000000001", "Lemaire", 4, [("fret", "DHL-A", 61.2, "unpaid")], quote=85)
+    shipment("3000000002", "Lemaire", 18, [("fret", "DHL-B", 32, "paid")], quote=40)
+    shipment("3000000003", "Villa Corail", 9, [("fret", "DHL-C", 148.6, "paid"), ("fddq", "FDDQ-C", 22.5, "unpaid")])
+    shipment("3000000004", "Fournisseur", 2, [("fret", "DHL-D", 10, "unpaid")], direction="incoming")
+    db.add(TrackedShipment(user_id=uid, awb_number="3000000001", shipment_type="outgoing",
+                           tracking_status="in_transit", is_active=True, quote_amount_usd=85))
+    db.commit()
+    c = _client(db, user)
+    db.close()
+
+    data = c.get("/api/envois/clients").json()
+    # Receptions stay out: this view is about what clients are billed for
+    assert data["summary"] == {"clients": 2, "envois": 3, "quote_usd": 125.0,
+                               "billed_eur": 264.3, "to_pay_eur": 83.7}
+    lemaire = data["groups"][0]
+    assert lemaire["name"] == "Lemaire" and lemaire["count"] == 2
+    assert [(r["awb_number"], r["status"]) for r in lemaire["envois"]] == [
+        ("3000000001", "in_transit"), ("3000000002", "paid")]
+    corail = data["groups"][1]["envois"][0]
+    assert (corail["fret_eur"], corail["ddq_eur"], corail["status"]) == (148.6, 22.5, "unpaid")
+
+    assert [g["name"] for g in c.get("/api/envois/clients?search=corail").json()["groups"]] == ["Villa Corail"]
