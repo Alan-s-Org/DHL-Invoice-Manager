@@ -1,96 +1,122 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  getAuthStatus,
   getAutoSyncConfig, setAutoSyncConfig,
   getAutoTrackingConfig, setAutoTrackingConfig, getApiUsage, refreshAllTracking,
   startMatchParse, resetSync, subscribeReparseProgress, reparseObAddresses, resyncDdqDocuments,
 } from '../api'
 import PushNotificationManager from './PushNotificationManager'
-import { formatDateTime } from '../lib/utils'
 import { toast } from '../lib/feedback'
+import { Btn, Card, MobileBar, Toggle, cx } from './ui/mk'
 
 const SYNC_INTERVALS = [
-  [5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [60, '1 heure'],
+  [5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [60, 'heure'],
   [120, '2 heures'], [240, '4 heures'], [360, '6 heures'], [720, '12 heures'], [1440, '24 heures'],
 ]
 const TRACKING_INTERVALS = [
   [10, '10 min'], [15, '15 min'], [20, '20 min'], [30, '30 min'], [45, '45 min'],
-  [60, '1 heure'], [120, '2 heures'], [240, '4 heures'],
+  [60, 'heure'], [120, '2 heures'], [240, '4 heures'],
 ]
+const every = (label) => (label === 'heure' ? 'Toutes les heures' : `Toutes les ${label}`)
 
-function Section({ title, description, children }) {
+/** "aujourd'hui 10:06", "hier 18:20" or "5 déc. 10:06" */
+function when(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const time = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate())
+  const now = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const diff = Math.round((today - day) / 86400000)
+  if (diff === 0) return `aujourd'hui ${time}`
+  if (diff === 1) return `hier ${time}`
+  if (diff === -1) return `demain ${time}`
+  return `${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} ${time}`
+}
+const nextLabel = (iso) => {
+  const w = when(iso)
+  return w.startsWith("aujourd'hui ") ? `prochaine à ${w.slice(12)}` : w ? `prochaine ${w}` : ''
+}
+
+function Section({ title, children }) {
   return (
-    <section className="bg-white rounded-2xl border border-gray-200">
-      <header className="px-4 md:px-5 pt-4 pb-2">
-        <h2 className="text-base font-semibold text-gray-900">{title}</h2>
-        {description && <p className="text-sm text-gray-500 mt-0.5">{description}</p>}
-      </header>
-      <div className="divide-y divide-gray-100">{children}</div>
-    </section>
+    <Card>
+      <h2 className="m-0 px-5 pt-4 pb-1 text-[16px] font-semibold">{title}</h2>
+      {children}
+    </Card>
   )
 }
 
-function Row({ label, hint, children }) {
+function Row({ label, hint, first, children }) {
   return (
-    <div className="px-4 md:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-      <div className="min-w-[13rem] flex-1">
-        <div className="text-sm font-medium text-gray-800">{label}</div>
-        {hint && <div className="text-xs text-gray-500 mt-0.5">{hint}</div>}
+    <div className={cx('flex justify-between items-center gap-4 px-5 py-[14px]', !first && 'border-t border-gray-100')}>
+      <div className="flex flex-col gap-0.5 min-w-0">
+        <span className="text-[14px] font-semibold">{label}</span>
+        {hint && <span className="text-[13px] text-gray-500">{hint}</span>}
       </div>
-      <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">{children}</div>
+      <div className="flex gap-2 items-center shrink-0">{children}</div>
     </div>
   )
 }
 
-function Toggle({ checked, onChange, label }) {
+// Phone: section names above grouped cards
+function MGroup({ title, children }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked ? 'true' : 'false'}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors ${checked ? 'bg-emerald-500' : 'bg-gray-300'}`}
-    >
-      <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-6' : 'translate-x-1'}`} />
-    </button>
+    <div className="flex flex-col gap-2">
+      {title && <h2 className="m-0 px-1 text-[12px] font-semibold tracking-[0.06em] uppercase text-gray-500">{title}</h2>}
+      <Card className="overflow-hidden">{children}</Card>
+    </div>
   )
 }
 
-function IntervalSelect({ value, options, onChange, label }) {
+function MRow({ label, hint, to, first, children }) {
+  const body = (
+    <>
+      <div className="flex flex-col gap-0.5 min-w-0">
+        <span className="text-[14px] font-semibold text-gray-900">{label}</span>
+        {hint && <span className="text-[12px] text-gray-500">{hint}</span>}
+      </div>
+      {to ? (
+        <svg className="w-4 h-4 text-gray-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+      ) : (
+        <div className="flex gap-2 items-center shrink-0">{children}</div>
+      )}
+    </>
+  )
+  const cls = cx('flex justify-between items-center gap-3 px-4 py-[14px] min-h-[68px]', !first && 'border-t border-gray-100')
+  return to ? <Link to={to} className={cx(cls, 'hover:bg-gray-50')}>{body}</Link> : <div className={cls}>{body}</div>
+}
+
+const smallSelect = 'h-9 border border-gray-300 rounded-[8px] px-2.5 text-[13px] bg-white text-gray-900'
+
+function IntervalSelect({ value, options, onChange, label, bare }) {
   return (
     <select
       aria-label={label}
       value={value}
       onChange={(e) => onChange(parseInt(e.target.value, 10))}
-      className="h-9 border border-gray-200 rounded-lg px-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-dhl-red/20"
+      className={bare ? 'appearance-none bg-transparent border-0 p-0 text-[12px] text-gray-500' : smallSelect}
     >
-      {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      {options.map(([v, l]) => <option key={v} value={v}>{every(l)}</option>)}
     </select>
-  )
-}
-
-function ActionButton({ onClick, pending, children, pendingLabel = 'En cours…', disabled }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={pending || disabled}
-      className="h-9 px-3 rounded-lg border border-gray-200 bg-white text-sm font-medium text-gray-800 hover:bg-gray-50 disabled:opacity-50"
-    >
-      {pending ? pendingLabel : children}
-    </button>
   )
 }
 
 function Settings({ onLogout, authEnabled }) {
   const queryClient = useQueryClient()
+  const [params] = useSearchParams()
+  const panel = params.get('panel')
   const [reparse, setReparse] = useState(null)
   const reparseSource = useRef(null)
 
   useEffect(() => () => reparseSource.current?.close(), [])
 
   const say = (kind, text) => (kind === 'error' ? toast.error(text) : toast.success(text))
+
+  const { data: auth } = useQuery({ queryKey: ['auth-status'], queryFn: getAuthStatus, staleTime: Infinity })
 
   // ---- Synchronisation Odoo
   const { data: syncConfig } = useQuery({ queryKey: ['auto-sync-config'], queryFn: getAutoSyncConfig })
@@ -140,7 +166,7 @@ function Settings({ onLogout, authEnabled }) {
     mutationFn: startMatchParse,
     onSuccess: (data) => {
       if (data?.sync_id) window.dispatchEvent(new CustomEvent('sync-started', { detail: data.sync_id }))
-      say('success', 'Analyse et association lancées. La progression s’affiche en haut à droite.')
+      say('success', 'Association lancée. La progression s’affiche près du bouton Synchroniser.')
     },
     onError: (e) => say('error', e.message),
   })
@@ -196,125 +222,188 @@ function Settings({ onLogout, authEnabled }) {
     )
   }
 
-  const usageColor = !apiUsage ? '' : apiUsage.remaining > 150 ? 'text-emerald-700' : apiUsage.remaining > 50 ? 'text-amber-700' : 'text-red-700'
+  // ---- Shared pieces (desktop rows and phone rows)
+  const syncInterval = syncConfig?.interval_minutes || 15
+  const trackInterval = trackingConfig?.interval_minutes || 20
+  const syncHint = [
+    syncConfig?.last_sync && `Dernière : ${when(syncConfig.last_sync)}`,
+    syncConfig?.enabled && syncConfig?.next_sync && nextLabel(syncConfig.next_sync),
+  ].filter(Boolean).join(' · ') || (syncConfig?.enabled ? 'Activée' : 'Désactivée')
+  const usageHint = apiUsage
+    ? `${apiUsage.today_calls} requêtes sur ${apiUsage.max_daily} aujourd’hui · ${apiUsage.active_shipments} colis actifs`
+    : '…'
+  const usagePct = apiUsage?.max_daily ? Math.min(100, Math.round((apiUsage.today_calls / apiUsage.max_daily) * 100)) : 0
+  const usageBar = (
+    <div className="w-[120px] h-2 rounded-[4px] bg-gray-200 overflow-hidden" role="progressbar" aria-valuenow={usagePct} aria-valuemin={0} aria-valuemax={100} aria-label="Quota Ship24 utilisé">
+      <div className={cx('h-full', usagePct > 80 ? 'bg-dhl-red' : 'bg-gray-900')} style={{ width: `${usagePct}%` }} />
+    </div>
+  )
+  const advice = apiUsage && apiUsage.optimal_interval_minutes !== trackingConfig?.interval_minutes && (
+    <button
+      type="button"
+      onClick={() => updateTracking({ interval_minutes: apiUsage.optimal_interval_minutes })}
+      className="h-9 px-2.5 text-[12px] font-medium text-[#065F46] bg-[#ECFDF5] border border-[#A7F3D0] rounded-[8px]"
+      title="Intervalle qui fait tenir les appels dans le quota du jour"
+    >
+      Conseillé : {apiUsage.optimal_interval_minutes} min
+    </button>
+  )
+  const refreshNow = (
+    <Btn
+      size="row"
+      disabled={refreshAllMutation.isPending || apiUsage?.remaining === 0}
+      onClick={() => refreshAllMutation.mutate()}
+    >
+      {refreshAllMutation.isPending ? 'Actualisation…' : 'Actualiser maintenant'}
+    </Btn>
+  )
+
+  const launch = (mutation, label = 'Lancer') => (
+    <Btn size="row" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
+      {mutation.isPending ? 'En cours…' : label}
+    </Btn>
+  )
+  const reparseControl = reparse ? (
+    <div className="w-[120px] h-2 rounded-[4px] bg-gray-200 overflow-hidden" role="progressbar" aria-valuenow={reparse.percent || 0} aria-valuemin={0} aria-valuemax={100} aria-label="Relecture des PDF">
+      <div className="h-full bg-gray-900 transition-all" style={{ width: `${reparse.percent || 0}%` }} />
+    </div>
+  ) : (
+    <Btn size="row" onClick={startReparse}>Lancer</Btn>
+  )
+  const maintenance = [
+    ['Relire tous les PDF', reparse ? `En cours${reparse.total ? ` : ${reparse.completed} / ${reparse.total} fichiers` : '…'}` : 'Ré-extrait AWB et montants de toutes les factures', reparseControl],
+    ['Relire les adresses OB', 'Expéditeur et destinataire des documents OB', launch(addressesMutation)],
+    ['Resynchroniser les documents DDQ', 'Retélécharge les pièces jointes depuis Odoo', launch(ddqDocsMutation)],
+    ['Associer colis et factures maintenant', 'Relit les PDF non analysés et associe FRET, DDQ et colis', launch(matchParseMutation)],
+    ['Débloquer la synchronisation', 'Si une synchro reste affichée en cours alors qu’elle est arrêtée', launch(resetMutation, 'Débloquer')],
+  ]
+
+  const user = auth?.user
+  const account = user?.display_name || user?.email || 'Compte connecté'
+  const logout = (
+    <Btn size="row" variant="signout" onClick={onLogout}>Se déconnecter</Btn>
+  )
+
+  const pushRow = (Wrapper, extra) => (
+    <PushNotificationManager
+      renderRow={(p) => (
+        <Wrapper label={extra.label} hint={p.hint} first>
+          {p.subscribed && !extra.phone && (
+            <Btn size="row" onClick={p.test}>{p.testSent ? 'Envoyée' : 'Envoyer un test'}</Btn>
+          )}
+          <Toggle label="Notifications push" checked={p.subscribed} disabled={p.busy || !p.configured} onChange={p.toggle} />
+        </Wrapper>
+      )}
+    />
+  )
+
+  // ---- Phone sub-screens
+  const phonePanel = panel === 'maintenance' ? (
+    <MGroup>
+      {maintenance.map(([label, hint, control], i) => (
+        <MRow key={label} label={label} hint={hint} first={i === 0}>{control}</MRow>
+      ))}
+    </MGroup>
+  ) : panel === 'ship24' ? (
+    <MGroup>
+      <MRow label="Quota du jour" hint={usageHint} first>{usageBar}</MRow>
+      <MRow label="Actualiser tous les colis" hint="Interroge DHL / Ship24 maintenant">{refreshNow}</MRow>
+      {advice && <MRow label="Intervalle conseillé" hint="Tient dans le quota du jour">{advice}</MRow>}
+    </MGroup>
+  ) : null
 
   return (
-    <div className="max-w-3xl mx-auto space-y-5 pb-8">
-      <h1 className="text-2xl font-bold text-gray-900">Réglages</h1>
+    <>
+      <MobileBar
+        title={panel === 'maintenance' ? 'Maintenance' : panel === 'ship24' ? 'Usage API Ship24' : 'Réglages'}
+        back={panel ? '/settings' : '/'}
+      />
 
-      <Section title="Synchronisation Odoo" description="Le bouton Synchroniser de l’en-tête lance une synchro à la main.">
-        <Row
-          label="Synchro automatique"
-          hint={[
-            syncConfig?.last_sync && `Dernière : ${formatDateTime(syncConfig.last_sync)}`,
-            syncConfig?.enabled && syncConfig?.next_sync && `prochaine : ${formatDateTime(syncConfig.next_sync)}`,
-          ].filter(Boolean).join(' · ') || undefined}
-        >
-          <IntervalSelect
-            label="Intervalle de synchro"
-            value={syncConfig?.interval_minutes || 15}
-            options={SYNC_INTERVALS}
-            onChange={(v) => updateSync({ interval_minutes: v })}
-          />
-          <Toggle label="Synchro automatique" checked={!!syncConfig?.enabled} onChange={(v) => updateSync({ enabled: v })} />
-        </Row>
-      </Section>
-
-      <Section title="Suivi des colis" description="Statuts DHL interrogés via Ship24 pour les colis en cours.">
-        <Row
-          label="Actualisation automatique"
-          hint={[
-            trackingConfig?.last_refresh && `Dernière : ${formatDateTime(trackingConfig.last_refresh)}`,
-            trackingConfig?.enabled && trackingConfig?.next_refresh && `prochaine : ${formatDateTime(trackingConfig.next_refresh)}`,
-          ].filter(Boolean).join(' · ') || undefined}
-        >
-          {apiUsage && apiUsage.optimal_interval_minutes !== trackingConfig?.interval_minutes && (
-            <button
-              type="button"
-              onClick={() => updateTracking({ interval_minutes: apiUsage.optimal_interval_minutes })}
-              className="h-9 px-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg"
-              title="Intervalle qui fait tenir les appels API dans le quota du jour"
-            >
-              Conseillé : {apiUsage.optimal_interval_minutes} min
-            </button>
-          )}
-          <IntervalSelect
-            label="Intervalle d'actualisation"
-            value={trackingConfig?.interval_minutes || 20}
-            options={TRACKING_INTERVALS}
-            onChange={(v) => updateTracking({ interval_minutes: v })}
-          />
-          <Toggle label="Actualisation automatique" checked={!!trackingConfig?.enabled} onChange={(v) => updateTracking({ enabled: v })} />
-        </Row>
-        {apiUsage && (
-          <Row
-            label="Quota API Ship24"
-            hint={`${apiUsage.active_shipments} colis actif${apiUsage.active_shipments > 1 ? 's' : ''} · ${apiUsage.today_calls} appels aujourd’hui`}
-          >
-            <span className={`text-sm font-semibold tabular-nums ${usageColor}`}>
-              {apiUsage.remaining} / {apiUsage.max_daily} restants
-            </span>
-            <ActionButton
-              pending={refreshAllMutation.isPending}
-              pendingLabel="Actualisation…"
-              disabled={apiUsage.remaining === 0}
-              onClick={() => refreshAllMutation.mutate()}
-            >
-              Actualiser maintenant
-            </ActionButton>
-          </Row>
+      {/* Phone */}
+      <div className="md:hidden p-4 flex flex-col gap-4">
+        {phonePanel || (
+          <>
+            <MGroup title="Synchronisation">
+              <MRow
+                label="Synchro automatique"
+                hint={<IntervalSelect bare label="Intervalle de synchro" value={syncInterval} options={SYNC_INTERVALS} onChange={(v) => updateSync({ interval_minutes: v })} />}
+                first
+              >
+                <Toggle label="Synchro automatique" checked={!!syncConfig?.enabled} onChange={(v) => updateSync({ enabled: v })} />
+              </MRow>
+            </MGroup>
+            <MGroup title="Colis">
+              <MRow
+                label="Actualisation automatique"
+                hint={<IntervalSelect bare label="Intervalle d'actualisation" value={trackInterval} options={TRACKING_INTERVALS} onChange={(v) => updateTracking({ interval_minutes: v })} />}
+                first
+              >
+                <Toggle label="Actualisation automatique" checked={!!trackingConfig?.enabled} onChange={(v) => updateTracking({ enabled: v })} />
+              </MRow>
+              <MRow label="Usage API Ship24" hint={apiUsage ? `${apiUsage.today_calls} sur ${apiUsage.max_daily} aujourd’hui` : '…'} to="/settings?panel=ship24" />
+            </MGroup>
+            <MGroup title="Notifications">
+              {pushRow(MRow, { label: 'Push sur cet appareil', phone: true })}
+            </MGroup>
+            <MGroup title="Maintenance">
+              <MRow label="Outils de maintenance" hint="Relire les PDF, adresses, docs DDQ" to="/settings?panel=maintenance" first />
+            </MGroup>
+            {authEnabled && (
+              <button type="button" onClick={onLogout} className="h-11 w-full rounded-[10px] border border-gray-200 bg-white text-[14px] font-medium text-[#B91C1C]">
+                Se déconnecter
+              </button>
+            )}
+          </>
         )}
-      </Section>
+      </div>
 
-      <Section title="Notifications" description="Alertes push sur cet appareil : nouvelles factures, changements de statut des colis.">
-        <div className="px-4 md:px-5 py-3">
-          <PushNotificationManager />
-        </div>
-      </Section>
+      {/* Desktop */}
+      <div className="hidden md:flex mx-auto w-full max-w-[808px] px-6 pt-7 pb-12 flex-col gap-5">
+        <h1 className="m-0 text-[28px] font-bold tracking-[-0.02em]">Réglages</h1>
 
-      <Section title="Maintenance" description="À utiliser si des montants, des AWB ou des documents semblent faux ou manquants.">
-        <Row label="Analyser et associer" hint="Relit les PDF non analysés et associe FRET, DDQ et colis.">
-          <ActionButton pending={matchParseMutation.isPending} onClick={() => matchParseMutation.mutate()}>Lancer</ActionButton>
-        </Row>
-        <Row
-          label="Relire tous les PDF"
-          hint={reparse
-            ? `En cours${reparse.total ? ` : ${reparse.completed} / ${reparse.total} fichiers` : '…'}`
-            : 'Ré-extrait AWB et montants de toutes les factures.'}
-        >
-          {reparse ? (
-            <div className="w-32 h-2 bg-gray-100 rounded-full overflow-hidden" role="progressbar" aria-valuenow={reparse.percent || 0} aria-valuemin={0} aria-valuemax={100}>
-              <div className="h-full bg-dhl-red transition-all" style={{ width: `${reparse.percent || 0}%` }} />
-            </div>
-          ) : (
-            <ActionButton onClick={startReparse}>Lancer</ActionButton>
-          )}
-        </Row>
-        <Row label="Relire les adresses OB" hint="Expéditeur et destinataire des documents OB.">
-          <ActionButton pending={addressesMutation.isPending} onClick={() => addressesMutation.mutate()}>Lancer</ActionButton>
-        </Row>
-        <Row label="Récupérer les documents DDQ" hint="Retélécharge les pièces jointes manquantes des factures DDQ.">
-          <ActionButton pending={ddqDocsMutation.isPending} onClick={() => ddqDocsMutation.mutate()}>Lancer</ActionButton>
-        </Row>
-        <Row label="Débloquer la synchronisation" hint="Si une synchro reste affichée en cours alors qu’elle est arrêtée.">
-          <ActionButton pending={resetMutation.isPending} onClick={() => resetMutation.mutate()}>Débloquer</ActionButton>
-        </Row>
-      </Section>
-
-      {authEnabled && (
-        <Section title="Compte">
-          <Row label="Se déconnecter de cet appareil">
-            <button
-              type="button"
-              onClick={onLogout}
-              className="h-9 px-3 rounded-lg border border-red-200 bg-white text-sm font-medium text-red-700 hover:bg-red-50"
-            >
-              Déconnexion
-            </button>
+        <Section title="Synchronisation Odoo">
+          <Row label="Synchro automatique" hint={syncHint} first>
+            <IntervalSelect label="Intervalle de synchro" value={syncInterval} options={SYNC_INTERVALS} onChange={(v) => updateSync({ interval_minutes: v })} />
+            <Toggle label="Synchro automatique" checked={!!syncConfig?.enabled} onChange={(v) => updateSync({ enabled: v })} />
           </Row>
         </Section>
-      )}
-    </div>
+
+        <Section title="Suivi des colis">
+          <Row
+            label="Actualisation automatique"
+            hint={[
+              trackingConfig?.last_refresh && `Dernière : ${when(trackingConfig.last_refresh)}`,
+              trackingConfig?.enabled && trackingConfig?.next_refresh && nextLabel(trackingConfig.next_refresh),
+            ].filter(Boolean).join(' · ') || 'Interroge DHL / Ship24 pour les colis en cours'}
+            first
+          >
+            {advice}
+            <IntervalSelect label="Intervalle d'actualisation" value={trackInterval} options={TRACKING_INTERVALS} onChange={(v) => updateTracking({ interval_minutes: v })} />
+            <Toggle label="Actualisation automatique" checked={!!trackingConfig?.enabled} onChange={(v) => updateTracking({ enabled: v })} />
+          </Row>
+          <Row label="Usage de l'API Ship24" hint={usageHint}>
+            {usageBar}
+            {refreshNow}
+          </Row>
+        </Section>
+
+        <Section title="Notifications">
+          {pushRow(Row, { label: 'Notifications push sur cet appareil' })}
+        </Section>
+
+        <Section title="Maintenance">
+          {maintenance.map(([label, hint, control], i) => (
+            <Row key={label} label={label} hint={hint} first={i === 0}>{control}</Row>
+          ))}
+        </Section>
+
+        {authEnabled && (
+          <Section title="Compte">
+            <Row label={account} hint="Compte Odoo Antelope" first>{logout}</Row>
+          </Section>
+        )}
+      </div>
+    </>
   )
 }
 

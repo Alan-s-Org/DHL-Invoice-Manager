@@ -462,7 +462,7 @@ function InvoicePanel({ type, id, onClose, search }) {
             {proofList}
           </div>
           {proofInputEl}
-          <Btn size="sm" className="h-9 rounded-[10px]" onClick={() => proofInput.current?.click()} disabled={upload.isPending}>
+          <Btn size="row" onClick={() => proofInput.current?.click()} disabled={upload.isPending}>
             {upload.isPending ? 'Envoi…' : 'Ajouter'}
           </Btn>
         </section>
