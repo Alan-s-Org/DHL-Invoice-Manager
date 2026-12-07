@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Routes, Route, Link, useLocation } from 'react-router-dom'
-import Dashboard from './components/Dashboard'
+import Home from './components/Home'
 import InvoiceList from './components/InvoiceList'
 import InvoiceDetail from './components/InvoiceDetail'
 import FddqList from './components/FddqList'
@@ -283,7 +283,7 @@ function App() {
       {/* Main content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 md:px-4 py-4 md:py-6">
         <Routes>
-          <Route path="/" element={<Dashboard />} />
+          <Route path="/" element={<Home />} />
           <Route path="/tracking" element={<Tracking />} />
           <Route path="/invoices" element={<AllInvoices />} />
           <Route path="/shipments" element={<ShipmentList />} />
