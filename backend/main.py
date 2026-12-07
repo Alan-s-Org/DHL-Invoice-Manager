@@ -1732,6 +1732,99 @@ def get_home(db: Session = Depends(get_db)):
     }
 
 
+# ============== Global search (Ctrl+K) ==============
+
+@app.get("/api/search")
+def global_search(
+    q: str = Query("", description="Invoice number, AWB, client or label"),
+    limit: int = Query(6, ge=1, le=20),
+    db: Session = Depends(get_db),
+):
+    """One box for everything: invoices (FRET and DDQ) and parcels.
+
+    Each group is capped at `limit` and sorted newest first. Reads go through
+    the tenant filter like every other endpoint.
+    """
+    q = (q or "").strip()
+    if len(q) < 2:
+        return {"query": q, "invoices": [], "parcels": []}
+
+    fret_by_awb = db.query(FretDocument.fret_invoice_id).join(
+        AwbEntry, AwbEntry.fret_document_id == FretDocument.id
+    ).filter(icontains(AwbEntry.awb_number, q))
+    frets = db.query(FretInvoice).filter(or_(
+        icontains(FretInvoice.invoice_number, q),
+        icontains(FretInvoice.partner_name, q),
+        FretInvoice.id.in_(fret_by_awb),
+    )).order_by(desc(FretInvoice.invoice_date)).limit(limit).all()
+    fddqs = db.query(FddqInvoice).filter(or_(
+        icontains(FddqInvoice.invoice_number, q),
+        icontains(FddqInvoice.awb_number, q),
+        icontains(FddqInvoice.partner_name, q),
+    )).order_by(desc(FddqInvoice.invoice_date)).limit(limit).all()
+
+    invoices = [
+        {
+            "type": kind,
+            "id": inv.id,
+            "invoice_number": inv.invoice_number,
+            "awb_number": getattr(inv, "awb_number", None),
+            "amount": float(inv.amount or 0),
+            "status": inv.status,
+            "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
+        }
+        for kind, rows in (("fret", frets), ("fddq", fddqs))
+        for inv in rows
+    ]
+    invoices.sort(key=lambda i: i["invoice_date"] or "", reverse=True)
+
+    parcels = db.query(TrackedShipment).filter(or_(
+        icontains(TrackedShipment.awb_number, q),
+        icontains(TrackedShipment.label, q),
+        icontains(TrackedShipment.counterpart_name, q),
+    )).order_by(desc(TrackedShipment.created_at)).limit(limit).all()
+
+    parcel_results = [
+        {
+            "id": p.id,
+            "source": "tracking",
+            "awb_number": p.awb_number,
+            "label": p.label or p.counterpart_name,
+            "shipment_type": p.shipment_type,
+            "tracking_status": p.tracking_status,
+        }
+        for p in parcels
+    ]
+    # Parcels read from DHL invoices (Shipment) that have no tracking entry:
+    # Expéditions and Envois clients list them, so the search must find them too.
+    seen = {p["awb_number"] for p in parcel_results}
+    shipments = db.query(Shipment).filter(or_(
+        icontains(Shipment.awb_number, q),
+        icontains(Shipment.custom_name, q),
+        icontains(Shipment.shipper_name, q),
+        icontains(Shipment.consignee_name, q),
+    )).order_by(desc(Shipment.shipment_date)).limit(limit).all()
+    for s in shipments:
+        if s.awb_number in seen or len(parcel_results) >= limit:
+            continue
+        seen.add(s.awb_number)
+        outgoing = s.direction == "outgoing"
+        parcel_results.append({
+            "id": s.id,
+            "source": "shipment",
+            "awb_number": s.awb_number,
+            "label": s.custom_name or (s.consignee_name if outgoing else s.shipper_name),
+            "shipment_type": "outgoing" if outgoing else "incoming",
+            "tracking_status": None,
+        })
+
+    return {
+        "query": q,
+        "invoices": invoices[:limit],
+        "parcels": parcel_results,
+    }
+
+
 # ============== Stats Endpoint ==============
 
 @app.get("/api/stats")

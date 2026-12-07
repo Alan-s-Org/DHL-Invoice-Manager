@@ -180,6 +180,9 @@ export const checkInvoiceOdooStatus = (invoiceType, invoiceId) =>
 // AWB Search
 export const searchAwb = (awbNumber) => fetchApi(`/awb/${awbNumber}`)
 
+// Ctrl+K: invoices and parcels matching a number, AWB, client or label
+export const globalSearch = (q) => fetchApi(`/search?q=${encodeURIComponent(q)}`)
+
 // PDF URLs
 export const getFretPdfUrl = (id) => `${API_BASE}/pdf/fret/${id}`
 export const getFddqPdfUrl = (id) => `${API_BASE}/pdf/fddq/${id}`

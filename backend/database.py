@@ -41,7 +41,12 @@ if is_sqlite:
 pdf_storage = Path(os.getenv("PDF_STORAGE_PATH", "./data/pdfs"))
 pdf_storage.mkdir(parents=True, exist_ok=True)
 
-# Create engine with appropriate settings
+# Get PostgreSQL schema from environment (default: public)
+POSTGRES_SCHEMA = os.getenv("POSTGRES_SCHEMA", "public")
+
+# Create engine with appropriate settings (one branch per database type: a
+# second "if" here used to let SQLite fall through to the generic engine and
+# lose the unaccent function, which broke every search box on SQLite)
 if is_sqlite:
     engine = create_engine(
         DATABASE_URL,
@@ -52,10 +57,7 @@ if is_sqlite:
     def _register_sqlite_unaccent(dbapi_connection, connection_record):
         """Register a custom unaccent function for accent-insensitive search."""
         dbapi_connection.create_function("unaccent", 1, strip_accents)
-# Get PostgreSQL schema from environment (default: public)
-POSTGRES_SCHEMA = os.getenv("POSTGRES_SCHEMA", "public")
-
-if is_postgresql:
+elif is_postgresql:
     # PostgreSQL settings
     engine = create_engine(
         DATABASE_URL,
