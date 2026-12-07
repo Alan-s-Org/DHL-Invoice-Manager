@@ -3494,12 +3494,13 @@ async def login(request: Request, response: Response, db: Session = Depends(get_
         odoo_url = get_server_odoo_url()
         username = body.get("username", "").strip()
         password = body.get("password", "")
-        email = body.get("email", "").strip() or username
+        # The Odoo login is the identity; an "email" field from the client is
+        # ignored (it was never checked against Odoo).
 
         if not username or not password:
             raise HTTPException(status_code=400, detail="Nom d'utilisateur et mot de passe requis")
 
-        if not is_login_allowed(username) and not is_login_allowed(email):
+        if not is_login_allowed(username):
             raise HTTPException(status_code=403, detail="Ce compte n'a pas accès à l'application")
 
         # Validate against Odoo
@@ -3514,7 +3515,7 @@ async def login(request: Request, response: Response, db: Session = Depends(get_
         odoo_db = os.getenv("ODOO_DB", "irokoo-antelope-main-8818808")
         user = OdooAuthService.create_or_update_user(
             db=db,
-            email=email,
+            email=username,
             odoo_url=odoo_url,
             odoo_db=odoo_db,
             odoo_username=username,
@@ -3570,18 +3571,15 @@ async def register(request: Request, response: Response, db: Session = Depends(g
     odoo_url = get_server_odoo_url()  # never the client's
     username = body.get("username", "").strip()
     password = body.get("password", "")
-    email = body.get("email", "").strip() or username
 
     if not username or not password:
         raise HTTPException(status_code=400, detail="Nom d'utilisateur et mot de passe requis")
 
-    if not is_login_allowed(username) and not is_login_allowed(email):
+    if not is_login_allowed(username):
         raise HTTPException(status_code=403, detail="Ce compte n'a pas accès à l'application")
 
-    # Check if email already exists
-    existing = db.query(User).filter(User.email == email).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="Un compte existe deja avec cet email")
+    if OdooAuthService.find_user(db, username):
+        raise HTTPException(status_code=400, detail="Un compte existe deja pour cet identifiant")
 
     # Validate against Odoo
     success, error, user_info = await OdooAuthService.validate_odoo_credentials(
@@ -3594,11 +3592,12 @@ async def register(request: Request, response: Response, db: Session = Depends(g
     # Create user
     user = OdooAuthService.create_or_update_user(
         db=db,
-        email=email,
+        email=username,
         odoo_url=odoo_url,
+        odoo_db=os.getenv("ODOO_DB", "irokoo-antelope-main-8818808"),
         odoo_username=username,
         odoo_password=password,
-        user_info=user_info
+        display_name=user_info.get("name") if user_info else None
     )
 
     # Create session

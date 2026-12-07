@@ -175,3 +175,20 @@ def test_scoped_get_routes_do_not_crash(world):
         if r.status_code >= 500:
             errors.append((path, r.status_code, r.text[:200]))
     assert errors == []
+
+
+def test_login_email_field_cannot_take_over_another_account(world, monkeypatch):
+    # Codex review on PR 21: with valid Odoo credentials of their own, a user
+    # sent someone else's email and got that person's session.
+    fake = AsyncMock(return_value=(True, None, {"name": "Other"}))
+    with patch.object(OdooAuthService, "validate_odoo_credentials", fake):
+        r = TestClient(app).post("/api/auth/login", json={
+            "username": "other@example.com", "password": "y", "email": "alan@example.com"})
+    assert r.status_code == 200
+    assert r.json()["user"]["email"] == "other@example.com"
+
+    monkeypatch.setenv("ALLOWED_LOGINS", "alan@example.com")
+    with patch.object(OdooAuthService, "validate_odoo_credentials", fake):
+        r = TestClient(app).post("/api/auth/login", json={
+            "username": "intrus@example.com", "password": "y", "email": "alan@example.com"})
+    assert r.status_code == 403

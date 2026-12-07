@@ -9,6 +9,7 @@ import xmlrpc.client
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple, Dict, Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .models import User, UserSession
@@ -90,6 +91,15 @@ class OdooAuthService:
             return False, f"Erreur de connexion: {str(e)}", None
 
     @staticmethod
+    def find_user(db: Session, odoo_username: str) -> Optional[User]:
+        """Local account for an Odoo login (older rows may only match by email)."""
+        login = (odoo_username or "").strip()
+        return (
+            db.query(User).filter(func.lower(User.odoo_username) == login.lower()).first()
+            or db.query(User).filter(func.lower(User.email) == login.lower()).first()
+        )
+
+    @staticmethod
     def create_or_update_user(
         db: Session,
         email: str,
@@ -114,7 +124,10 @@ class OdooAuthService:
         Returns:
             User object
         """
-        user = db.query(User).filter(User.email == email).first()
+        # The account is the Odoo login that Odoo just accepted, never an
+        # email sent by the client: otherwise anyone with a portal account
+        # could take over another user's account by sending their email.
+        user = OdooAuthService.find_user(db, odoo_username)
 
         # Encrypt password before storing
         encrypted_password = encrypt_credential(odoo_password)
