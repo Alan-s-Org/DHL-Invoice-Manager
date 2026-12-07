@@ -56,7 +56,7 @@ const GearIcon = ({ className = 'w-[18px] h-[18px]' }) => (
 )
 
 // Screens that draw their own phone top bar (title, subtitle, actions)
-const OWN_MOBILE_BAR = ['/invoices']
+const OWN_MOBILE_BAR = ['/invoices', '/colis']
 
 // Screens not yet rebuilt on the mockup grid keep the former page padding
 function Padded({ children }) {
@@ -323,7 +323,7 @@ function App() {
             <Route path="/shipments" element={<ShipmentList />} />
             <Route path="/outgoing" element={<OutgoingShipments />} />
           </Route>
-          <Route path="/colis" element={<Padded><Colis /></Padded>} />
+          <Route path="/colis" element={<Colis />} />
           {/* Former FRET / DDQ screens, now part of Factures */}
           <Route path="/fret" element={<LegacyList type="fret" />} />
           <Route path="/fret/:id" element={<LegacyDetail type="fret" />} />

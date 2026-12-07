@@ -77,6 +77,7 @@ def build_envois(db: Session) -> list:
             "fret": [_side(c, fret_ids.get(c.invoice_number)) for c in costs if c.cost_type == "fret"],
             "ddq": [_side(c, fddq_ids.get(c.invoice_number)) for c in costs if c.cost_type == "fddq"],
             "tracking": None,
+            "quote_usd": float(s.quote_amount_usd) if s.quote_amount_usd is not None else None,
         }
 
     for t in db.query(TrackedShipment).all():
@@ -95,6 +96,7 @@ def build_envois(db: Session) -> list:
                 "fret": [],
                 "ddq": [],
                 "tracking": None,
+                "quote_usd": None,
             }
         else:
             e["name"] = t.label or e["name"]
@@ -113,6 +115,8 @@ def build_envois(db: Session) -> list:
             "blocked": _blocked(t),
             "has_receipt": bool(t.receipt_pdf_path),
         }
+        if t.quote_amount_usd is not None:
+            e["quote_usd"] = float(t.quote_amount_usd)
 
     today = date.today()
     for e in envois.values():
@@ -192,6 +196,72 @@ def list_envois(
         "counts": counts,
         "total": len(rows),
         "items": rows[skip:skip + limit],
+    }
+
+
+OPEN = ("unpaid", "overdue")
+
+
+def _client_row(e: dict) -> dict:
+    fret = [x for x in e["fret"] if not x["is_credit_note"]]
+    invoices = fret + e["ddq"]
+    in_transit = e["tracking"] is not None and not e["tracking"]["delivered"]
+    if in_transit:
+        status = "in_transit"
+    elif any(x["status"] in OPEN for x in invoices):
+        status = "unpaid"
+    elif invoices:
+        status = "paid"
+    else:
+        status = None
+    return {
+        "awb_number": e["awb_number"],
+        "name": e["name"],
+        "date": e["date"],
+        "quote_usd": e.get("quote_usd"),
+        "fret_eur": round(sum(x["amount_eur"] for x in fret), 2) if fret else None,
+        "ddq_eur": round(sum(x["amount_eur"] for x in e["ddq"]), 2) if e["ddq"] else None,
+        "to_pay_eur": round(sum(x["amount_eur"] for x in invoices if x["status"] in OPEN), 2),
+        "status": status,
+    }
+
+
+@router.get("/api/envois/clients")
+def envois_by_client(
+    search: Optional[str] = Query(None, description="Client name"),
+    db: Session = Depends(get_db),
+):
+    """Colis · Par client: client shipments grouped by client, quote vs FRET + DDQ billed."""
+    groups: dict = {}
+    for e in build_envois(db):
+        if e["direction"] != "outgoing":
+            continue
+        client = (e["counterpart"] or e["name"] or "Sans client").strip()
+        if search and search.strip().lower() not in client.lower():
+            continue
+        groups.setdefault(client, []).append(_client_row(e))
+
+    out = []
+    for name, rows in groups.items():
+        rows.sort(key=lambda r: r["date"] or "", reverse=True)
+        out.append({
+            "name": name,
+            "count": len(rows),
+            "quote_usd": round(sum(r["quote_usd"] or 0 for r in rows), 2),
+            "billed_eur": round(sum((r["fret_eur"] or 0) + (r["ddq_eur"] or 0) for r in rows), 2),
+            "to_pay_eur": round(sum(r["to_pay_eur"] for r in rows), 2),
+            "envois": rows,
+        })
+    out.sort(key=lambda g: max(r["date"] or "" for r in g["envois"]), reverse=True)
+    return {
+        "summary": {
+            "clients": len(out),
+            "envois": sum(g["count"] for g in out),
+            "quote_usd": round(sum(g["quote_usd"] for g in out), 2),
+            "billed_eur": round(sum(g["billed_eur"] for g in out), 2),
+            "to_pay_eur": round(sum(g["to_pay_eur"] for g in out), 2),
+        },
+        "groups": out,
     }
 
 
