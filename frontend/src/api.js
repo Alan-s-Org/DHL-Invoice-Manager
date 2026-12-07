@@ -25,6 +25,9 @@ async function fetchApi(endpoint, options = {}) {
 // Stats
 export const fetchStats = () => fetchApi('/stats')
 
+// Accueil "À faire": totals and the list of things to handle, computed server-side
+export const fetchHome = () => fetchApi('/home')
+
 // Sync - one action: every former mode hit the same POST /api/sync
 export const startSync = () => fetchApi('/sync', { method: 'POST' })
 export const startMatchParse = () => fetchApi('/sync/match-parse', { method: 'POST' })

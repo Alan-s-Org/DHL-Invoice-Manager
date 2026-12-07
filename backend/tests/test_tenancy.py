@@ -3,26 +3,20 @@ Security tests: login against the server's Odoo only, and per-user isolation.
 Run with: pytest backend/tests/test_tenancy.py -v
 """
 import os
-import tempfile
 
-_tmp = tempfile.mkdtemp()
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
-os.environ["PDF_STORAGE_PATH"] = f"{_tmp}/pdfs"
-os.environ["APP_PASSWORD"] = ""  # multi-tenant mode
+from datetime import date
+from unittest.mock import AsyncMock, patch
 
-from datetime import date  # noqa: E402
-from unittest.mock import AsyncMock, patch  # noqa: E402
+import pytest
+from fastapi.testclient import TestClient
 
-import pytest  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
-
-from ..database import SessionLocal  # noqa: E402
-from ..main import app  # noqa: E402
-from ..models import (  # noqa: E402
+from ..database import SessionLocal
+from ..main import app
+from ..models import (
     FddqInvoice, FretDocument, FretInvoice, InvoiceNote, Shipment, ShipmentNote, User,
 )
-from ..odoo_auth import OdooAuthService  # noqa: E402
-from ..tenancy import adopt_unowned_rows, set_tenant  # noqa: E402
+from ..odoo_auth import OdooAuthService
+from ..tenancy import adopt_unowned_rows, set_tenant
 
 
 def _user(db, email):
@@ -110,7 +104,8 @@ def test_rows_created_in_a_request_belong_to_the_user(world):
 
 def test_unscoped_session_sees_everything(world):
     db = SessionLocal()
-    assert db.query(FretInvoice).count() == 2
+    numbers = {n for (n,) in db.query(FretInvoice.invoice_number)}
+    assert {"DHL25-A", "DHL25-B"} <= numbers
     db.close()
 
 

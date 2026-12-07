@@ -291,6 +291,8 @@ function AllInvoices() {
                 <option value="">Tous statuts</option>
                 <option value="paid">Paye</option>
                 <option value="unpaid">Non paye</option>
+                <option value="overdue">En retard</option>
+                <option value="due_soon">Echeance sous 7 jours</option>
               </select>
 
               {/* Date range */}
