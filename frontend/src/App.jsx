@@ -220,75 +220,64 @@ function App() {
         </div>
       )}
 
-      {/* Header */}
-      <header className="bg-dhl-yellow border-b-4 border-dhl-red sticky top-0 z-40 safe-top">
-        <div className="max-w-7xl mx-auto px-3 md:px-4 py-3 md:py-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 md:gap-4">
-              <h1 className="text-lg md:text-2xl font-bold text-gray-900">
-                Gestion Factures DHL
-              </h1>
-              <span className="text-xs md:text-sm text-gray-700 hidden sm:inline">SBH</span>
-            </div>
+      {/* Header: white bar, yellow top border, tabs inline (as in the mockups) */}
+      <header className="bg-white border-b border-gray-200 border-t-4 border-t-dhl-yellow sticky top-0 z-40 safe-top no-print">
+        <div className="max-w-[1200px] mx-auto px-3 md:px-6 min-h-[56px] md:min-h-[64px] flex items-center gap-3 md:gap-6">
+          <Link to="/" className="flex items-center gap-2.5 shrink-0 text-gray-900 hover:text-gray-900" aria-label="Accueil">
+            <span className="w-8 h-8 rounded-lg bg-dhl-yellow flex items-center justify-center text-[11px] font-bold text-dhl-red">SBH</span>
+            <span className="font-semibold text-[15px]">Factures DHL</span>
+          </Link>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setSearchOpen(true)}
-                aria-label="Rechercher (Ctrl K)"
-                title="Rechercher (Ctrl K)"
-                className="flex items-center gap-2 h-10 px-2.5 md:px-3 rounded-lg text-gray-900 hover:bg-yellow-400 md:bg-white/60 md:hover:bg-white md:min-w-[13rem]"
-              >
-                <svg className="w-5 h-5 md:w-4 md:h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
-                </svg>
-                <span className="hidden md:inline text-sm text-gray-600">Rechercher…</span>
-                <kbd className="hidden md:inline ml-auto rounded border border-gray-300 bg-white px-1.5 text-[11px] text-gray-500">Ctrl K</kbd>
-              </button>
-              <SyncButton />
-              <Link
-                to="/settings"
-                aria-label="Réglages"
-                title="Réglages"
-                className={`flex items-center justify-center w-10 h-10 rounded-lg ${
-                  isActive('/settings') ? 'bg-white text-dhl-red' : 'text-gray-900 hover:bg-yellow-400'
-                }`}
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                </svg>
-              </Link>
-            </div>
-          </div>
-        </div>
-      </header>
-
-      {/* Desktop Navigation */}
-      <nav className="bg-white shadow-sm hidden md:block sticky top-[60px] z-30">
-        <div className="max-w-7xl mx-auto px-4">
-          <div className="flex gap-1 overflow-x-auto">
+          <nav aria-label="Navigation principale" className="hidden md:flex gap-1">
             {NAV_LINKS.map((link) => (
               <Link
                 key={link.path}
                 to={link.path}
                 aria-current={isTabActive(link) ? 'page' : undefined}
-                className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
-                  isTabActive(link)
-                    ? 'border-dhl-red text-dhl-red'
-                    : 'border-transparent text-gray-600 hover:text-gray-900 hover:border-gray-300'
+                className={`px-3.5 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${
+                  isTabActive(link) ? 'bg-gray-900 text-white hover:text-white' : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
                 }`}
               >
-                <NavIcon name={link.icon} className="w-4 h-4" />
                 {link.label}
               </Link>
             ))}
+          </nav>
+
+          <div className="flex-1 flex items-center justify-end gap-2 md:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Rechercher (Ctrl K)"
+              title="Rechercher (Ctrl K)"
+              className="flex items-center gap-2 h-10 w-10 md:w-[300px] lg:w-[300px] md:max-w-full justify-center md:justify-start md:px-3 rounded-[10px] md:border border-gray-200 md:bg-gray-50 text-gray-500 hover:bg-gray-100 shrink md:shrink"
+            >
+              <svg className="w-5 h-5 md:w-4 md:h-4 shrink-0" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path strokeLinecap="round" d="M20 20l-3.5-3.5" />
+              </svg>
+              <span className="hidden md:inline flex-1 text-left text-sm truncate">Facture, AWB, client…</span>
+              <kbd className="hidden md:inline rounded border border-gray-200 px-1.5 text-[11px] font-sans text-gray-500">Ctrl K</kbd>
+            </button>
+            <SyncButton />
+            <Link
+              to="/settings"
+              aria-label="Réglages"
+              title="Réglages"
+              className={`flex items-center justify-center w-10 h-10 shrink-0 rounded-[10px] border ${
+                isActive('/settings') ? 'border-gray-900 bg-gray-900 text-white hover:text-white' : 'border-gray-200 bg-white text-gray-900 hover:bg-gray-50'
+              }`}
+            >
+              <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path strokeLinecap="round" d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" />
+              </svg>
+            </Link>
           </div>
         </div>
-      </nav>
+      </header>
 
       {/* Main content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 md:px-4 py-4 md:py-6">
+      <main className="flex-1 max-w-[1200px] w-full mx-auto px-3 md:px-6 py-4 md:py-7">
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/invoices" element={<AllInvoices />} />

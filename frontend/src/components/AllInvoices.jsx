@@ -2,15 +2,12 @@ import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
-  fetchAllInvoices, getFretPdfUrl, getFddqPdfUrl, getOverduePaymentUrl, refreshPaymentStatus,
+  fetchAllInvoices, getOverduePaymentUrl, refreshPaymentStatus,
 } from '../api'
 import { formatCurrency, formatDate, isOverdue } from '../lib/utils'
-import { goToPayment, payInvoice } from '../lib/payment'
-import PdfViewerModal from './PdfViewerModal'
-import AWBLink from './AWBLink'
+import { goToPayment } from '../lib/payment'
 import PayAllDialog from './PayAllDialog'
-import InvoiceDetail from './InvoiceDetail'
-import FddqInvoiceDetail from './FddqInvoiceDetail'
+import InvoicePanel from './InvoicePanel'
 import { toast } from '../lib/feedback'
 
 const TABS = [
@@ -26,8 +23,6 @@ const STATUS_BADGE = {
   unpaid: ['À payer', 'bg-amber-100 text-amber-900'],
 }
 
-const pdfUrl = (inv) => (inv.type === 'fret' ? getFretPdfUrl(inv.id) : getFddqPdfUrl(inv.id))
-
 function statusOf(inv) {
   if (inv.status === 'paid') return 'paid'
   if (inv.due_date && isOverdue(inv.due_date) && !inv.is_credit_note) return 'overdue'
@@ -40,42 +35,12 @@ function Chip({ active, onClick, children }) {
       type="button"
       onClick={onClick}
       aria-pressed={active ? 'true' : 'false'}
-      className={`shrink-0 whitespace-nowrap h-8 px-3 rounded-full text-sm font-medium border transition-colors ${
-        active ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-200 hover:border-gray-300'
+      className={`shrink-0 whitespace-nowrap h-9 px-3 rounded-full text-[13px] font-medium border transition-colors ${
+        active ? 'bg-gray-100 text-gray-900 border-gray-900' : 'bg-white text-gray-900 border-gray-200 hover:border-gray-300'
       }`}
     >
       {children}
     </button>
-  )
-}
-
-function DetailPanel({ type, id, onClose }) {
-  useEffect(() => {
-    const onKey = (e) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
-
-  return (
-    <>
-      <div className="fixed inset-0 z-40 bg-gray-900/20 hidden lg:block no-print" onClick={onClose} />
-      <aside
-        aria-label="Détail de la facture"
-        className="fixed z-50 inset-0 lg:inset-y-0 lg:left-auto lg:right-0 lg:w-[620px] bg-gray-50 lg:border-l border-gray-200 shadow-2xl overflow-y-auto"
-      >
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 bg-white border-b border-gray-200 px-4 py-2 no-print">
-          <span className="text-sm font-medium text-gray-600">{type === 'fret' ? 'Facture FRET' : 'Facture DDQ'}</span>
-          <button onClick={onClose} className="h-9 px-3 rounded-lg border border-gray-200 text-sm font-medium hover:bg-gray-50">
-            Fermer
-          </button>
-        </div>
-        <div className="p-4">
-          {type === 'fret'
-            ? <InvoiceDetail key={`fret-${id}`} id={id} onClose={onClose} />
-            : <FddqInvoiceDetail key={`fddq-${id}`} id={id} onClose={onClose} />}
-        </div>
-      </aside>
-    </>
   )
 }
 
@@ -99,8 +64,6 @@ function AllInvoices() {
 
   const [search, setSearch] = useState(urlSearch)
   const [showDates, setShowDates] = useState(Boolean(fromDate || toDate))
-  const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
-  const [payingKey, setPayingKey] = useState(null)
   const [confirmAll, setConfirmAll] = useState(false)
 
   // Functional update: a debounced search that fires after a tab or filter
@@ -180,17 +143,6 @@ function AllInvoices() {
     },
   })
 
-  const payOne = async (inv) => {
-    const key = `${inv.type}-${inv.id}`
-        setPayingKey(key)
-    try {
-      await payInvoice(inv.type, inv.id)
-    } catch (e) {
-      toast.error(`Paiement de ${inv.invoice_number} impossible : ${e.message}`)
-      setPayingKey(null)
-    }
-  }
-
   const openInvoice = (inv) => navigate({ pathname: `/invoices/${inv.type}/${inv.id}`, search: searchParams.toString() })
   const closePanel = () => navigate({ pathname: '/invoices', search: searchParams.toString() })
 
@@ -203,13 +155,6 @@ function AllInvoices() {
   return (
     <>
       <div className="space-y-4">
-        <PdfViewerModal
-          isOpen={pdfModal.isOpen}
-          onClose={() => setPdfModal({ isOpen: false, url: '', title: '' })}
-          pdfUrl={pdfModal.url}
-          title={pdfModal.title}
-        />
-
         {/* Print header - only visible when printing */}
         <div className="print-header hidden">
           <h1>DHL - Factures · {tabLabel}</h1>
@@ -311,143 +256,120 @@ function AllInvoices() {
           </p>
         )}
 
-        {isLoading && !data && (
-          <div className="space-y-2" aria-busy="true">
-            {[0, 1, 2, 3, 4].map((i) => <div key={i} className="h-14 rounded-xl bg-gray-200 animate-pulse" />)}
-          </div>
-        )}
+        {/* List and, on wide screens, the detail panel beside it (mockup) */}
+        <div className="flex gap-5 items-start">
+          <div className="flex-1 min-w-0 space-y-4">
+          {isLoading && !data && (
+            <div className="space-y-2" aria-busy="true">
+              {[0, 1, 2, 3, 4].map((i) => <div key={i} className="h-14 rounded-xl bg-gray-200 animate-pulse" />)}
+            </div>
+          )}
 
-        {!data && listError && !isLoading && (
-          <div role="alert" className="rounded-2xl border border-red-200 bg-white p-6 text-center">
-            <p className="font-medium text-gray-900">Impossible de charger les factures.</p>
-            <p className="mt-1 text-sm text-gray-500">{listError.message}</p>
-            <button onClick={() => refetch()} disabled={isFetching} className="mt-4 h-10 px-4 rounded-lg bg-gray-900 text-white text-sm font-semibold disabled:opacity-60">
-              {isFetching ? 'Nouvel essai…' : 'Réessayer'}
-            </button>
-          </div>
-        )}
+          {!data && listError && !isLoading && (
+            <div role="alert" className="rounded-2xl border border-red-200 bg-white p-6 text-center">
+              <p className="font-medium text-gray-900">Impossible de charger les factures.</p>
+              <p className="mt-1 text-sm text-gray-500">{listError.message}</p>
+              <button onClick={() => refetch()} disabled={isFetching} className="mt-4 h-10 px-4 rounded-lg bg-gray-900 text-white text-sm font-semibold disabled:opacity-60">
+                {isFetching ? 'Nouvel essai…' : 'Réessayer'}
+              </button>
+            </div>
+          )}
 
-        {data && invoices.length === 0 && (
-          <div className="rounded-2xl border border-gray-200 bg-white p-8 text-center text-sm text-gray-500">
-            {urlSearch ? `Aucune facture ne correspond à « ${urlSearch} ».` : 'Aucune facture dans cet onglet.'}
-          </div>
-        )}
+          {data && invoices.length === 0 && (
+            <div className="rounded-2xl border border-gray-200 bg-white p-8 text-center text-sm text-gray-500">
+              {urlSearch ? `Aucune facture ne correspond à « ${urlSearch} ».` : 'Aucune facture dans cet onglet.'}
+            </div>
+          )}
 
-        {invoices.length > 0 && (
-          <div className="rounded-2xl border border-gray-200 bg-white overflow-hidden">
-            {/* Desktop table */}
-            <table className="hidden md:table w-full text-sm">
-              <thead className="bg-gray-50 text-left text-xs font-semibold text-gray-500">
-                <tr>
-                  <th className="px-4 py-2">Échéance</th>
-                  <th className="px-4 py-2">Facture</th>
-                  <th className="px-4 py-2">AWB</th>
-                  <th className="px-4 py-2 text-right">Montant</th>
-                  <th className="px-4 py-2">Statut</th>
-                  <th className="px-4 py-2 no-print"><span className="sr-only">Actions</span></th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
+          {invoices.length > 0 && (
+            <div className="rounded-2xl border border-gray-200 bg-white overflow-hidden">
+              {/* Desktop table */}
+              <table className="hidden md:table w-full text-sm">
+                <thead className="bg-gray-50 text-left text-xs font-semibold text-gray-500">
+                  <tr>
+                    <th className="px-4 py-2">Échéance</th>
+                    <th className="px-4 py-2">Facture</th>
+                    <th className="px-4 py-2">AWB</th>
+                    <th className="px-4 py-2 text-right">Montant</th>
+                    <th className="px-4 py-2">Statut</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {invoices.map((inv) => {
+                    const st = statusOf(inv)
+                    const key = `${inv.type}-${inv.id}`
+                    const selected = panelType === inv.type && String(panelId) === String(inv.id)
+                    return (
+                      <tr
+                        key={key}
+                        onClick={() => openInvoice(inv)}
+                        className={`cursor-pointer ${selected ? 'bg-amber-50' : 'hover:bg-gray-50'}`}
+                      >
+                        <td className={`px-4 py-3 whitespace-nowrap ${st === 'overdue' ? 'text-red-700 font-medium' : 'text-gray-600'}`}>
+                          {formatDate(inv.due_date || inv.invoice_date)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-gray-900">{inv.invoice_number}</div>
+                          <div className="text-xs text-gray-500">
+                            {inv.type === 'fret' ? 'FRET' : 'DDQ'}
+                            {inv.is_credit_note && ' · avoir'}
+                            {inv.is_orphan && ' · orpheline'}
+                            {inv.standalone && ' · DDQ seule'}
+                            {inv.partner_name && ` · ${inv.partner_name}`}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-gray-600 tabular-nums" title={inv.awb_numbers?.length > 1 ? inv.awb_numbers.join(', ') : undefined}>
+                          {inv.awb_numbers?.length > 1 ? `${inv.awb_numbers.length} AWB` : inv.awb_numbers?.[0] || inv.awb_number || <span className="text-gray-400">-</span>}
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap">
+                          {formatCurrency(inv.amount_eur ?? inv.amount)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className={`text-xs font-semibold rounded-md px-2 py-1 whitespace-nowrap ${STATUS_BADGE[st][1]}`}>{STATUS_BADGE[st][0]}</span>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+
+              {/* Mobile list */}
+              <ul className="md:hidden divide-y divide-gray-100">
                 {invoices.map((inv) => {
                   const st = statusOf(inv)
                   const key = `${inv.type}-${inv.id}`
-                  const selected = panelType === inv.type && String(panelId) === String(inv.id)
                   return (
-                    <tr
-                      key={key}
-                      onClick={() => openInvoice(inv)}
-                      className={`cursor-pointer ${selected ? 'bg-amber-50' : 'hover:bg-gray-50'}`}
-                    >
-                      <td className={`px-4 py-3 whitespace-nowrap ${st === 'overdue' ? 'text-red-700 font-medium' : 'text-gray-600'}`}>
-                        {formatDate(inv.due_date || inv.invoice_date)}
-                      </td>
-                      <td className="px-4 py-3">
+                    <li key={key} className="flex items-center gap-3 px-4 py-3" onClick={() => openInvoice(inv)}>
+                      <div className="min-w-0 flex-1">
                         <div className="font-semibold text-gray-900">{inv.invoice_number}</div>
-                        <div className="text-xs text-gray-500">
+                        <div className="text-xs text-gray-500 truncate">
                           {inv.type === 'fret' ? 'FRET' : 'DDQ'}
-                          {inv.is_credit_note && ' · avoir'}
-                          {inv.is_orphan && ' · orpheline'}
-                          {inv.standalone && ' · DDQ seule'}
-                          {inv.partner_name && ` · ${inv.partner_name}`}
+                          {inv.awb_number && ` · AWB ${inv.awb_number}`}
+                          {' · '}{formatDate(inv.due_date || inv.invoice_date)}
                         </div>
-                      </td>
-                      <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                        {inv.awb_numbers?.length > 0 ? (
-                          <div className="flex flex-wrap gap-1 max-w-[220px]">
-                            {inv.awb_numbers.slice(0, 2).map((awb) => <AWBLink key={awb} awbNumber={awb} size="sm" />)}
-                            {inv.awb_numbers.length > 2 && (
-                              <span className="text-xs text-gray-500" title={inv.awb_numbers.slice(2).join(', ')}>+{inv.awb_numbers.length - 2}</span>
-                            )}
-                          </div>
-                        ) : <span className="text-gray-400">-</span>}
-                      </td>
-                      <td className="px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap">
-                        {formatCurrency(inv.amount_eur ?? inv.amount)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className={`text-xs font-semibold rounded-md px-2 py-1 whitespace-nowrap ${STATUS_BADGE[st][1]}`}>{STATUS_BADGE[st][0]}</span>
-                      </td>
-                      <td className="px-4 py-3 no-print" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex justify-end gap-2">
-                          {inv.odoo_id && inv.status !== 'paid' && (
-                            <button
-                              onClick={() => payOne(inv)}
-                              disabled={payingKey === key}
-                              className="h-8 px-3 rounded-lg bg-dhl-red text-white text-xs font-semibold disabled:opacity-60"
-                            >
-                              {payingKey === key ? '…' : 'Payer'}
-                            </button>
-                          )}
-                          <button
-                            onClick={() => setPdfModal({ isOpen: true, url: pdfUrl(inv), title: `${inv.invoice_number}.pdf` })}
-                            className="h-8 px-3 rounded-lg border border-gray-200 text-xs font-medium hover:bg-gray-50"
-                          >
-                            PDF
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-semibold tabular-nums">{formatCurrency(inv.amount_eur ?? inv.amount)}</div>
+                        <span className={`text-[11px] font-semibold rounded px-1.5 py-0.5 ${STATUS_BADGE[st][1]}`}>{STATUS_BADGE[st][0]}</span>
+                      </div>
+                    </li>
                   )
                 })}
-              </tbody>
-            </table>
+              </ul>
 
-            {/* Mobile list */}
-            <ul className="md:hidden divide-y divide-gray-100">
-              {invoices.map((inv) => {
-                const st = statusOf(inv)
-                const key = `${inv.type}-${inv.id}`
-                return (
-                  <li key={key} className="flex items-center gap-3 px-4 py-3" onClick={() => openInvoice(inv)}>
-                    <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-gray-900">{inv.invoice_number}</div>
-                      <div className="text-xs text-gray-500 truncate">
-                        {inv.type === 'fret' ? 'FRET' : 'DDQ'}
-                        {inv.awb_number && ` · AWB ${inv.awb_number}`}
-                        {' · '}{formatDate(inv.due_date || inv.invoice_date)}
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div className="font-semibold tabular-nums">{formatCurrency(inv.amount_eur ?? inv.amount)}</div>
-                      <span className={`text-[11px] font-semibold rounded px-1.5 py-0.5 ${STATUS_BADGE[st][1]}`}>{STATUS_BADGE[st][0]}</span>
-                    </div>
-                  </li>
-                )
-              })}
-            </ul>
-
-            {data.total > invoices.length && (
-              <p className="px-4 py-3 border-t border-gray-100 text-sm text-gray-500">
-                {invoices.length} affichées sur {data.total}. Affine la recherche pour voir les autres.
-              </p>
-            )}
+              {data.total > invoices.length && (
+                <p className="px-4 py-3 border-t border-gray-100 text-sm text-gray-500">
+                  {invoices.length} affichées sur {data.total}. Affine la recherche pour voir les autres.
+                </p>
+              )}
+            </div>
+          )}
           </div>
-        )}
-
+          {panelType && panelId && (
+            <InvoicePanel key={`${panelType}-${panelId}`} type={panelType} id={panelId} onClose={closePanel} search={searchParams.toString()} />
+          )}
+        </div>
       </div>
-
-      {/* Outside the spaced container: a fixed element there would get its margin */}
-      {panelType && panelId && <DetailPanel type={panelType} id={panelId} onClose={closePanel} />}
 
       {confirmAll && (
         <PayAllDialog

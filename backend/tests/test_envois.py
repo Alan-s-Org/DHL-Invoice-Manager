@@ -102,3 +102,12 @@ def test_envois_match_fret_and_ddq_per_awb():
 
     assert c.get("/api/envois/1000000002").json()["ddq"][0]["invoice_number"] == "FDDQ26-20000"
     assert c.get("/api/envois/9999999999").status_code == 404
+
+    fret_id = c.get("/api/envois/1000000001").json()["fret"][0]["id"]
+    linked = c.get(f"/api/envois/by-invoice/fret/{fret_id}").json()
+    assert [e["awb_number"] for e in linked["envois"]] == ["1000000001"]
+    assert linked["envois"][0]["ddq"][0]["invoice_number"] == "FDDQ26-13714"
+    ddq_id = c.get("/api/envois/1000000001").json()["ddq"][0]["id"]
+    assert [e["awb_number"] for e in c.get(f"/api/envois/by-invoice/fddq/{ddq_id}").json()["envois"]] == ["1000000001"]
+    assert c.get("/api/envois/by-invoice/fret/999999").status_code == 404
+    assert c.get("/api/envois/by-invoice/autre/1").status_code == 404

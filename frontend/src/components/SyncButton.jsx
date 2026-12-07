@@ -229,7 +229,7 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
     <>
       <div className="flex items-center gap-2">
         {!isLoading && (
-          <span className="hidden lg:inline text-xs text-gray-700" title={lastSync ? new Date(lastSync).toLocaleString('fr-FR') : undefined}>
+          <span className="hidden xl:inline text-xs text-gray-500" title={lastSync ? new Date(lastSync).toLocaleString('fr-FR') : undefined}>
             {lastSyncLabel}
           </span>
         )}
@@ -237,7 +237,7 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
           onClick={() => (isLoading ? null : syncMutation.mutate())}
           aria-busy={isLoading ? 'true' : 'false'}
           title={isLoading ? 'Synchronisation en cours' : `Synchroniser avec Odoo · ${lastSyncLabel}`}
-          className={`relative flex items-center justify-center gap-2 h-10 px-3 md:px-4 rounded-lg text-sm font-semibold overflow-hidden transition-colors ${
+          className={`relative flex items-center justify-center gap-2 h-10 px-3 md:px-3.5 rounded-[10px] border border-gray-200 text-sm font-medium overflow-hidden transition-colors ${
             isLoading
               ? 'bg-white text-gray-700 cursor-default'
               : 'bg-white text-gray-900 hover:bg-gray-50 active:scale-[0.98]'
