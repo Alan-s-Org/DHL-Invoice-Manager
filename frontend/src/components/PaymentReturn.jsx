@@ -1,9 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { refreshPaymentStatus, checkInvoiceOdooStatus } from '../api'
-
-const API_BASE = '/api'
+import { refreshPaymentStatus, checkInvoiceOdooStatus, processPaymentReturn } from '../api'
 
 function PaymentReturn() {
   const [searchParams] = useSearchParams()
@@ -59,21 +57,14 @@ function PaymentReturn() {
         return processGroupReturn()
       }
       try {
-        const response = await fetch(
-          `${API_BASE}/payment-return?invoice_type=${invoiceType}&invoice_id=${invoiceId}`,
-          { method: 'POST', credentials: 'include' }
-        )
-
-        if (!response.ok) throw new Error('Erreur lors du traitement')
-
-        const data = await response.json()
+        const data = await processPaymentReturn(invoiceType, invoiceId)
         setResult(data)
 
         if (data.status === 'paid') {
           setStatus('success')
           invalidateAll()
           setTimeout(() => {
-            navigate(`/${invoiceType}/${invoiceId}`)
+            navigate(`/invoices/${invoiceType}/${invoiceId}`)
           }, 3000)
         } else {
           // Status not yet 'paid' — use per-invoice check (backfills odoo_id + checks Odoo directly)
@@ -107,7 +98,7 @@ function PaymentReturn() {
           }
 
           setTimeout(() => {
-            navigate(`/${invoiceType}/${invoiceId}`)
+            navigate(`/invoices/${invoiceType}/${invoiceId}`)
           }, resolved ? 2000 : 3000)
         }
       } catch (e) {
@@ -115,7 +106,7 @@ function PaymentReturn() {
         setStatus('error')
         // Still redirect after delay
         setTimeout(() => {
-          navigate(`/${invoiceType}/${invoiceId}`)
+          navigate(`/invoices/${invoiceType}/${invoiceId}`)
         }, 3000)
       }
     }
@@ -198,7 +189,7 @@ function PaymentReturn() {
           </button>
         ) : invoiceType && invoiceId ? (
           <button
-            onClick={() => navigate(`/${invoiceType}/${invoiceId}`)}
+            onClick={() => navigate(`/invoices/${invoiceType}/${invoiceId}`)}
             className="mt-4 text-dhl-red hover:underline text-sm"
           >
             Voir la facture

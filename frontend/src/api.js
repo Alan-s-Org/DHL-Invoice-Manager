@@ -169,6 +169,10 @@ export const getOverduePaymentUrl = () =>
 export const refreshPaymentStatus = () =>
   fetchApi('/invoices/refresh-payment-status', { method: 'POST' })
 
+// After PayZen sends the user back: ask the backend to record the payment
+export const processPaymentReturn = (invoiceType, invoiceId) =>
+  fetchApi(`/payment-return?invoice_type=${invoiceType}&invoice_id=${invoiceId}`, { method: 'POST' })
+
 // Check Odoo status for a single invoice (with backfill + full diagnostics)
 export const checkInvoiceOdooStatus = (invoiceType, invoiceId) =>
   fetchApi(`/invoices/${invoiceType}/${invoiceId}/check-odoo-status`, { method: 'POST' })

@@ -1,3 +1,5 @@
+import { getPaymentUrl } from '../api'
+
 /**
  * Send the browser to the PayZen page returned by the payment endpoints.
  * Odoo answers either with an auto-submitting form (PayZen) or a plain URL.
@@ -19,4 +21,14 @@ export function goToPayment(result) {
     return true
   }
   return false
+}
+
+/**
+ * Pay one invoice: ask the backend for the PayZen page and go there.
+ * Throws when Odoo gives no payment page, so callers can tell the user.
+ */
+export async function payInvoice(invoiceType, invoiceId) {
+  if (!goToPayment(await getPaymentUrl(invoiceType, invoiceId))) {
+    throw new Error('Odoo n’a pas renvoyé de lien de paiement.')
+  }
 }

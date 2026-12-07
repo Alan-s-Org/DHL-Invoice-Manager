@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { subscribeGlobalEvents } from '../api'
+import { formatCurrency } from '../lib/utils'
 
 function NotificationToast() {
   const [notifications, setNotifications] = useState([])
@@ -52,10 +53,6 @@ function NotificationToast() {
 
   const dismissNotification = (id) => {
     setNotifications(prev => prev.filter(n => n.id !== id))
-  }
-
-  const formatCurrency = (amount) => {
-    return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' }).format(amount || 0)
   }
 
   const getTrackingBorderColor = (notificationType) => {

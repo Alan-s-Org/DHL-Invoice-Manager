@@ -43,4 +43,5 @@ export {
   SkeletonTable,
   SkeletonList,
   SkeletonInvoiceRow,
+  SkeletonDetail,
 } from './Skeleton'

@@ -5,6 +5,9 @@ import { fetchOutgoingShipments, updateShipment, deleteShipment, deleteTrackedSh
 import AWBLink from './AWBLink'
 import InvoiceLink from './InvoiceLink'
 import PdfViewerModal from './PdfViewerModal'
+import { toast, confirmAction } from '../lib/feedback'
+import { formatCurrency, formatDate } from '../lib/utils'
+import { SkeletonList } from './ui'
 
 function OutgoingShipments() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -77,7 +80,7 @@ function OutgoingShipments() {
       setShowImportForm(false)
       setImportFile(null)
       setImportLabel('')
-      alert(`Recu importe avec succes!\nAWB: ${data.awb_number}\nClient: ${data.consignee_name || 'N/A'}\nTarif estime: ${data.quote_amount_usd ? data.quote_amount_usd.toFixed(2) + ' USD' : 'N/A'}`)
+      toast.success(`Reçu importé : AWB ${data.awb_number}${data.consignee_name ? `, client ${data.consignee_name}` : ''}${data.quote_amount_usd ? `, tarif estimé ${data.quote_amount_usd.toFixed(2)} USD` : ''}.`)
     },
   })
 
@@ -145,22 +148,6 @@ function OutgoingShipments() {
       setUploadingReceipt(trackingId)
       uploadReceiptMutation.mutate({ id: trackingId, file })
     }
-  }
-
-  const formatDate = (dateStr) => {
-    if (!dateStr) return '-'
-    // Date-only strings (YYYY-MM-DD) parse as UTC midnight, which shifts the
-    // day back in negative-offset timezones (St Barth = UTC-4). Parse as local.
-    const s = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
-    return new Date(s).toLocaleDateString('fr-FR')
-  }
-
-  const formatCurrency = (amount, currency = 'EUR') => {
-    if (amount === null || amount === undefined) return '-'
-    return new Intl.NumberFormat('fr-FR', {
-      style: 'currency',
-      currency,
-    }).format(amount)
   }
 
   const openPdf = (url, title) => {
@@ -338,9 +325,9 @@ function OutgoingShipments() {
                 <button
                   type="submit"
                   className="btn-primary"
-                  disabled={importReceiptMutation.isLoading || !importFile}
+                  disabled={importReceiptMutation.isPending || !importFile}
                 >
-                  {importReceiptMutation.isLoading ? 'Import en cours...' : 'Importer et creer le suivi'}
+                  {importReceiptMutation.isPending ? 'Import en cours...' : 'Importer et creer le suivi'}
                 </button>
               </div>
               {importReceiptMutation.isError && (
@@ -403,10 +390,7 @@ function OutgoingShipments() {
 
       {/* Loading */}
       {isLoading && (
-        <div className="card p-8 text-center">
-          <div className="spinner mx-auto"></div>
-          <p className="mt-2 text-gray-500 text-sm">Chargement...</p>
-        </div>
+        <SkeletonList items={6} aria-busy="true" />
       )}
 
       {/* Shipments by Client */}
@@ -682,9 +666,9 @@ function OutgoingShipments() {
                                     deleteShipmentMutation.mutate(shipment)
                                   }}
                                   className="text-xs px-2 py-1 bg-red-600 text-white rounded hover:bg-red-700"
-                                  disabled={deleteShipmentMutation.isLoading}
+                                  disabled={deleteShipmentMutation.isPending}
                                 >
-                                  {deleteShipmentMutation.isLoading ? '...' : 'Oui'}
+                                  {deleteShipmentMutation.isPending ? '...' : 'Oui'}
                                 </button>
                                 <button
                                   onClick={(e) => {
@@ -782,9 +766,9 @@ function OutgoingShipments() {
                                   Telecharger
                                 </a>
                                 <button
-                                  onClick={(e) => {
+                                  onClick={async (e) => {
                                     e.stopPropagation()
-                                    if (confirm('Supprimer le recu ?')) {
+                                    if (await confirmAction('Supprimer le reçu DHL ?', { confirmLabel: 'Supprimer', danger: true })) {
                                       deleteReceiptMutation.mutate(shipment.tracking_id)
                                     }
                                   }}

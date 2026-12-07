@@ -5,6 +5,9 @@ import { fetchShipmentsV2, fetchShipmentDetail, updateShipment, addShipmentNote,
 import PdfViewerModal from './PdfViewerModal'
 import InvoiceLink from './InvoiceLink'
 import AWBLink from './AWBLink'
+import { toast, confirmAction } from '../lib/feedback'
+import { formatCurrency, formatDate } from '../lib/utils'
+import { SkeletonList } from './ui'
 
 function ShipmentList() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -88,7 +91,7 @@ function ShipmentList() {
       setEditingFddqId(null)
     },
     onError: (error) => {
-      alert('Erreur: ' + error.message)
+      toast.error(error.message)
     }
   })
 
@@ -144,22 +147,6 @@ function ShipmentList() {
       setUploadingReceipt(trackingId)
       uploadReceiptMutation.mutate({ id: trackingId, file })
     }
-  }
-
-  const formatCurrency = (amount, currency = 'EUR') => {
-    if (amount === null || amount === undefined) return '-'
-    return new Intl.NumberFormat('fr-FR', {
-      style: 'currency',
-      currency,
-    }).format(amount)
-  }
-
-  const formatDate = (dateStr) => {
-    if (!dateStr) return '-'
-    // Date-only strings (YYYY-MM-DD) parse as UTC midnight, which shifts the
-    // day back in negative-offset timezones (St Barth = UTC-4). Parse as local.
-    const s = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
-    return new Date(s).toLocaleDateString('fr-FR')
   }
 
   const summarizeInvoiceNumbers = (invoices = []) => {
@@ -346,10 +333,7 @@ function ShipmentList() {
 
       {/* Loading */}
       {isLoading && (
-        <div className="card p-8 text-center">
-          <div className="spinner mx-auto"></div>
-          <p className="mt-2 text-gray-500 text-sm">Chargement...</p>
-        </div>
+        <SkeletonList items={6} aria-busy="true" />
       )}
 
       {/* Shipment Cards */}
@@ -759,9 +743,9 @@ function ShipmentList() {
                             Telecharger
                           </a>
                           <button
-                            onClick={(e) => {
+                            onClick={async (e) => {
                               e.stopPropagation()
-                              if (confirm('Supprimer le recu ?')) {
+                              if (await confirmAction('Supprimer le reçu DHL ?', { confirmLabel: 'Supprimer', danger: true })) {
                                 deleteReceiptMutation.mutate(shipment.tracking_id)
                               }
                             }}

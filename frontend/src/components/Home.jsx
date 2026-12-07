@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { fetchHome, fetchStats, getOverduePaymentUrl, getPaymentUrl, toggleFddqStandalone } from '../api'
+import { fetchHome, fetchStats, getOverduePaymentUrl, toggleFddqStandalone } from '../api'
 import { formatCurrency } from '../lib/utils'
-import { goToPayment } from '../lib/payment'
+import { goToPayment, payInvoice } from '../lib/payment'
 import PayAllDialog from './PayAllDialog'
+import { toast } from '../lib/feedback'
 
 const dayMonth = (iso) =>
   iso ? new Date(`${iso}T00:00:00`).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }) : null
@@ -87,7 +88,6 @@ function TodoRow({ item, onPay, paying, onStandalone, standalonePending }) {
 
 function Home() {
   const queryClient = useQueryClient()
-  const [error, setError] = useState(null)
   const [payingId, setPayingId] = useState(null)
   const [confirmAll, setConfirmAll] = useState(false)
 
@@ -95,14 +95,11 @@ function Home() {
   const { data: stats } = useQuery({ queryKey: ['stats'], queryFn: fetchStats })
 
   const payOne = async (item) => {
-    setError(null)
-    setPayingId(`${item.invoice_type}-${item.id}`)
+        setPayingId(`${item.invoice_type}-${item.id}`)
     try {
-      if (!goToPayment(await getPaymentUrl(item.invoice_type, item.id))) {
-        throw new Error('Odoo n’a pas renvoyé de lien de paiement.')
-      }
+      await payInvoice(item.invoice_type, item.id)
     } catch (e) {
-      setError(`Paiement de ${item.invoice_number} impossible : ${e.message}`)
+      toast.error(`Paiement de ${item.invoice_number} impossible : ${e.message}`)
       setPayingId(null)
     }
   }
@@ -112,19 +109,19 @@ function Home() {
     onSuccess: (result) => {
       if (!goToPayment(result)) {
         setConfirmAll(false)
-        setError('Odoo n’a pas renvoyé de lien de paiement groupé.')
+        toast.error('Odoo n’a pas renvoyé de lien de paiement groupé.')
       }
     },
     onError: (e) => {
       setConfirmAll(false)
-      setError(`Paiement groupé impossible : ${e.message}`)
+      toast.error(`Paiement groupé impossible : ${e.message}`)
     },
   })
 
   const standalone = useMutation({
     mutationFn: (item) => toggleFddqStandalone(item.id, true),
     onSuccess: () => queryClient.invalidateQueries(),
-    onError: (e) => setError(e.message),
+    onError: (e) => toast.error(e.message),
   })
 
   if (!home && homeError && !isLoading) {
@@ -165,13 +162,6 @@ function Home() {
             {todayLabel} · {n ? `${plural(n, 'point demande', 'points demandent')} ton attention` : 'rien à traiter'}
           </p>
         </div>
-
-        {error && (
-          <div role="alert" className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-            <span>{error}</span>
-            <button onClick={() => setError(null)} className="font-medium underline">OK</button>
-          </div>
-        )}
 
         <div className="grid gap-4 md:grid-cols-3">
           <Kpi
