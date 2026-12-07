@@ -90,12 +90,14 @@ function CommandPalette({ open, onClose }) {
       path: `/invoices/${i.type}/${i.id}?status=all`,
     }))
     const parcels = data.parcels.map((p) => ({
-      key: `parcel:${p.id}`,
+      key: `parcel:${p.source}:${p.id}`,
       group: 'Colis',
       title: p.awb_number,
       badge: p.shipment_type === 'outgoing' ? 'Envoi' : 'Arrivée',
       meta: [p.label, STATUS_LABEL[p.tracking_status] || p.tracking_status].filter(Boolean).join(' · '),
-      path: `/tracking?search=${encodeURIComponent(p.awb_number)}`,
+      path: p.source === 'shipment'
+        ? `${p.shipment_type === 'outgoing' ? '/outgoing' : '/shipments'}?search=${encodeURIComponent(p.awb_number)}`
+        : `/tracking?search=${encodeURIComponent(p.awb_number)}`,
     }))
     return [...invoices, ...parcels, ...pages]
   }, [data, query, text])
@@ -121,6 +123,8 @@ function CommandPalette({ open, onClose }) {
       e.preventDefault()
       go(items[active])
     } else if (e.key === 'Escape') {
+      // Do not let the screen below (e.g. the invoice panel) close too
+      e.stopPropagation()
       onClose()
     }
   }

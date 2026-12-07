@@ -1784,19 +1784,44 @@ def global_search(
         icontains(TrackedShipment.counterpart_name, q),
     )).order_by(desc(TrackedShipment.created_at)).limit(limit).all()
 
+    parcel_results = [
+        {
+            "id": p.id,
+            "source": "tracking",
+            "awb_number": p.awb_number,
+            "label": p.label or p.counterpart_name,
+            "shipment_type": p.shipment_type,
+            "tracking_status": p.tracking_status,
+        }
+        for p in parcels
+    ]
+    # Parcels read from DHL invoices (Shipment) that have no tracking entry:
+    # Expéditions and Envois clients list them, so the search must find them too.
+    seen = {p["awb_number"] for p in parcel_results}
+    shipments = db.query(Shipment).filter(or_(
+        icontains(Shipment.awb_number, q),
+        icontains(Shipment.custom_name, q),
+        icontains(Shipment.shipper_name, q),
+        icontains(Shipment.consignee_name, q),
+    )).order_by(desc(Shipment.shipment_date)).limit(limit).all()
+    for s in shipments:
+        if s.awb_number in seen or len(parcel_results) >= limit:
+            continue
+        seen.add(s.awb_number)
+        outgoing = s.direction == "outgoing"
+        parcel_results.append({
+            "id": s.id,
+            "source": "shipment",
+            "awb_number": s.awb_number,
+            "label": s.custom_name or (s.consignee_name if outgoing else s.shipper_name),
+            "shipment_type": "outgoing" if outgoing else "incoming",
+            "tracking_status": None,
+        })
+
     return {
         "query": q,
         "invoices": invoices[:limit],
-        "parcels": [
-            {
-                "id": p.id,
-                "awb_number": p.awb_number,
-                "label": p.label or p.counterpart_name,
-                "shipment_type": p.shipment_type,
-                "tracking_status": p.tracking_status,
-            }
-            for p in parcels
-        ],
+        "parcels": parcel_results,
     }
 
 
