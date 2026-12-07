@@ -52,6 +52,9 @@ function FddqInvoiceDetail({ id: idProp, onClose } = {}) {
     mutationFn: ({ file }) => uploadPaymentProof('fddq', id, file),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['fddq-invoice', id] })
+      // a proof changes the invoice status: refresh the list and Accueil too
+      queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+      queryClient.invalidateQueries({ queryKey: ['home'] })
       setUploading(false)
     },
     onError: (error) => {
@@ -64,6 +67,8 @@ function FddqInvoiceDetail({ id: idProp, onClose } = {}) {
     mutationFn: (proofId) => deletePaymentProof(proofId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['fddq-invoice', id] })
+      queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+      queryClient.invalidateQueries({ queryKey: ['home'] })
     }
   })
 

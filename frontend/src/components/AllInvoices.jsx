@@ -103,11 +103,15 @@ function AllInvoices() {
   const [confirmAll, setConfirmAll] = useState(false)
   const [error, setError] = useState(null)
 
+  // Functional update: a debounced search that fires after a tab or filter
+  // click applies to the latest URL instead of reverting that click
   const setParam = (key, value) => {
-    const next = new URLSearchParams(searchParams)
-    if (value) next.set(key, value)
-    else next.delete(key)
-    setSearchParams(next, { replace: key === 'search' })
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (value) next.set(key, value)
+      else next.delete(key)
+      return next
+    }, { replace: key === 'search' })
   }
 
   // Instant search: the URL follows the field after a short pause
@@ -458,7 +462,9 @@ function AllInvoices() {
       {confirmAll && (
         <PayAllDialog
           items={overdueItems}
-          total={overdueTotal}
+          // Server totals cover every overdue invoice, beyond the 500 listed
+          total={overdueData?.totals?.unpaid ?? overdueTotal}
+          count={overdueData?.total ?? overdueItems.length}
           pending={payAll.isPending}
           onCancel={() => setConfirmAll(false)}
           onConfirm={() => payAll.mutate()}

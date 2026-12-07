@@ -267,6 +267,7 @@ function Home() {
         <PayAllDialog
           items={overdueItems}
           total={home.overdue.amount}
+          count={home.overdue.count}
           pending={payAll.isPending}
           onCancel={() => setConfirmAll(false)}
           onConfirm={() => payAll.mutate()}

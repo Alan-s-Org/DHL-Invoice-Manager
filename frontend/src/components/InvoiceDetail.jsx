@@ -62,6 +62,9 @@ function InvoiceDetail({ id: idProp, onClose } = {}) {
     mutationFn: ({ file }) => uploadPaymentProof('fret', id, file),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['fret-invoice', id] })
+      // a proof changes the invoice status: refresh the list and Accueil too
+      queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+      queryClient.invalidateQueries({ queryKey: ['home'] })
       setUploading(false)
     },
     onError: (error) => {
@@ -74,6 +77,8 @@ function InvoiceDetail({ id: idProp, onClose } = {}) {
     mutationFn: (proofId) => deletePaymentProof(proofId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['fret-invoice', id] })
+      queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+      queryClient.invalidateQueries({ queryKey: ['home'] })
     }
   })
 
