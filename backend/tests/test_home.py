@@ -94,3 +94,20 @@ def test_invoice_list_counts_and_totals():
 
     orphans = c.get("/api/v2/invoices/all?flag=orphan").json()["invoices"]
     assert [i["invoice_number"] for i in orphans] == ["FDDQ-ORPH"]
+
+
+def test_global_search():
+    db = SessionLocal()
+    user = db.query(User).filter(User.email == "home@example.com").one()
+    token = OdooAuthService.create_session(db, user)
+    db.close()
+    c = TestClient(app)
+    c.cookies.set("session_token", token)
+
+    assert c.get("/api/search?q=D").json()["invoices"] == []  # too short
+    found = c.get("/api/search?q=fddq-orph").json()
+    assert [(i["type"], i["invoice_number"]) for i in found["invoices"]] == [("fddq", "FDDQ-ORPH")]
+    by_awb = c.get("/api/search?q=2566927").json()
+    assert [i["invoice_number"] for i in by_awb["invoices"]] == ["FDDQ-ORPH"]
+    parcels = c.get("/api/search?q=73673").json()["parcels"]
+    assert [p["awb_number"] for p in parcels] == ["7367301734"]

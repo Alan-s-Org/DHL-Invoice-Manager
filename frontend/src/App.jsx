@@ -12,6 +12,8 @@ import LoginPage from './components/LoginPage'
 import PaymentReturn from './components/PaymentReturn'
 import Settings from './components/Settings'
 import SyncButton from './components/SyncButton'
+import ColisLayout from './components/ColisLayout'
+import CommandPalette, { useCommandPalette } from './components/CommandPalette'
 import { getAuthStatus, logout } from './api'
 
 // Old links (/fret, /fddq?search=…, /fret/12) keep working: they open Factures
@@ -27,9 +29,32 @@ function LegacyDetail({ type }) {
   return <Navigate to={`/invoices/${type}/${id}?status=all`} replace />
 }
 
+const ICONS = {
+  home: 'M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1v-9.5z',
+  invoices: 'M7 3h7l5 5v12a1 1 0 01-1 1H7a1 1 0 01-1-1V4a1 1 0 011-1zm7 0v5h5M9 13h6M9 17h6',
+  parcels: 'M21 8l-9-5-9 5 9 5 9-5zm0 0v8l-9 5m0-8v8m-9-13v8l9 5',
+  accounts: 'M4 20V10m6 10V4m6 16v-7m4 7H2',
+}
+
+function NavIcon({ name, className = 'w-5 h-5' }) {
+  return (
+    <svg className={className} fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24" aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d={ICONS[name]} />
+    </svg>
+  )
+}
+
+// Four tabs. Colis covers the three parcel screens (Suivi, Expéditions, Envois).
+const NAV_LINKS = [
+  { path: '/', label: 'Accueil', icon: 'home', match: ['/'] },
+  { path: '/invoices', label: 'Factures', icon: 'invoices', match: ['/invoices'] },
+  { path: '/tracking', label: 'Colis', icon: 'parcels', match: ['/tracking', '/shipments', '/outgoing', '/colis'] },
+  { path: '/accounting', label: 'Comptes', icon: 'accounts', match: ['/accounting'] },
+]
+
 function App() {
   const location = useLocation()
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useCommandPalette()
   const [isPWA, setIsPWA] = useState(false)
   const [authState, setAuthState] = useState({
     loading: true,
@@ -168,19 +193,11 @@ function App() {
     return <LoginPage onLoginSuccess={() => setAuthState(prev => ({ ...prev, authenticated: true }))} />
   }
 
-  const navLinks = [
-    { path: '/', label: 'Accueil', icon: '📊' },
-    { path: '/tracking', label: 'Tracking', icon: '📍' },
-    { path: '/invoices', label: 'Factures', icon: '📄' },
-    { path: '/shipments', label: 'Expeditions', icon: '📦' },
-    { path: '/outgoing', label: 'Envois', icon: '📤' },
-    { path: '/accounting', label: 'Comptabilite', icon: '💰' },
-  ]
-
   const isActive = (path) => {
     if (path === '/') return location.pathname === '/'
     return location.pathname.startsWith(path)
   }
+  const isTabActive = (link) => link.match.some(isActive)
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -214,6 +231,19 @@ function App() {
             </div>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                aria-label="Rechercher (Ctrl K)"
+                title="Rechercher (Ctrl K)"
+                className="flex items-center gap-2 h-10 px-2.5 md:px-3 rounded-lg text-gray-900 hover:bg-yellow-400 md:bg-white/60 md:hover:bg-white md:min-w-[13rem]"
+              >
+                <svg className="w-5 h-5 md:w-4 md:h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
+                </svg>
+                <span className="hidden md:inline text-sm text-gray-600">Rechercher…</span>
+                <kbd className="hidden md:inline ml-auto rounded border border-gray-300 bg-white px-1.5 text-[11px] text-gray-500">Ctrl K</kbd>
+              </button>
               <SyncButton />
               <Link
                 to="/settings"
@@ -228,19 +258,6 @@ function App() {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                 </svg>
               </Link>
-              {/* Mobile menu button */}
-              <button
-                onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-                className="md:hidden p-2 rounded-lg hover:bg-yellow-400"
-              >
-                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  {mobileMenuOpen ? (
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  ) : (
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
-                  )}
-                </svg>
-              </button>
             </div>
           </div>
         </div>
@@ -250,16 +267,18 @@ function App() {
       <nav className="bg-white shadow-sm hidden md:block sticky top-[60px] z-30">
         <div className="max-w-7xl mx-auto px-4">
           <div className="flex gap-1 overflow-x-auto">
-            {navLinks.map((link) => (
+            {NAV_LINKS.map((link) => (
               <Link
                 key={link.path}
                 to={link.path}
-                className={`px-4 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
-                  isActive(link.path)
+                aria-current={isTabActive(link) ? 'page' : undefined}
+                className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+                  isTabActive(link)
                     ? 'border-dhl-red text-dhl-red'
                     : 'border-transparent text-gray-600 hover:text-gray-900 hover:border-gray-300'
                 }`}
               >
+                <NavIcon name={link.icon} className="w-4 h-4" />
                 {link.label}
               </Link>
             ))}
@@ -267,38 +286,18 @@ function App() {
         </div>
       </nav>
 
-      {/* Mobile Navigation Menu */}
-      {mobileMenuOpen && (
-        <div className="md:hidden bg-white shadow-lg border-b fixed top-[52px] left-0 right-0 z-30">
-          <div className="grid grid-cols-3 gap-1 p-2">
-            {navLinks.map((link) => (
-              <Link
-                key={link.path}
-                to={link.path}
-                onClick={() => setMobileMenuOpen(false)}
-                className={`flex flex-col items-center justify-center p-3 rounded-lg text-xs font-medium ${
-                  isActive(link.path)
-                    ? 'bg-dhl-yellow text-gray-900'
-                    : 'text-gray-600 hover:bg-gray-100'
-                }`}
-              >
-                <span className="text-lg mb-1">{link.icon}</span>
-                {link.label}
-              </Link>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Main content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 md:px-4 py-4 md:py-6">
         <Routes>
           <Route path="/" element={<Home />} />
-          <Route path="/tracking" element={<Tracking />} />
           <Route path="/invoices" element={<AllInvoices />} />
           <Route path="/invoices/:type/:id" element={<AllInvoices />} />
-          <Route path="/shipments" element={<ShipmentList />} />
-          <Route path="/outgoing" element={<OutgoingShipments />} />
+          <Route element={<ColisLayout />}>
+            <Route path="/tracking" element={<Tracking />} />
+            <Route path="/shipments" element={<ShipmentList />} />
+            <Route path="/outgoing" element={<OutgoingShipments />} />
+          </Route>
+          <Route path="/colis" element={<Navigate to="/tracking" replace />} />
           {/* Former FRET / DDQ screens, now part of Factures */}
           <Route path="/fret" element={<LegacyList type="fret" />} />
           <Route path="/fret/:id" element={<LegacyDetail type="fret" />} />
@@ -312,18 +311,19 @@ function App() {
 
       {/* Mobile Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg z-40 safe-bottom-nav">
-        <div className="grid grid-cols-6 gap-0">
-          {navLinks.map((link) => (
+        <div className="grid grid-cols-4 gap-0">
+          {NAV_LINKS.map((link) => (
             <Link
               key={link.path}
               to={link.path}
-              className={`flex flex-col items-center justify-center py-2 text-xs ${
-                isActive(link.path)
+              aria-current={isTabActive(link) ? 'page' : undefined}
+              className={`flex flex-col items-center justify-center gap-0.5 py-2 text-xs font-medium ${
+                isTabActive(link)
                   ? 'text-dhl-red'
                   : 'text-gray-500'
               }`}
             >
-              <span className="text-base mb-0.5">{link.icon}</span>
+              <NavIcon name={link.icon} className="w-6 h-6" />
               <span className="truncate w-full text-center px-1">{link.label}</span>
             </Link>
           ))}
@@ -343,6 +343,7 @@ function App() {
       {/* Notification Toast */}
       <NotificationToast />
       <Feedback />
+      <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>
   )
 }
