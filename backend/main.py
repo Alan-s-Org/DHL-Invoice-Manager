@@ -21,7 +21,7 @@ from .tenancy import adopt_unowned_rows
 from .common import logger, load_settings_from_db
 from .routers import (
     sync, home, invoices, payments, pdfs, shipments,
-    auth as auth_routes, accounting, admin, notes, tracking, push,
+    auth as auth_routes, accounting, admin, notes, tracking, parcels, push,
 )
 from .routers.sync import run_api_sync_task
 
@@ -342,6 +342,7 @@ app.include_router(accounting.router)
 app.include_router(admin.router)
 app.include_router(notes.router)
 app.include_router(tracking.router)
+app.include_router(parcels.router)
 app.include_router(push.router)
 
 

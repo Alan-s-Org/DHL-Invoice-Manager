@@ -122,3 +122,51 @@ def test_global_search():
     assert [i["invoice_number"] for i in by_awb["invoices"]] == ["FDDQ-ORPH"]
     parcels = c.get("/api/search?q=73673").json()["parcels"]
     assert [(p["source"], p["awb_number"]) for p in parcels] == [("tracking", "7367301734")]
+
+
+def test_parcels_views():
+    db = SessionLocal()
+    user = db.query(User).filter(User.email == "home@example.com").one()
+    token = OdooAuthService.create_session(db, user)
+    db.close()
+    c = TestClient(app)
+    c.cookies.set("session_token", token)
+
+    active = c.get("/api/parcels").json()
+    assert active["counts"] == {"active": 2, "delivered": 1}
+    # the parcel held in customs comes first, flagged and on step 3
+    first = active["items"][0]
+    assert (first["awb_number"], first["blocked"], first["step"]) == ("7367301734", True, 3)
+    assert active["items"][1]["step"] == 2
+
+    delivered = c.get("/api/parcels?view=delivered").json()["items"]
+    assert [(p["awb_number"], p["step"]) for p in delivered] == [("2222222222", 4)]
+
+    groups = c.get("/api/parcels?view=clients").json()["groups"]
+    assert sum(g["count"] for g in groups) == 3
+    assert c.get("/api/parcels?search=7367").json()["counts"] == {"active": 1, "delivered": 0}
+
+
+def test_parcels_limits(monkeypatch):
+    from datetime import datetime
+    from ..routers import parcels as parcels_router
+
+    db = SessionLocal()
+    user = db.query(User).filter(User.email == "home@example.com").one()
+    # Newer than every other parcel, not blocked
+    db.add(TrackedShipment(user_id=user.id, awb_number="3333333333", shipment_type="incoming",
+                           tracking_status="in_transit", is_active=True,
+                           created_at=datetime(2099, 1, 1)))
+    db.commit()
+    token = OdooAuthService.create_session(db, user)
+    db.close()
+    c = TestClient(app)
+    c.cookies.set("session_token", token)
+
+    # The blocked parcel is chosen before the limit, not cut off by a newer one
+    assert [p["awb_number"] for p in c.get("/api/parcels?limit=1").json()["items"]] == ["7367301734"]
+
+    # Client totals cover every parcel even when the list under it is capped
+    monkeypatch.setattr(parcels_router, "PER_CLIENT", 1)
+    group = c.get("/api/parcels?view=clients").json()["groups"][0]
+    assert (group["name"], group["count"], len(group["parcels"])) == ("Sans client", 4, 1)

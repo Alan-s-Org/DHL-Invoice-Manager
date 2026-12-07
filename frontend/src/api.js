@@ -348,6 +348,13 @@ export const fetchTrackedShipments = (params = {}) => {
   return fetchApi(`/tracking${query ? `?${query}` : ''}`)
 }
 
+// Colis: parcels with their invoices (view = active | delivered | clients)
+export const fetchParcels = ({ view = 'active', search = '' } = {}) => {
+  const q = new URLSearchParams({ view })
+  if (search) q.set('search', search)
+  return fetchApi(`/parcels?${q}`)
+}
+
 export const fetchTrackedShipment = (id) => fetchApi(`/tracking/${id}`)
 
 export const createTrackedShipment = (data) =>
