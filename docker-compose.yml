@@ -14,7 +14,8 @@ services:
     environment:
       # Database (PostgreSQL)
       - DATABASE_URL=postgresql://${DB_USER:-dhl}:${DB_PASSWORD:-dhlpassword}@postgresql:5432/${DB_NAME:-dhl_invoices}
-      # Legacy single-tenant Odoo (kept for backward compatibility, will be ignored in multi-tenant mode)
+      # Odoo server users log in against (empty = https://dhl.antelopesbh.fr).
+      # Set by the server only: the login page can no longer choose it.
       - ODOO_URL=${ODOO_URL:-}
       - ODOO_USER=${ODOO_USER:-}
       - ODOO_PASSWORD=${ODOO_PASSWORD:-}
@@ -35,6 +36,11 @@ services:
       # the PayZen → Odoo → app redirect after payment. Falls back to the
       # request's Referer when unset.
       - APP_BASE_URL=${APP_BASE_URL:-}
+      # Optional: only these Odoo logins may use the app (comma-separated).
+      - ALLOWED_LOGINS=${ALLOWED_LOGINS:-}
+      # Only needed if several users exist: who owns invoices synced before
+      # per-user isolation (rows with no owner).
+      - LEGACY_DATA_OWNER_EMAIL=${LEGACY_DATA_OWNER_EMAIL:-}
     depends_on:
       postgresql:
         condition: service_healthy
@@ -59,18 +65,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-
-  # Database admin interface (optional - remove in production if not needed)
-  adminer:
-    image: adminer:4
-    ports:
-      - "8080:8080"
-    environment:
-      - ADMINER_DEFAULT_SERVER=postgresql
-      - ADMINER_DESIGN=nette
-    depends_on:
-      - postgresql
-    restart: unless-stopped
 
 volumes:
   postgresql_data:

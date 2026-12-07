@@ -2,6 +2,7 @@
 import os
 import unicodedata
 from pathlib import Path
+from fastapi import Request
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker, declarative_base
 from sqlalchemy.pool import QueuePool
@@ -119,9 +120,17 @@ def icontains(column, search_term: str):
     return func.lower(func.unaccent(column)).contains(normalized_term)
 
 
-def get_db():
-    """Dependency to get database session."""
+def get_db(request: Request):
+    """Dependency to get a database session scoped to the logged-in user.
+
+    The auth middleware puts the user's id on the request; every ORM query
+    made through this session is then limited to that user's rows (see
+    tenancy.py). Legacy single-user mode has no user id and is not scoped.
+    """
+    from .tenancy import set_tenant
+
     db = SessionLocal()
+    set_tenant(db, getattr(request.state, "user_id", None))
     try:
         yield db
     finally:

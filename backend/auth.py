@@ -39,6 +39,24 @@ def is_multi_tenant_mode() -> bool:
     return not APP_PASSWORD
 
 
+DEFAULT_ODOO_URL = "https://dhl.antelopesbh.fr"
+
+
+def get_server_odoo_url() -> str:
+    """The Odoo server users log in against. Set by the server, never by the client."""
+    return (os.getenv("ODOO_URL") or DEFAULT_ODOO_URL).strip().rstrip("/")
+
+
+def is_login_allowed(login: str) -> bool:
+    """Optional allow-list (ALLOWED_LOGINS, comma-separated Odoo logins or emails).
+
+    The Odoo portal has accounts for every customer of the forwarder, so a valid
+    Odoo login is not enough to say who may use this app. Unset = everyone.
+    """
+    allowed = [x.strip().lower() for x in os.getenv("ALLOWED_LOGINS", "").split(",") if x.strip()]
+    return not allowed or (login or "").strip().lower() in allowed
+
+
 def is_auth_enabled() -> bool:
     """Check if authentication is enabled."""
     # Auth is always enabled in multi-tenant mode
@@ -241,14 +259,11 @@ class AuthMiddleware:
         path = scope["path"]
 
         # Skip auth for these paths
+        # SSE endpoints are not listed: EventSource sends the session cookie
+        # on same-origin requests, so they can be authenticated like the rest.
         skip_paths = [
             "/api/auth/",
             "/api/health",
-            "/api/sync/stream/",   # SSE endpoints (EventSource doesn't support cookies)
-            "/api/sync/events",
-            "/api/reparse-stream/",
-            "/api/tracking/reparse-receipts",  # Admin maintenance endpoint
-            "/api/tracking/assign-user",       # Admin endpoint to fix shipment ownership
             "/docs",
             "/openapi.json",
             "/redoc",
