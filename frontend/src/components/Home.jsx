@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchHome, fetchStats, getOverduePaymentUrl, getPaymentUrl, toggleFddqStandalone } from '../api'
 import { formatCurrency } from '../lib/utils'
 import { goToPayment } from '../lib/payment'
+import PayAllDialog from './PayAllDialog'
 
 const dayMonth = (iso) =>
   iso ? new Date(`${iso}T00:00:00`).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }) : null
@@ -17,7 +18,7 @@ const BADGES = {
   exception: ['Incident', 'bg-red-100 text-red-800'],
 }
 
-const invoicePath = (type, id) => (type === 'fret' ? `/fret/${id}` : `/fddq/${id}`)
+const invoicePath = (type, id) => `/invoices/${type}/${id}?status=all`
 const parcelPath = (awb) => `/tracking?search=${encodeURIComponent(awb)}`
 
 function Kpi({ to, label, amount, sub, tone, action }) {
@@ -30,41 +31,6 @@ function Kpi({ to, label, amount, sub, tone, action }) {
       <div className="mt-1 flex items-center justify-between gap-3">
         <span className="text-sm text-gray-500">{sub}</span>
         {action && <div className="relative z-10">{action}</div>}
-      </div>
-    </div>
-  )
-}
-
-function PayAllDialog({ items, total, onCancel, onConfirm, pending }) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-gray-900/45 px-4 py-6 md:pt-24 overflow-y-auto">
-      <div role="dialog" aria-modal="true" aria-labelledby="payall-title" className="w-full max-w-md max-h-[calc(100dvh-3rem)] flex flex-col rounded-2xl bg-white shadow-xl">
-        <div className="px-5 pt-5">
-          <h2 id="payall-title" className="text-lg font-semibold text-gray-900">
-            Payer {plural(items.length, 'facture en retard', 'factures en retard')}
-          </h2>
-          <p className="text-sm text-gray-500">Un seul paiement pour toutes.</p>
-        </div>
-        <ul className="mx-5 mt-4 min-h-0 overflow-y-auto divide-y divide-gray-100 rounded-xl border border-gray-200">
-          {items.map((t) => (
-            <li key={`${t.invoice_type}-${t.id}`} className="flex justify-between gap-3 px-3 py-2 text-sm">
-              <span>{t.invoice_number} <span className="text-gray-500">· {t.invoice_type === 'fret' ? 'FRET' : 'DDQ'}, J+{t.days_overdue}</span></span>
-              <span className="tabular-nums font-medium">{formatCurrency(t.amount)}</span>
-            </li>
-          ))}
-          <li className="flex justify-between px-3 py-2 text-sm font-semibold">
-            <span>Total</span><span className="tabular-nums">{formatCurrency(total)}</span>
-          </li>
-        </ul>
-        <p className="px-5 pt-3 text-sm text-gray-600">
-          Tu vas passer sur la page de paiement sécurisée PayZen (portail Antelope). Tu reviens ici automatiquement à la fin.
-        </p>
-        <div className="flex justify-end gap-2 p-5">
-          <button onClick={onCancel} className="h-10 px-4 rounded-lg border border-gray-200 text-sm font-medium">Annuler</button>
-          <button onClick={onConfirm} disabled={pending} className="h-10 px-4 rounded-lg bg-dhl-red text-white text-sm font-semibold disabled:opacity-60">
-            {pending ? 'Ouverture…' : 'Continuer vers le paiement'}
-          </button>
-        </div>
       </div>
     </div>
   )
@@ -289,8 +255,8 @@ function Home() {
 
         {stats && (
           <nav aria-label="Vue d'ensemble" className="flex flex-wrap gap-x-5 gap-y-2 text-sm text-gray-500">
-            <Link to="/fret" className="hover:text-gray-900">{plural(stats.total_fret, 'facture FRET', 'factures FRET')}</Link>
-            <Link to="/fddq" className="hover:text-gray-900">{plural(stats.total_fddq, 'facture DDQ', 'factures DDQ')}</Link>
+            <Link to="/invoices?type=fret&status=all" className="hover:text-gray-900">{plural(stats.total_fret, 'facture FRET', 'factures FRET')}</Link>
+            <Link to="/invoices?type=fddq&status=all" className="hover:text-gray-900">{plural(stats.total_fddq, 'facture DDQ', 'factures DDQ')}</Link>
             {matchPct !== null && <span>{matchPct} % des DDQ reliées à une FRET</span>}
             {stats.standalone_fddq > 0 && <span>{plural(stats.standalone_fddq, 'DDQ seule', 'DDQ seules')}</span>}
           </nav>
@@ -301,6 +267,7 @@ function Home() {
         <PayAllDialog
           items={overdueItems}
           total={home.overdue.amount}
+          count={home.overdue.count}
           pending={payAll.isPending}
           onCancel={() => setConfirmAll(false)}
           onConfirm={() => payAll.mutate()}

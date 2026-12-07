@@ -23,14 +23,10 @@ function InvoiceLink({ invoiceNumber, invoiceId, type, className = '', useSearch
   let linkPath
   if (useSearch || !invoiceId) {
     // Use search when ID is not available
-    linkPath = detectedType === 'fddq'
-      ? `/fddq?search=${invoiceNumber}`
-      : `/fret?search=${invoiceNumber}`
+    linkPath = `/invoices?type=${detectedType}&status=all&search=${encodeURIComponent(invoiceNumber)}`
   } else {
     // Use direct link when ID is available
-    linkPath = detectedType === 'fddq'
-      ? `/fddq/${invoiceId}`
-      : `/fret/${invoiceId}`
+    linkPath = `/invoices/${detectedType}/${invoiceId}?status=all`
   }
 
   const baseClasses = 'text-dhl-red hover:underline font-medium cursor-pointer'

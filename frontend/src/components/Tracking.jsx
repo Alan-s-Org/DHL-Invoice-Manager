@@ -676,7 +676,7 @@ function Tracking() {
                     <div>
                       <span className="text-xs text-purple-600 font-medium">DDQ</span>
                       <Link
-                        to={`/fddq/${expandedDetail.fddq_invoice.id}`}
+                        to={`/invoices/fddq/${expandedDetail.fddq_invoice.id}?status=all`}
                         className="ml-2 font-mono text-sm text-purple-700 hover:underline"
                       >
                         {expandedDetail.fddq_invoice.invoice_number}
@@ -695,7 +695,7 @@ function Tracking() {
                     <div>
                       <span className="text-xs text-orange-600 font-medium">FRET</span>
                       <Link
-                        to={`/fret/${expandedDetail.fret_invoice.id}`}
+                        to={`/invoices/fret/${expandedDetail.fret_invoice.id}?status=all`}
                         className="ml-2 font-mono text-sm text-orange-700 hover:underline"
                       >
                         {expandedDetail.fret_invoice.invoice_number}

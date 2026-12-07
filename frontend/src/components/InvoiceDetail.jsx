@@ -7,8 +7,14 @@ import NotesSection from './NotesSection'
 import InvoiceLink from './InvoiceLink'
 import AWBLink from './AWBLink'
 
-function InvoiceDetail() {
-  const { id } = useParams()
+/**
+ * Detail of one invoice. Rendered in the Factures side panel (id and onClose
+ * given) or on its own page (id from the URL).
+ */
+function InvoiceDetail({ id: idProp, onClose } = {}) {
+  const params = useParams()
+  const id = String(idProp ?? params.id)
+  const grid4 = onClose ? 'grid grid-cols-2 gap-4' : 'grid grid-cols-2 md:grid-cols-4 gap-4'
   const queryClient = useQueryClient()
 
   // PDF viewer modal state
@@ -56,6 +62,9 @@ function InvoiceDetail() {
     mutationFn: ({ file }) => uploadPaymentProof('fret', id, file),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['fret-invoice', id] })
+      // a proof changes the invoice status: refresh the list and Accueil too
+      queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+      queryClient.invalidateQueries({ queryKey: ['home'] })
       setUploading(false)
     },
     onError: (error) => {
@@ -68,6 +77,8 @@ function InvoiceDetail() {
     mutationFn: (proofId) => deletePaymentProof(proofId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['fret-invoice', id] })
+      queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
+      queryClient.invalidateQueries({ queryKey: ['home'] })
     }
   })
 
@@ -171,11 +182,13 @@ function InvoiceDetail() {
       </div>
 
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <Link to="/fret" className="text-sm text-gray-500 hover:text-gray-700 no-print">
-            &larr; Retour aux factures FRET
-          </Link>
+          {!onClose && (
+            <Link to="/fret" className="text-sm text-gray-500 hover:text-gray-700 no-print">
+              &larr; Retour aux factures FRET
+            </Link>
+          )}
           <h2 className="text-xl font-semibold mt-1">{invoice.invoice_number}</h2>
         </div>
         <div className="flex items-center gap-2 no-print">
@@ -225,7 +238,7 @@ function InvoiceDetail() {
       <div className="card">
         <div className="card-header">Informations facture</div>
         <div className="card-body">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div className={grid4}>
             <div>
               <p className="text-sm text-gray-500">Numero</p>
               <p className="font-medium">{invoice.invoice_number}</p>
@@ -334,7 +347,7 @@ function InvoiceDetail() {
           {(!payment_proofs || payment_proofs.length === 0) ? (
             <p className="text-gray-500 text-center py-4">Aucune preuve de paiement</p>
           ) : (
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <div className={grid4}>
               {payment_proofs.map((proof) => (
                 <div key={proof.id} className="border rounded-lg p-3 relative group">
                   <button
