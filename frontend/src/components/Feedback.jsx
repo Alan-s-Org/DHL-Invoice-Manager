@@ -12,22 +12,54 @@ function Feedback() {
   const [toasts, setToasts] = useState([])
   const [pending, setPending] = useState(null)
   const confirmButton = useRef(null)
+  const dialog = useRef(null)
 
   useEffect(() => subscribeFeedback((event) => {
     if (event.type === 'toast') {
       setToasts((list) => [...list.slice(-2), event])
       setTimeout(() => setToasts((list) => list.filter((t) => t.id !== event.id)), event.kind === 'error' ? 8000 : 4000)
     } else if (event.type === 'confirm') {
-      setPending(event)
+      // A second confirmation replaces the first: settle the first as "no"
+      // so its caller does not wait forever.
+      setPending((previous) => {
+        previous?.resolve(false)
+        return event
+      })
     }
   }), [])
 
   useEffect(() => {
     if (!pending) return
+    const opener = document.activeElement
     confirmButton.current?.focus()
-    const onKey = (e) => e.key === 'Escape' && answer(false)
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    // Capture phase: runs before the window listeners of the screen below
+    // (e.g. the invoice panel closes on Escape), so the dialog consumes its keys.
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        answer(false)
+      } else if (e.key === 'Tab') {
+        // Keep focus inside the dialog
+        const buttons = [...(dialog.current?.querySelectorAll('button') ?? [])]
+        if (!buttons.length) return
+        e.preventDefault()
+        e.stopPropagation()
+        const i = buttons.indexOf(document.activeElement)
+        const next = e.shiftKey ? (i <= 0 ? buttons.length - 1 : i - 1) : (i + 1) % buttons.length
+        buttons[next].focus()
+      }
+    }
+    const onFocusIn = (e) => {
+      if (dialog.current && !dialog.current.contains(e.target)) confirmButton.current?.focus()
+    }
+    window.addEventListener('keydown', onKey, true)
+    document.addEventListener('focusin', onFocusIn)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      document.removeEventListener('focusin', onFocusIn)
+      if (opener instanceof HTMLElement && document.contains(opener)) opener.focus()
+    }
   }, [pending]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const answer = (value) => {
@@ -50,7 +82,7 @@ function Feedback() {
 
       {pending && (
         <div className="fixed inset-0 z-[60] flex items-start justify-center bg-gray-900/45 px-4 pt-32 no-print" onClick={() => answer(false)}>
-          <div role="alertdialog" aria-modal="true" aria-labelledby="confirm-msg" className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+          <div ref={dialog} role="alertdialog" aria-modal="true" aria-labelledby="confirm-msg" className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
             <p id="confirm-msg" className="text-base font-medium text-gray-900">{pending.message}</p>
             <div className="mt-5 flex justify-end gap-2">
               <button onClick={() => answer(false)} className="h-10 px-4 rounded-lg border border-gray-200 text-sm font-medium">Annuler</button>
