@@ -2,12 +2,12 @@
 import asyncio
 from decimal import Decimal
 from sqlalchemy.orm import Session
-from .database import SessionLocal, engine, Base
-from .models import (
+from ..database import SessionLocal, engine, Base
+from ..models import (
     FretInvoice, FretDocument, AwbEntry, FddqInvoice,
     Shipment, ShipmentCost
 )
-from .exchange_rate import get_usd_eur_rate, usd_to_eur
+from ..exchange_rate import get_usd_eur_rate, usd_to_eur
 
 # Keywords that identify "my" addresses (SBH business)
 MY_ADDRESS_KEYWORDS = ["SAS SEAM", "LAURENT EFFEL", "SEAM BOUTIQUE", "SEAM-BOUTIQUE"]
