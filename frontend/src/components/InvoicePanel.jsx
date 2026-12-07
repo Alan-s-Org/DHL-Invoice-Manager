@@ -303,7 +303,7 @@ function InvoicePanel({ type, id, onClose, search }) {
   const pay = async () => {
     setPaying(true)
     try {
-      await payInvoice(type, id)
+      await payInvoice(type, id, { invoice_number: data?.invoice?.invoice_number, amount: data?.invoice?.amount })
     } catch (e) {
       toast.error(`Paiement impossible : ${e.message}`)
     } finally {

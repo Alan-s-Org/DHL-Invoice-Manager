@@ -56,7 +56,7 @@ const GearIcon = ({ className = 'w-[18px] h-[18px]' }) => (
 )
 
 // Screens that draw their own phone top bar (title, subtitle, actions)
-const OWN_MOBILE_BAR = ['/invoices', '/colis', '/accounting', '/settings']
+const OWN_MOBILE_BAR = ['/invoices', '/colis', '/accounting', '/settings', '/payment-return']
 
 // Screens not yet rebuilt on the mockup grid keep the former page padding
 function Padded({ children }) {
@@ -330,7 +330,7 @@ function App() {
           <Route path="/fddq" element={<LegacyList type="fddq" />} />
           <Route path="/fddq/:id" element={<LegacyDetail type="fddq" />} />
           <Route path="/accounting" element={<Accounting />} />
-          <Route path="/payment-return" element={<Padded><PaymentReturn /></Padded>} />
+          <Route path="/payment-return" element={<PaymentReturn />} />
           <Route path="/settings" element={<Settings onLogout={handleLogout} authEnabled={authState.authEnabled} />} />
         </Routes>
       </main>

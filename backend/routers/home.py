@@ -162,7 +162,7 @@ def global_search(
     """
     q = (q or "").strip()
     if len(q) < 2:
-        return {"query": q, "invoices": [], "parcels": []}
+        return {"query": q, "invoices": [], "parcels": [], "clients": []}
 
     fret_by_awb = db.query(FretDocument.fret_invoice_id).join(
         AwbEntry, AwbEntry.fret_document_id == FretDocument.id
@@ -178,12 +178,24 @@ def global_search(
         icontains(FddqInvoice.partner_name, q),
     )).order_by(desc(FddqInvoice.invoice_date)).limit(limit).all()
 
+    # FRET found through one of its AWB: say which one
+    fret_awb = {}
+    if frets:
+        rows = db.query(FretDocument.fret_invoice_id, AwbEntry.awb_number).join(
+            AwbEntry, AwbEntry.fret_document_id == FretDocument.id
+        ).filter(
+            FretDocument.fret_invoice_id.in_([f.id for f in frets]),
+            icontains(AwbEntry.awb_number, q),
+        ).all()
+        for fid, awb in rows:
+            fret_awb.setdefault(fid, awb)
+
     invoices = [
         {
             "type": kind,
             "id": inv.id,
             "invoice_number": inv.invoice_number,
-            "awb_number": getattr(inv, "awb_number", None),
+            "awb_number": getattr(inv, "awb_number", None) or fret_awb.get(inv.id),
             "amount": float(inv.amount or 0),
             "status": inv.status,
             "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
@@ -207,6 +219,8 @@ def global_search(
             "label": p.label or p.counterpart_name,
             "shipment_type": p.shipment_type,
             "tracking_status": p.tracking_status,
+            "detail": p.tracking_status_detail,
+            "location": p.tracking_location,
         }
         for p in parcels
     ]
@@ -231,12 +245,34 @@ def global_search(
             "label": s.custom_name or (s.consignee_name if outgoing else s.shipper_name),
             "shipment_type": "outgoing" if outgoing else "incoming",
             "tracking_status": None,
+            "detail": None,
+            "location": None,
         })
+
+    # Clients: names on outgoing envois (as in Colis > Par client)
+    counts = {}
+    for (name,) in db.query(TrackedShipment.counterpart_name).filter(
+        TrackedShipment.shipment_type == "outgoing",
+        icontains(TrackedShipment.counterpart_name, q),
+    ).all():
+        if name:
+            counts[name.strip()] = counts.get(name.strip(), 0) + 1
+    for (name,) in db.query(Shipment.consignee_name).filter(
+        Shipment.direction == "outgoing",
+        icontains(Shipment.consignee_name, q),
+    ).all():
+        if name:
+            counts[name.strip()] = counts.get(name.strip(), 0) + 1
+    clients = [
+        {"name": n, "count": c}
+        for n, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))[:limit]
+    ]
 
     return {
         "query": q,
         "invoices": invoices[:limit],
         "parcels": parcel_results,
+        "clients": clients,
     }
 
 

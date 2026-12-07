@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { startSync, cancelSync, resetSync, subscribeSyncProgress, getAutoSyncConfig, getCurrentSync } from '../api'
 import { formatRelativeTime } from '../lib/utils'
@@ -200,216 +201,161 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices, compact = false }) {
     },
   })
 
-  // Phase labels in French
-  const phaseLabels = {
-    connecting: 'Connexion...',
-    fetching_fret: 'Chargement FRET...',
-    processing_fret: 'Traitement FRET...',
-    downloading_fret: 'Téléchargement FRET...',
-    parsing_fret: 'Analyse FRET...',
-    fetching_fddq: 'Chargement DDQ...',
-    processing_fddq: 'Traitement DDQ...',
-    downloading_fddq: 'Téléchargement DDQ...',
-    parsing_fddq: 'Analyse DDQ...',
-    parsing_documents: 'Analyse documents...',
-    matching: 'Matching AWB...',
-    creating_shipments: 'Création expéditions...',
-    completed: 'Terminé!',
-    cancelled: 'Annulé',
-    error: 'Erreur',
+  // The four steps of the mockup "Synchronisation en cours"
+  const STEPS = ['Liste des factures Odoo', 'Téléchargement des PDF', 'Lecture des AWB', 'Association FRET et DDQ']
+  const STEP_OF = {
+    connecting: 0, fetching_fret: 0, processing_fret: 0, fetching_fddq: 0, processing_fddq: 0,
+    downloading_fret: 1, downloading_fddq: 1,
+    parsing_fret: 2, parsing_fddq: 2, parsing_documents: 2,
+    matching: 3, creating_shipments: 3,
   }
+  const step = STEP_OF[progress?.phase] ?? 0
+  const sum = (a, b) => (a || 0) + (b || 0)
+  const counts = !progress ? null
+    : step === 0 ? [sum(progress.fret?.processed, progress.fddq?.processed), sum(progress.fret?.total, progress.fddq?.total)]
+      : step === 1 ? [sum(progress.fret?.pdfs_downloaded, progress.fddq?.pdfs_downloaded), sum(progress.fret?.pdfs_needed, progress.fddq?.pdfs_needed)]
+        : step === 2 && progress.documents?.total ? [progress.documents.parsed || 0, progress.documents.total]
+          : step === 2 ? [sum(progress.fret?.processed, progress.fddq?.processed), sum(progress.fret?.total, progress.fddq?.total)]
+            : null
+  const hasCounts = counts && counts[1] > 0
+  const remaining = progress?.time?.estimated_remaining_seconds
+  const remainingLabel = remaining == null ? null : remaining < 60 ? 'moins d’1 min' : `environ ${Math.round(remaining / 60)} min`
+  const detail = [STEPS[step], hasCounts && `${counts[0]} sur ${counts[1]}`, remainingLabel].filter(Boolean).join(' · ')
+  const buttonLabel = hasCounts ? `${counts[0]} / ${counts[1]}` : `${progressPercent} %`
 
-  // Show progress panel
-  const showProgressPanel = isLoading || progress?.phase === 'completed' || progress?.phase === 'cancelled' || progress?.phase === 'error'
+  // Panel open while a sync runs; the header button hides or shows it again
+  const [panelOpen, setPanelOpen] = useState(true)
+  useEffect(() => {
+    if (syncId) setPanelOpen(true)
+  }, [syncId])
+  const onButton = () => (isLoading ? setPanelOpen((v) => !v) : syncMutation.mutate())
+
+  // End-of-sync toast (dark, bottom right)
+  const [toastState, setToastState] = useState(null)
+  useEffect(() => {
+    if (progress?.phase === 'completed') {
+      const fresh = sum(progress.fret?.new, progress.fddq?.new)
+      const matched = progress.matches_new || 0
+      const parts = []
+      if (fresh) parts.push(`${fresh} nouvelle${fresh > 1 ? 's' : ''} facture${fresh > 1 ? 's' : ''}`)
+      if (matched) parts.push(`${matched} associée${matched > 1 ? 's' : ''}`)
+      setToastState({ title: parts.length ? `Synchro terminée : ${parts.join(', ')}` : 'Synchro terminée : tout est à jour', link: fresh > 0 })
+    } else if (progress?.phase === 'cancelled') {
+      setToastState({ title: 'Synchro annulée : les données déjà reçues sont gardées' })
+    }
+  }, [progress?.phase]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!toastState) return undefined
+    const id = setTimeout(() => setToastState(null), 8000)
+    return () => clearTimeout(id)
+  }, [toastState])
 
   const lastSync = autoSyncConfig?.last_sync
   const lastSyncLabel = lastSync ? `Synchronisé ${formatRelativeTime(lastSync).toLowerCase()}` : 'Jamais synchronisé'
+  const syncIcon = (cls) => (
+    <svg className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+      <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4" />
+    </svg>
+  )
 
   return (
     <>
       {compact ? (
         <button
           type="button"
-          onClick={() => (isLoading ? null : syncMutation.mutate())}
+          onClick={onButton}
           aria-busy={isLoading ? 'true' : 'false'}
-          aria-label={isLoading ? `Synchronisation en cours, ${progressPercent} %` : 'Synchroniser'}
-          className="w-11 h-11 flex items-center justify-center text-gray-900"
+          aria-label={isLoading ? `Synchronisation en cours, ${buttonLabel}` : 'Synchroniser'}
+          className="w-11 h-11 flex items-center justify-center text-gray-900 bg-transparent border-0"
         >
-          <svg className={`w-5 h-5 ${isLoading ? 'animate-spin text-dhl-red' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
-            <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4" />
-          </svg>
+          {syncIcon(`w-5 h-5 ${isLoading ? 'animate-spin' : ''}`)}
         </button>
       ) : (
-      <div className="flex items-center gap-3">
-        <span className="hidden xl:inline text-[12px] text-gray-500" title={lastSync ? new Date(lastSync).toLocaleString('fr-FR') : undefined}>
-          {isLoading ? 'Synchronisation en cours…' : lastSyncLabel}
-        </span>
-        <button
-          type="button"
-          onClick={() => (isLoading ? null : syncMutation.mutate())}
-          aria-busy={isLoading ? 'true' : 'false'}
-          title={isLoading ? 'Synchronisation en cours' : `Synchroniser avec Odoo · ${lastSyncLabel}`}
-          className={`flex items-center justify-center gap-2 h-10 px-[14px] rounded-[10px] border border-gray-200 bg-white text-[14px] font-medium text-gray-900 ${
-            isLoading ? 'cursor-default' : 'hover:bg-gray-50'
-          }`}
-        >
-          <svg className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
-            <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4" />
-          </svg>
-          <span className="tabular-nums">{isLoading ? `${progressPercent} %` : 'Synchroniser'}</span>
-        </button>
-      </div>
-      )}
-
-      {/* Progress Panel - Fixed position overlay (below header) */}
-      {showProgressPanel && (
-        <div className="fixed top-16 md:top-20 right-4 z-50 w-80 animate-in slide-in-from-right-4 duration-300">
-          {/* Loading Progress */}
-          {isLoading && progress && (
-            <div className="bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden">
-              {/* Header */}
-              <div className="px-4 py-3 bg-gradient-to-r from-gray-50 to-white border-b border-gray-100">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-gray-900">{phaseLabels[progress.phase] || progress.phase}</span>
-                  <button
-                    onClick={() => cancelMutation.mutate()}
-                    disabled={cancelMutation.isPending}
-                    className="px-3 py-1 text-xs font-semibold bg-red-100 text-red-700 hover:bg-red-200 rounded-lg transition-colors disabled:opacity-50"
-                  >
-                    {cancelMutation.isPending ? 'Annulation...' : 'Annuler'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Progress bar */}
-              <div className="px-4 py-3">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs text-gray-500 truncate flex-1 mr-2">{progress.message}</span>
-                  <span className="text-sm font-bold text-dhl-red tabular-nums">{progressPercent}%</span>
-                </div>
-                <div className="h-2.5 bg-gray-100 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-gradient-to-r from-dhl-red to-red-500 rounded-full transition-all duration-500 ease-out relative overflow-hidden"
-                    style={{ width: `${progressPercent}%` }}
-                  >
-                    <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/25 to-transparent animate-[shimmer_1.5s_infinite]" style={{ animation: 'shimmer 1.5s infinite', backgroundSize: '200% 100%' }} />
-                  </div>
-                </div>
-                {/* Time info */}
-                {progress.time && (
-                  <div className="flex items-center justify-between mt-1.5">
-                    <span className="text-[10px] text-gray-400 tabular-nums">
-                      {progress.time.elapsed_formatted || ''}
-                    </span>
-                    {progress.time.remaining_formatted && (
-                      <span className="text-[10px] text-gray-400 tabular-nums">
-                        ~{progress.time.remaining_formatted} restant
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Stats Grid */}
-              <div className="px-4 pb-4 grid grid-cols-2 gap-3">
-                {progress.fret?.total > 0 && (
-                  <div className="bg-blue-50 rounded-xl p-3">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-bold text-blue-700">FRET</span>
-                      <span className="text-xs font-mono text-blue-600">{progress.fret.processed}/{progress.fret.total}</span>
-                    </div>
-                    <div className="space-y-1 text-xs">
-                      {progress.fret.new > 0 && <div className="text-emerald-600 font-medium">+{progress.fret.new} nouveau</div>}
-                      {progress.fret.updated > 0 && <div className="text-blue-600">{progress.fret.updated} MAJ</div>}
-                    </div>
-                  </div>
-                )}
-                {progress.fddq?.total > 0 && (
-                  <div className="bg-amber-50 rounded-xl p-3">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-bold text-amber-700">DDQ</span>
-                      <span className="text-xs font-mono text-amber-600">{progress.fddq.processed}/{progress.fddq.total}</span>
-                    </div>
-                    <div className="space-y-1 text-xs">
-                      {progress.fddq.new > 0 && <div className="text-emerald-600 font-medium">+{progress.fddq.new} nouveau</div>}
-                      {progress.fddq.updated > 0 && <div className="text-blue-600">{progress.fddq.updated} MAJ</div>}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Completed */}
-          {progress?.phase === 'completed' && (
-            <div className="bg-white rounded-2xl shadow-2xl border border-emerald-200 overflow-hidden">
-              <div className="px-4 py-4 bg-gradient-to-r from-emerald-50 to-white">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-100 flex items-center justify-center">
-                    <svg className="w-5 h-5 text-emerald-600" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                    </svg>
-                  </div>
-                  <div>
-                    <p className="font-bold text-emerald-900">Synchronisation terminée</p>
-                    <p className="text-xs text-emerald-600">
-                      {progress.fret?.new > 0 && <span>+{progress.fret.new} FRET </span>}
-                      {progress.fddq?.new > 0 && <span>+{progress.fddq.new} DDQ</span>}
-                      {!progress.fret?.new && !progress.fddq?.new && 'Tout est à jour'}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Cancelled */}
-          {progress?.phase === 'cancelled' && (
-            <div className="bg-white rounded-2xl shadow-2xl border border-orange-200 overflow-hidden">
-              <div className="px-4 py-4 bg-gradient-to-r from-orange-50 to-white">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-orange-100 flex items-center justify-center">
-                    <svg className="w-5 h-5 text-orange-600" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                  </div>
-                  <div>
-                    <p className="font-bold text-orange-900">Synchronisation annulée</p>
-                    <p className="text-xs text-orange-600">Données conservées</p>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Error */}
-          {error && (
-            <div className="bg-white rounded-2xl shadow-2xl border border-red-200 overflow-hidden">
-              <div className="px-4 py-4 bg-gradient-to-r from-red-50 to-white">
-                <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-red-100 flex items-center justify-center flex-shrink-0">
-                    <svg className="w-5 h-5 text-red-600" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between">
-                      <p className="font-bold text-red-900">Erreur</p>
-                      <button onClick={() => setError(null)} className="text-red-400 hover:text-red-600">
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                      </button>
-                    </div>
-                    <p className="text-xs text-red-600 mt-1 break-words">{error}</p>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+        <div className="flex items-center gap-3">
+          <span className="hidden xl:inline text-[12px] text-gray-500" title={lastSync ? new Date(lastSync).toLocaleString('fr-FR') : undefined}>
+            {isLoading ? 'Synchronisation en cours…' : lastSyncLabel}
+          </span>
+          <button
+            type="button"
+            onClick={onButton}
+            aria-busy={isLoading ? 'true' : 'false'}
+            aria-expanded={isLoading ? panelOpen : undefined}
+            title={isLoading ? 'Afficher la progression' : `Synchroniser avec Odoo · ${lastSyncLabel}`}
+            className={`flex items-center justify-center gap-2 h-10 px-[14px] rounded-[10px] border border-gray-200 bg-white text-[14px] font-medium hover:bg-gray-50 ${isLoading ? 'text-gray-500' : 'text-gray-900'}`}
+          >
+            {syncIcon(`w-4 h-4 text-gray-900 ${isLoading ? 'animate-spin' : ''}`)}
+            <span className="tabular-nums">{isLoading ? buttonLabel : 'Synchroniser'}</span>
+          </button>
         </div>
       )}
 
+      {/* Progress panel (mockup "Synchronisation en cours") */}
+      {isLoading && panelOpen && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed z-50 top-[76px] inset-x-4 md:inset-x-auto md:top-[84px] md:right-[max(24px,calc(50%-576px))] md:w-[396px] bg-white border border-gray-200 rounded-[14px] shadow-[0_12px_30px_rgba(17,24,39,0.15)] p-[18px] flex flex-col gap-3 no-print"
+        >
+          <div className="flex justify-between items-center gap-3">
+            <span className="text-[16px] font-semibold text-gray-900">Synchronisation</span>
+            <button
+              type="button"
+              onClick={() => cancelMutation.mutate()}
+              disabled={cancelMutation.isPending}
+              className="h-9 px-[14px] rounded-[10px] border border-gray-200 bg-white text-[13px] font-medium text-gray-900 hover:bg-gray-50 disabled:opacity-60"
+            >
+              {cancelMutation.isPending ? 'Annulation…' : 'Annuler'}
+            </button>
+          </div>
+          <div className="h-1.5 rounded-[3px] bg-gray-200 overflow-hidden" role="progressbar" aria-valuenow={progressPercent} aria-valuemin={0} aria-valuemax={100} aria-label="Progression">
+            <div className="h-full bg-gray-900 transition-all duration-500" style={{ width: `${progressPercent}%` }} />
+          </div>
+          <span className="text-[13px] text-gray-600">{detail}</span>
+          <ol className="m-0 p-0 list-none flex flex-col gap-2">
+            {STEPS.map((label, i) => (
+              <li key={label} className={`flex gap-2.5 items-center text-[13px] ${i <= step ? 'text-gray-900' : 'text-gray-500'}`}>
+                <span
+                  className={`w-[18px] h-[18px] rounded-full flex items-center justify-center box-border ${
+                    i < step ? 'bg-gray-900' : i === step ? 'border-2 border-gray-900 bg-white' : 'bg-gray-100'
+                  }`}
+                >
+                  {i < step && (
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth={3.5} aria-hidden="true"><path d="M5 12l5 5 9-10" /></svg>
+                  )}
+                </span>
+                {label}
+              </li>
+            ))}
+          </ol>
+          <span className="text-[12px] text-gray-500">Tu peux continuer à utiliser l'app pendant ce temps.</span>
+        </div>
+      )}
+
+      {/* End of sync, cancel or error */}
+      {(toastState || error) && (
+        <div
+          role="status"
+          className="fixed z-50 right-4 md:right-[max(24px,calc(50%-576px))] left-4 md:left-auto bottom-[calc(4rem+env(safe-area-inset-bottom)+12px)] md:bottom-6 md:w-[360px] bg-gray-900 text-white rounded-[12px] px-4 py-[14px] flex gap-3 shadow-[0_12px_30px_rgba(17,24,39,0.25)] no-print"
+        >
+          <div className="flex-1 min-w-0 flex flex-col gap-1">
+            <span className="text-[12px] text-gray-300">Synchronisation</span>
+            <span className="text-[14px] font-semibold">{error ? `Synchro interrompue : ${error}` : toastState.title}</span>
+            {!error && toastState.link && (
+              <Link to="/invoices?status=all" onClick={() => setToastState(null)} className="text-[13px] text-dhl-yellow hover:text-dhl-yellow hover:underline">
+                Voir les nouvelles factures
+              </Link>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label="Fermer"
+            onClick={() => { setToastState(null); setError(null) }}
+            className="self-start w-6 h-6 flex items-center justify-center bg-transparent border-0 text-gray-400 hover:text-white"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </div>
+      )}
     </>
   )
 }

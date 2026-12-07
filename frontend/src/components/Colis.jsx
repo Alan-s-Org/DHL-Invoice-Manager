@@ -468,9 +468,9 @@ const CLIENT_STATUS = {
 
 const usd = (v) => `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(v)} USD`
 
-function ClientView({ onOpen, mobile }) {
-  const [text, setText] = useState('')
-  const [search, setSearch] = useState('')
+function ClientView({ onOpen, mobile, initial = '' }) {
+  const [text, setText] = useState(initial)
+  const [search, setSearch] = useState(initial)
   useEffect(() => {
     const id = setTimeout(() => setSearch(text.trim()), 250)
     return () => clearTimeout(id)
@@ -631,7 +631,7 @@ function Colis() {
   }))
 
   const list = (mobile) => {
-    if (isClients) return <ClientView onOpen={open} mobile={mobile} />
+    if (isClients) return <ClientView key={search} onOpen={open} mobile={mobile} initial={search} />
     if (isLoading) return <SkeletonList items={4} />
     if (error) return <Empty text={`Impossible de charger les colis : ${error.message}`} />
     return (

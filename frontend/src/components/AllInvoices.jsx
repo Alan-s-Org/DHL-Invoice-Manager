@@ -5,7 +5,7 @@ import {
   fetchAllInvoices, fetchHome, getOverduePaymentUrl, refreshPaymentStatus,
 } from '../api'
 import { formatCurrency, formatDate, isOverdue } from '../lib/utils'
-import { goToPayment } from '../lib/payment'
+import { goToPayment, rememberPayment } from '../lib/payment'
 import PayAllDialog from './PayAllDialog'
 import InvoicePanel from './InvoicePanel'
 import { toast } from '../lib/feedback'
@@ -431,7 +431,7 @@ function AllInvoices() {
           count={overdueData?.total ?? overdueItems.length}
           pending={payAll.isPending}
           onCancel={() => setConfirmAll(false)}
-          onConfirm={() => payAll.mutate()}
+          onConfirm={() => { rememberPayment(overdueItems); payAll.mutate() }}
         />
       )}
     </>

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { globalSearch } from '../api'
-import { formatCurrency, formatDate } from '../lib/utils'
+import { formatCurrency } from '../lib/utils'
 
 const PAGES = [
   { label: 'Accueil', path: '/', words: 'accueil à faire home' },
@@ -20,14 +20,14 @@ const PAGES = [
 ]
 
 const STATUS_LABEL = {
-  paid: 'Payée',
-  unpaid: 'À payer',
-  overdue: 'En retard',
-  pending: 'En attente',
-  in_transit: 'En transit',
-  out_for_delivery: 'En livraison',
-  delivered: 'Livré',
-  exception: 'Incident',
+  paid: 'payée',
+  unpaid: 'à payer',
+  overdue: 'en retard',
+  pending: 'en attente',
+  in_transit: 'en transit',
+  out_for_delivery: 'en livraison',
+  delivered: 'livré',
+  exception: 'incident',
 }
 
 const norm = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -46,6 +46,23 @@ export function useCommandPalette() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
   return [open, setOpen]
+}
+
+const ICON = {
+  Colis: ['M3 7l9-4 9 4v10l-9 4-9-4z', 'M3 7l9 4 9-4M12 11v10'],
+  Factures: ['M6 3h9l4 4v14H6z', 'M9 12h7M9 16h7'],
+  Clients: ['M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1', 'M9 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z', 'M22 19v-1a4 4 0 0 0-3-3.9M16 3.1a3.5 3.5 0 0 1 0 6.8'],
+  'Aller à': ['M5 12h14M13 6l6 6-6 6'],
+}
+
+function GroupIcon({ group }) {
+  return (
+    <span className="w-8 h-8 shrink-0 rounded-[8px] bg-white border border-gray-200 flex items-center justify-center">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4B5563" strokeWidth={2} aria-hidden="true">
+        {(ICON[group] || ICON['Aller à']).map((d) => <path key={d} d={d} />)}
+      </svg>
+    </span>
+  )
 }
 
 function CommandPalette({ open, onClose }) {
@@ -76,6 +93,8 @@ function CommandPalette({ open, onClose }) {
     staleTime: 30_000,
   })
 
+  const searched = query.length >= 2 && !!data
+
   const items = useMemo(() => {
     const q = norm(text.trim())
     const pages = PAGES.filter((p) => !q || norm(p.label + ' ' + p.words).includes(q)).map((p) => ({
@@ -84,27 +103,41 @@ function CommandPalette({ open, onClose }) {
       title: p.label,
       path: p.path,
     }))
-    if (query.length < 2 || !data) return pages
-    const invoices = data.invoices.map((i) => ({
-      key: `inv:${i.type}:${i.id}`,
-      group: 'Factures',
-      title: i.invoice_number,
-      badge: i.type === 'fret' ? 'FRET' : 'DDQ',
-      meta: [formatCurrency(i.amount), STATUS_LABEL[i.status] || i.status, i.invoice_date && formatDate(i.invoice_date), i.awb_number && `AWB ${i.awb_number}`].filter(Boolean).join(' · '),
-      path: `/invoices/${i.type}/${i.id}?status=all`,
+    if (!searched) return pages
+    const parcels = data.parcels.map((p) => {
+      const where = [p.detail || STATUS_LABEL[p.tracking_status], p.location].filter(Boolean)
+      return {
+        key: `parcel:${p.source}:${p.id}`,
+        group: 'Colis',
+        title: p.label ? `AWB ${p.awb_number} · ${p.label}` : `AWB ${p.awb_number}`,
+        mobileTitle: `AWB ${p.awb_number}`,
+        meta: where.join(' · ') || (p.shipment_type === 'outgoing' ? 'Envoi' : 'Réception'),
+        mobileMeta: [p.label, where[0]].filter(Boolean).join(' · '),
+        path: `/colis?awb=${encodeURIComponent(p.awb_number)}`,
+      }
+    })
+    const invoices = data.invoices.map((i) => {
+      const kind = i.type === 'fret' ? 'FRET' : 'DDQ'
+      const status = STATUS_LABEL[i.status] || i.status
+      const awb = i.awb_number && (i.type === 'fret' ? `contient l'AWB ${i.awb_number}` : `AWB ${i.awb_number}`)
+      return {
+        key: `inv:${i.type}:${i.id}`,
+        group: 'Factures',
+        title: `${i.invoice_number} · ${formatCurrency(i.amount)}`,
+        meta: [kind, awb, status].filter(Boolean).join(' · '),
+        mobileMeta: [kind, status].filter(Boolean).join(' · '),
+        path: `/invoices/${i.type}/${i.id}?status=all`,
+      }
+    })
+    const clients = (data.clients || []).map((c) => ({
+      key: `client:${c.name}`,
+      group: 'Clients',
+      title: c.name,
+      meta: `${c.count} envoi${c.count > 1 ? 's' : ''}`,
+      path: `/colis?view=clients&search=${encodeURIComponent(c.name)}`,
     }))
-    const parcels = data.parcels.map((p) => ({
-      key: `parcel:${p.source}:${p.id}`,
-      group: 'Colis',
-      title: p.awb_number,
-      badge: p.shipment_type === 'outgoing' ? 'Envoi' : 'Arrivée',
-      meta: [p.label, STATUS_LABEL[p.tracking_status] || p.tracking_status].filter(Boolean).join(' · '),
-      path: p.source === 'shipment'
-        ? `${p.shipment_type === 'outgoing' ? '/outgoing' : '/shipments'}?search=${encodeURIComponent(p.awb_number)}`
-        : `/colis?awb=${encodeURIComponent(p.awb_number)}`,
-    }))
-    return [...invoices, ...parcels, ...pages]
-  }, [data, query, text])
+    return [...parcels, ...invoices, ...clients, ...pages]
+  }, [data, searched, text])
 
   useEffect(() => setActive(0), [items.length])
 
@@ -133,75 +166,98 @@ function CommandPalette({ open, onClose }) {
     }
   }
 
-  const searched = query.length >= 2 && data
-  const noMatch = searched && data.invoices.length === 0 && data.parcels.length === 0
-  let lastGroup = null
+  const noMatch = searched && data.invoices.length === 0 && data.parcels.length === 0 && !(data.clients || []).length
+  const groups = []
+  items.forEach((item, i) => {
+    const last = groups[groups.length - 1]
+    if (last && last.name === item.group) last.items.push([item, i])
+    else groups.push({ name: item.group, items: [[item, i]] })
+  })
+  if (searched && !noMatch && !groups.some((g) => g.name === 'Clients')) {
+    const at = groups.findIndex((g) => g.name === 'Aller à')
+    groups.splice(at < 0 ? groups.length : at, 0, { name: 'Clients', items: [], empty: 'Aucun client ne correspond' })
+  }
 
   return (
-    <div className="fixed inset-0 z-[55] flex items-start justify-center bg-gray-900/45 px-3 pt-[12vh] no-print" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-[55] flex items-start justify-center bg-gray-50 md:bg-[rgba(17,24,39,0.45)] md:px-4 md:pt-[72px] md:pb-8 no-print"
+      onClick={onClose}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Recherche"
-        className="w-full max-w-xl overflow-hidden rounded-2xl bg-white shadow-2xl"
+        className="w-full h-full md:h-auto md:max-h-[calc(100dvh-104px)] md:w-[640px] flex flex-col bg-gray-50 md:bg-white md:rounded-[16px] md:shadow-[0_20px_50px_rgba(17,24,39,0.25)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-3 border-b border-gray-100 px-4">
-          <svg className="h-5 w-5 shrink-0 text-gray-400" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
-          </svg>
-          <input
-            ref={input}
-            autoFocus
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={onKeyDown}
-            placeholder="Facture, AWB, client, page…"
-            className="h-14 flex-1 bg-transparent text-base outline-none focus-visible:ring-0 focus-visible:ring-offset-0 border-0 placeholder:text-gray-400"
-            role="combobox"
-            aria-expanded="true"
-            aria-controls="palette-results"
-            aria-activedescendant={items[active] ? `palette-${active}` : undefined}
-          />
-          {isFetching && <span className="h-4 w-4 rounded-full border-2 border-gray-300 border-t-dhl-red animate-spin" aria-hidden="true" />}
-          <kbd className="hidden sm:inline rounded border border-gray-200 px-1.5 py-0.5 text-xs text-gray-500">Échap</kbd>
+        {/* Search field: own bar on phones, header row on desktop */}
+        <div className="shrink-0 bg-white border-t-4 border-t-dhl-yellow md:border-t-0 border-b border-gray-200 px-4 py-4 md:py-[14px] flex items-center gap-2.5 safe-top">
+          <div className="flex-1 flex items-center gap-2.5 h-11 md:h-auto px-3 md:px-0 rounded-[12px] md:rounded-none bg-gray-100 md:bg-transparent">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6B7280" strokeWidth={2} aria-hidden="true" className="shrink-0"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+            <input
+              ref={input}
+              autoFocus
+              type="search"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={onKeyDown}
+              placeholder="Facture, AWB, client…"
+              aria-label="Rechercher"
+              className="flex-1 min-w-0 bg-transparent border-0 p-0 text-[17px] text-gray-900 outline-none focus-visible:ring-0 focus-visible:ring-offset-0 placeholder:text-gray-400 [&::-webkit-search-cancel-button]:hidden"
+              role="combobox"
+              aria-expanded="true"
+              aria-controls="palette-results"
+              aria-activedescendant={items[active] ? `palette-${active}` : undefined}
+            />
+            {isFetching && <span className="h-4 w-4 rounded-full border-2 border-gray-300 border-t-gray-900 animate-spin" aria-hidden="true" />}
+          </div>
+          <kbd className="hidden md:inline text-[11px] text-gray-500 border border-gray-200 rounded-[4px] px-[5px] py-px font-sans">Échap</kbd>
+          <button type="button" onClick={onClose} className="md:hidden h-11 px-1 bg-transparent border-0 text-[15px] font-medium text-gray-900">Annuler</button>
         </div>
 
-        <ul id="palette-results" role="listbox" className="max-h-[60vh] overflow-y-auto py-2">
+        <ul id="palette-results" role="listbox" className="flex-1 min-h-0 overflow-y-auto m-0 list-none p-0 md:px-2 md:pt-1 md:pb-2">
           {noMatch && (
-            <li className="px-4 py-3 text-sm text-gray-500">Aucune facture ni colis pour « {query} ».</li>
+            <li className="px-4 py-4 text-[13px] text-gray-500">Aucune facture, aucun colis ni client pour « {query} ».</li>
           )}
-          {items.map((item, i) => {
-            const header = item.group !== lastGroup ? item.group : null
-            lastGroup = item.group
-            return (
-              <li key={item.key} role="presentation">
-                {header && <div className="px-4 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-gray-400">{header}</div>}
-                <div
-                  id={`palette-${i}`}
-                  role="option"
-                  aria-selected={i === active}
-                  onMouseMove={() => setActive(i)}
-                  onClick={() => go(item)}
-                  className={`mx-2 flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 ${i === active ? 'bg-yellow-50 ring-1 ring-dhl-yellow' : ''}`}
-                >
-                  {item.badge && (
-                    <span className="w-14 shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-center text-[11px] font-semibold text-gray-600">{item.badge}</span>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium text-gray-900">{item.title}</div>
-                    {item.meta && <div className="truncate text-xs text-gray-500">{item.meta}</div>}
-                  </div>
-                  {i === active && <span className="hidden sm:inline text-xs text-gray-400">Entrée</span>}
-                </div>
-              </li>
-            )
-          })}
+          {groups.map((g) => (
+            <li key={g.name} role="presentation">
+              <div className="px-4 pt-[18px] md:pt-3 pb-2 md:pb-1 text-[11px] font-semibold tracking-[0.04em] uppercase text-gray-500">{g.name}</div>
+              {g.empty && <div className="px-4 pt-2 pb-3 text-[13px] text-gray-500">{g.empty}</div>}
+              <ul className="m-0 p-0 list-none">
+                {g.items.map(([item, i]) => (
+                  <li
+                    key={item.key}
+                    id={`palette-${i}`}
+                    role="option"
+                    aria-selected={i === active}
+                    onMouseMove={() => setActive(i)}
+                    onClick={() => go(item)}
+                    className={`cursor-pointer flex items-center gap-3 px-4 py-[14px] md:py-2.5 md:rounded-[8px] border-t border-gray-200 md:border-t-0 ${i === active ? 'md:bg-gray-100' : ''}`}
+                  >
+                    <span className="hidden md:flex"><GroupIcon group={item.group} /></span>
+                    <span className="flex-1 min-w-0 flex flex-col">
+                      <span className="truncate text-[15px] md:text-[14px] font-semibold text-gray-900">
+                        <span className="md:hidden">{item.mobileTitle || item.title}</span>
+                        <span className="hidden md:inline">{item.title}</span>
+                      </span>
+                      {item.meta && (
+                        <span className="truncate text-[13px] md:text-[12px] text-gray-500">
+                          <span className="md:hidden">{item.mobileMeta || item.meta}</span>
+                          <span className="hidden md:inline">{item.meta}</span>
+                        </span>
+                      )}
+                    </span>
+                    {i === active && <span className="hidden md:inline text-[11px] text-gray-500">Entrée</span>}
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
         </ul>
-        <div className="hidden sm:flex items-center gap-4 border-t border-gray-100 px-4 py-2 text-xs text-gray-400">
+        <div className="hidden md:flex shrink-0 gap-4 border-t border-gray-200 px-4 py-2.5 text-[12px] text-gray-500">
           <span>↑ ↓ pour choisir</span>
           <span>Entrée pour ouvrir</span>
-          <span className="ml-auto">Ctrl K pour rouvrir</span>
+          <span>Cherche dans les numéros de facture, AWB et clients</span>
         </div>
       </div>
     </div>

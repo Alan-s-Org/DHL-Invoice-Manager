@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchHome, fetchStats, getOverduePaymentUrl, toggleFddqStandalone, uploadTrackingReceipt } from '../api'
 import { formatCurrency } from '../lib/utils'
-import { goToPayment, payInvoice } from '../lib/payment'
+import { goToPayment, payInvoice, rememberPayment } from '../lib/payment'
 import PayAllDialog from './PayAllDialog'
 import { toast } from '../lib/feedback'
 import { Page, PageHead, Card, CardHead, Btn, Steps, TONES, cx, dayMonth, plural } from './ui/mk'
@@ -228,7 +228,7 @@ function Home() {
   const payOne = async (item) => {
     setPayingId(`${item.invoice_type}-${item.id}`)
     try {
-      await payInvoice(item.invoice_type, item.id)
+      await payInvoice(item.invoice_type, item.id, { invoice_number: item.invoice_number, amount: item.amount })
     } catch (e) {
       toast.error(`Paiement de ${item.invoice_number} impossible : ${e.message}`)
       setPayingId(null)
@@ -393,7 +393,7 @@ function Home() {
           count={home.overdue.count}
           pending={payAll.isPending}
           onCancel={() => setConfirmAll(false)}
-          onConfirm={() => payAll.mutate()}
+          onConfirm={() => { rememberPayment(overdueItems); payAll.mutate() }}
         />
       )}
     </Page>
