@@ -428,22 +428,36 @@ def export_invoices(
     year: Optional[int] = Query(None),
     month: Optional[int] = Query(None),
     status: Optional[str] = Query(None),
+    season: Optional[int] = Query(None, description="Season start year (Sept → Aug)"),
     db: Session = Depends(get_db)
 ):
     """Export invoices to CSV format."""
+    from datetime import date
     from sqlalchemy import extract
     import csv
     import io
 
+    if season and month:
+        year = season if month >= 9 else season + 1
+
+    def period(query, model):
+        """Same period filter for every export type."""
+        if season and not month:
+            query = query.filter(
+                model.invoice_date >= date(season, 9, 1),
+                model.invoice_date < date(season + 1, 9, 1),
+            )
+        if year:
+            query = query.filter(extract('year', model.invoice_date) == year)
+        if month:
+            query = query.filter(extract('month', model.invoice_date) == month)
+        if status:
+            query = query.filter(model.status == status)
+        return query
+
     # Build query based on type
     if type == "fret":
-        query = db.query(FretInvoice)
-        if year:
-            query = query.filter(extract('year', FretInvoice.invoice_date) == year)
-        if month:
-            query = query.filter(extract('month', FretInvoice.invoice_date) == month)
-        if status:
-            query = query.filter(FretInvoice.status == status)
+        query = period(db.query(FretInvoice), FretInvoice)
         invoices = query.order_by(FretInvoice.invoice_date.desc()).all()
 
         # Create CSV
@@ -467,13 +481,7 @@ def export_invoices(
             ])
 
     elif type == "fddq":
-        query = db.query(FddqInvoice)
-        if year:
-            query = query.filter(extract('year', FddqInvoice.invoice_date) == year)
-        if month:
-            query = query.filter(extract('month', FddqInvoice.invoice_date) == month)
-        if status:
-            query = query.filter(FddqInvoice.status == status)
+        query = period(db.query(FddqInvoice), FddqInvoice)
         invoices = query.order_by(FddqInvoice.invoice_date.desc()).all()
 
         output = io.StringIO()
@@ -498,8 +506,8 @@ def export_invoices(
             ])
 
     else:  # all - combined export
-        fret_invoices = db.query(FretInvoice).order_by(FretInvoice.invoice_date.desc()).all()
-        fddq_invoices = db.query(FddqInvoice).order_by(FddqInvoice.invoice_date.desc()).all()
+        fret_invoices = period(db.query(FretInvoice), FretInvoice).order_by(FretInvoice.invoice_date.desc()).all()
+        fddq_invoices = period(db.query(FddqInvoice), FddqInvoice).order_by(FddqInvoice.invoice_date.desc()).all()
 
         output = io.StringIO()
         writer = csv.writer(output, delimiter=';')
@@ -532,7 +540,9 @@ def export_invoices(
 
     # Generate filename
     filename_parts = ["export", type]
-    if year:
+    if season and not month:
+        filename_parts.append(f"saison{season}")
+    elif year:
         filename_parts.append(str(year))
     if month:
         filename_parts.append(f"{month:02d}")
