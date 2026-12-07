@@ -238,6 +238,7 @@ export const getExportUrl = (type, params = {}) => {
   if (params.year) searchParams.set('year', params.year)
   if (params.month) searchParams.set('month', params.month)
   if (params.status) searchParams.set('status', params.status)
+  if (params.season) searchParams.set('season', params.season)
   return `${API_BASE}/accounting/export?${searchParams.toString()}`
 }
 

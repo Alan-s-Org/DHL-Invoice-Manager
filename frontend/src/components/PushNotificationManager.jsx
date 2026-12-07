@@ -15,7 +15,7 @@ function urlBase64ToUint8Array(base64String) {
   return outputArray
 }
 
-function PushNotificationManager({ compact = false }) {
+function PushNotificationManager({ compact = false, renderRow }) {
   const [isSupported, setIsSupported] = useState(false)
   const [isSubscribed, setIsSubscribed] = useState(false)
   const [isPwaInstalled, setIsPwaInstalled] = useState(false)
@@ -191,6 +191,25 @@ function PushNotificationManager({ compact = false }) {
     } catch (e) {
       setError(e.message)
     }
+  }
+
+  // Settings row: status text plus controls, laid out by the caller
+  if (renderRow) {
+    const configured = isSupported && pushStatus?.configured
+    const hint = isLoading
+      ? 'Vérification…'
+      : error
+        ? `Indisponible : ${error}`
+        : isSubscribed ? 'Activées' : 'Désactivées'
+    return renderRow({
+      hint,
+      subscribed: isSubscribed,
+      busy: isLoading,
+      configured,
+      testSent,
+      toggle: () => (isSubscribed ? handleUnsubscribe() : handleSubscribe()),
+      test: handleTestNotification,
+    })
   }
 
   // Compact version - just a button with tooltip

@@ -125,12 +125,14 @@ def test_global_search():
     by_name = c.get("/api/search?q=gustavia").json()["parcels"]
     assert [(p["source"], p["awb_number"], p["shipment_type"], p["label"]) for p in by_name] == [
         ("shipment", "5550001111", "outgoing", "Boutique Gustavia")]
+    assert c.get("/api/search?q=gustavia").json()["clients"] == [{"name": "Boutique Gustavia", "count": 1}]
     found = c.get("/api/search?q=fddq-orph").json()
     assert [(i["type"], i["invoice_number"]) for i in found["invoices"]] == [("fddq", "FDDQ-ORPH")]
     by_awb = c.get("/api/search?q=2566927").json()
     assert [i["invoice_number"] for i in by_awb["invoices"]] == ["FDDQ-ORPH"]
     parcels = c.get("/api/search?q=73673").json()["parcels"]
     assert [(p["source"], p["awb_number"]) for p in parcels] == [("tracking", "7367301734")]
+    assert parcels[0]["detail"] == "Customs status updated"
 
 
 def test_parcels_views():

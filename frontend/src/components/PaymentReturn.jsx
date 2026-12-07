@@ -1,202 +1,203 @@
-import { useState, useEffect } from 'react'
-import { useSearchParams, useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { refreshPaymentStatus, checkInvoiceOdooStatus, processPaymentReturn } from '../api'
+import { recallPayment } from '../lib/payment'
+import { formatCurrency } from '../lib/utils'
+import { Btn, Card, MobileBar, Tag } from './ui/mk'
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+const LOOK = {
+  checking: { bg: 'bg-[#F3F4F6]', stroke: '#4B5563', icon: null },
+  pending: { bg: 'bg-[#FEF3C7]', stroke: '#92400E', icon: [<circle key="c" cx="12" cy="12" r="9" />, <path key="p" d="M12 7v5l3 2" />] },
+  success: { bg: 'bg-[#D1FAE5]', stroke: '#047857', icon: [<path key="p" d="M5 12l5 5 9-10" />] },
+  error: { bg: 'bg-[#FEE2E2]', stroke: '#B91C1C', icon: [<path key="p" d="M12 7.5v5.5M12 16.5v.5" />, <circle key="c" cx="12" cy="12" r="9" />] },
+}
+
+function StateIcon({ state }) {
+  const look = LOOK[state]
+  return (
+    <div className={`w-[52px] h-[52px] rounded-full flex items-center justify-center ${look.bg}`}>
+      {look.icon ? (
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke={look.stroke} strokeWidth={2.5} aria-hidden="true">{look.icon}</svg>
+      ) : (
+        <span className="w-6 h-6 rounded-full border-[3px] border-gray-300 border-t-gray-700 animate-spin" aria-hidden="true" />
+      )}
+    </div>
+  )
+}
+
+/**
+ * Back from PayZen (mockup "Retour de paiement"). One invoice
+ * (?type=fret&id=12) or the grouped payment of overdue invoices (?type=overdue).
+ * Odoo can take a while to confirm: the page checks a few times, then lets the
+ * user check again.
+ */
 function PaymentReturn() {
-  const [searchParams] = useSearchParams()
-  const navigate = useNavigate()
+  const [params] = useSearchParams()
   const queryClient = useQueryClient()
+  const invoiceType = params.get('type')
+  const invoiceId = params.get('id')
+  const isGroup = invoiceType === 'overdue'
+  const valid = isGroup || (['fret', 'fddq'].includes(invoiceType) && invoiceId)
 
-  const invoiceType = searchParams.get('type')
-  const invoiceId = searchParams.get('id')
-  const isOverdueGroup = invoiceType === 'overdue'
+  const [items, setItems] = useState(() => {
+    const remembered = recallPayment()
+    if (isGroup) return remembered.filter((i) => i.invoice_number)
+    const mine = remembered.find((i) => i.invoice_type === invoiceType && String(i.id) === String(invoiceId))
+    return [{ invoice_type: invoiceType, id: Number(invoiceId), invoice_number: mine?.invoice_number, amount: mine?.amount }]
+  })
+  const [paid, setPaid] = useState(() => new Set())
+  const [state, setState] = useState(valid ? 'checking' : 'error')
+  const [receipt, setReceipt] = useState(false)
+  const running = useRef(false)
 
-  const [status, setStatus] = useState('processing') // processing, success, error
-  const [result, setResult] = useState(null)
+  const invalidate = useCallback(() => {
+    for (const key of ['all-invoices', 'invoices', 'invoice', 'home', 'stats', 'envois', 'envoi', 'overdue-invoices', 'accounting-summary', 'monthly-breakdown']) {
+      queryClient.invalidateQueries({ queryKey: [key] })
+    }
+  }, [queryClient])
+
+  const check = useCallback(async (first) => {
+    if (running.current) return
+    running.current = true
+    setState('checking')
+    try {
+      if (isGroup) {
+        // Odoo reconciles the grouped payment invoice by invoice
+        for (const delay of first ? [2000, 4000, 6000] : [0]) {
+          await sleep(delay)
+          const res = await refreshPaymentStatus().catch(() => null)
+          const done = (res?.updated || []).filter((u) => u.new_status === 'paid')
+          if (done.length) {
+            invalidate()
+            setPaid((prev) => new Set([...prev, ...done.map((u) => `${u.type}-${u.id}`)]))
+            setItems((prev) => {
+              const known = new Set(prev.map((i) => `${i.invoice_type}-${i.id}`))
+              const extra = done.filter((u) => !known.has(`${u.type}-${u.id}`)).map((u) => ({ invoice_type: u.type, id: u.id, invoice_number: u.invoice_number }))
+              return [...prev, ...extra]
+            })
+            setState('success')
+            return
+          }
+        }
+        setState('pending')
+        return
+      }
+
+      if (first) {
+        const data = await processPaymentReturn(invoiceType, invoiceId)
+        setReceipt(!!data?.receipt_saved)
+        if (data?.status === 'paid') {
+          invalidate()
+          setPaid(new Set([`${invoiceType}-${invoiceId}`]))
+          setState('success')
+          return
+        }
+      }
+      for (const delay of first ? [3000, 5000, 8000] : [0]) {
+        await sleep(delay)
+        const res = await checkInvoiceOdooStatus(invoiceType, invoiceId).catch(() => null)
+        if (res?.new_status === 'paid' || res?.status === 'paid') {
+          invalidate()
+          setPaid(new Set([`${invoiceType}-${invoiceId}`]))
+          setState('success')
+          return
+        }
+      }
+      await refreshPaymentStatus().catch(() => null)
+      invalidate()
+      setState('pending')
+    } catch {
+      setState('error')
+    } finally {
+      running.current = false
+    }
+  }, [invalidate, invoiceId, invoiceType, isGroup])
 
   useEffect(() => {
-    if (!isOverdueGroup && (!invoiceType || !invoiceId)) {
-      setStatus('error')
-      return
+    if (valid) check(true)
+  }, [valid, check])
+
+  // Check again when the user comes back to the tab
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && state === 'pending') check(false)
     }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [check, state])
 
-    const invalidateAll = () => {
-      queryClient.invalidateQueries({ queryKey: ['all-invoices'] })
-      queryClient.invalidateQueries({ queryKey: ['fret-invoices'] })
-      queryClient.invalidateQueries({ queryKey: ['fddq-invoices'] })
-      if (!isOverdueGroup) {
-        queryClient.invalidateQueries({ queryKey: [`${invoiceType}-invoice`, invoiceId] })
-      }
-    }
+  const shown = state === 'success' && isGroup ? items.filter((i) => paid.has(`${i.invoice_type}-${i.id}`)) : items
+  const listed = shown.filter((i) => i.invoice_number)
+  const total = shown.reduce((s, i) => s + (Number(i.amount) || 0), 0)
+  const allAmounts = shown.length > 0 && shown.every((i) => i.amount != null)
+  const single = !isGroup
+  const invoiceLink = single ? `/invoices/${invoiceType}/${invoiceId}?status=all` : '/invoices?status=all'
 
-    const processGroupReturn = async () => {
-      // Group payment covers many invoices — we don't know which were paid
-      // until Odoo reconciles them, so just poll the global refresh a few
-      // times and route the user back to the invoice list.
-      setStatus('pending')
-      setResult({ invoice_number: 'Paiement groupé' })
-      const retryDelays = [2000, 4000, 6000]
-      for (const delay of retryDelays) {
-        await new Promise(r => setTimeout(r, delay))
-        try {
-          const res = await refreshPaymentStatus()
-          invalidateAll()
-          if (res.updated?.length > 0) {
-            setStatus('success')
-            setResult({ invoice_number: `${res.updated.length} facture(s) confirmée(s)` })
-            break
-          }
-        } catch {}
-      }
-      setTimeout(() => navigate('/invoices'), 2500)
-    }
-
-    const processReturn = async () => {
-      if (isOverdueGroup) {
-        return processGroupReturn()
-      }
-      try {
-        const data = await processPaymentReturn(invoiceType, invoiceId)
-        setResult(data)
-
-        if (data.status === 'paid') {
-          setStatus('success')
-          invalidateAll()
-          setTimeout(() => {
-            navigate(`/invoices/${invoiceType}/${invoiceId}`)
-          }, 3000)
-        } else {
-          // Status not yet 'paid' — use per-invoice check (backfills odoo_id + checks Odoo directly)
-          setStatus('pending')
-          invalidateAll()
-
-          const retryDelays = [3000, 5000, 8000]
-          let resolved = false
-
-          for (let i = 0; i < retryDelays.length; i++) {
-            if (resolved) break
-            await new Promise(r => setTimeout(r, retryDelays[i]))
-            try {
-              // Direct per-invoice check — more reliable than global refresh
-              const res = await checkInvoiceOdooStatus(invoiceType, invoiceId)
-              if (res.new_status === 'paid' || res.updated) {
-                setStatus('success')
-                setResult(prev => ({ ...prev, status: 'paid' }))
-                resolved = true
-                invalidateAll()
-              }
-            } catch {}
-          }
-
-          // Last resort: try global refresh
-          if (!resolved) {
-            try {
-              await refreshPaymentStatus()
-              invalidateAll()
-            } catch {}
-          }
-
-          setTimeout(() => {
-            navigate(`/invoices/${invoiceType}/${invoiceId}`)
-          }, resolved ? 2000 : 3000)
-        }
-      } catch (e) {
-        console.error('[PaymentReturn] Error:', e)
-        setStatus('error')
-        // Still redirect after delay
-        setTimeout(() => {
-          navigate(`/invoices/${invoiceType}/${invoiceId}`)
-        }, 3000)
-      }
-    }
-
-    processReturn()
-  }, [invoiceType, invoiceId, isOverdueGroup, navigate, queryClient])
+  let title
+  let text
+  if (state === 'checking') {
+    title = 'Vérification du paiement…'
+    text = 'On demande à Odoo si le paiement est passé. Ça peut prendre quelques secondes.'
+  } else if (state === 'success') {
+    title = allAmounts ? `${formatCurrency(total)} payé${single ? '' : 's'}` : 'Paiement confirmé'
+    text = single
+      ? `${listed[0]?.invoice_number ? `La facture ${listed[0].invoice_number}` : 'La facture'} est marquée payée.${receipt ? ' Le reçu PayZen est enregistré comme preuve de paiement.' : ''}`
+      : `${shown.length > 1 ? `Les ${shown.length} factures sont marquées payées` : 'La facture est marquée payée'} dans Odoo.`
+  } else if (state === 'pending') {
+    title = 'Paiement en cours de vérification'
+    text = 'Odoo n’a pas encore confirmé le paiement. L’app revérifie à chaque retour sur l’écran ; tu peux aussi le faire maintenant.'
+  } else {
+    title = 'Paiement introuvable'
+    text = valid
+      ? 'La vérification auprès d’Odoo a échoué. Réessaie dans un instant, ou regarde la facture dans Factures.'
+      : 'Ce lien de retour ne dit pas quelle facture a été payée. Regarde dans Factures si elle est passée en payée.'
+  }
 
   return (
-    <div className="min-h-[60vh] flex items-center justify-center">
-      <div className="card max-w-md w-full mx-4 text-center p-8">
-        {status === 'processing' && (
-          <>
-            <div className="w-16 h-16 border-4 border-gray-200 border-t-dhl-red rounded-full animate-spin mx-auto mb-6"></div>
-            <h2 className="text-xl font-semibold mb-2">Traitement du paiement...</h2>
-            <p className="text-gray-500 text-sm">
-              Verification du statut aupres de votre banque
-            </p>
-          </>
-        )}
-
-        {status === 'success' && (
-          <>
-            <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-6">
-              <svg className="w-8 h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-              </svg>
-            </div>
-            <h2 className="text-xl font-semibold mb-2 text-green-700">Paiement confirme</h2>
-            <p className="text-gray-600 mb-1">
-              Facture <span className="font-bold">{result?.invoice_number}</span>
-            </p>
-            {result?.receipt_saved && (
-              <p className="text-sm text-green-600 mb-4">
-                Recu PayZen sauvegarde automatiquement
-              </p>
+    <>
+      <MobileBar title="Retour de paiement" back="/invoices" />
+      <div className="mx-auto w-full max-w-[588px] px-4 md:px-6 pt-5 md:pt-10 pb-12 flex flex-col gap-5">
+        <h1 className="hidden md:block m-0 text-[28px] font-bold tracking-[-0.02em]">Retour de paiement</h1>
+        <Card className="p-6 md:p-7 flex flex-col gap-4" aria-live="polite">
+          <StateIcon state={state} />
+          <h2 className="m-0 text-[22px] font-bold">{title}</h2>
+          <p className="m-0 text-[14px] leading-[1.5] text-gray-600">{text}</p>
+          {listed.length > 0 && state !== 'error' && (
+            <ul className="m-0 p-0 list-none">
+              {listed.map((i) => {
+                const ok = paid.has(`${i.invoice_type}-${i.id}`)
+                return (
+                  <li key={`${i.invoice_type}-${i.id}`} className="flex justify-between items-center gap-3 py-2 border-t border-gray-100 text-[14px]">
+                    <span>{i.invoice_number}</span>
+                    {state === 'checking' ? <Tag>Vérification</Tag> : ok ? <Tag tone="green">Payée</Tag> : <Tag tone="amber">En attente</Tag>}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {state === 'success' ? (
+              <>
+                <Btn variant="dark" className="px-4" to={invoiceLink}>Voir {single ? 'la facture' : 'les factures'}</Btn>
+                <Btn to="/">Retour à l’accueil</Btn>
+              </>
+            ) : (
+              <>
+                {valid && (
+                  <Btn variant="dark" className="px-4" disabled={state === 'checking'} onClick={() => check(false)}>
+                    {state === 'checking' ? 'Vérification…' : 'Vérifier sur Odoo'}
+                  </Btn>
+                )}
+                <Btn to={invoiceLink}>Retour aux factures</Btn>
+              </>
             )}
-            <p className="text-sm text-gray-400">Redirection en cours...</p>
-          </>
-        )}
-
-        {status === 'pending' && (
-          <>
-            <div className="w-16 h-16 bg-yellow-100 rounded-full flex items-center justify-center mx-auto mb-6">
-              <svg className="w-8 h-8 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-            </div>
-            <h2 className="text-xl font-semibold mb-2 text-yellow-700">Paiement en cours de traitement</h2>
-            <p className="text-gray-600 mb-1">
-              Facture <span className="font-bold">{result?.invoice_number}</span>
-            </p>
-            <p className="text-sm text-gray-500 mb-4">
-              Le paiement est en cours de confirmation. Le statut sera mis a jour automatiquement.
-            </p>
-            <p className="text-sm text-gray-400">Redirection en cours...</p>
-          </>
-        )}
-
-        {status === 'error' && (
-          <>
-            <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-6">
-              <svg className="w-8 h-8 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L3.268 16.5c-.77.833.192 2.5 1.732 2.5z" />
-              </svg>
-            </div>
-            <h2 className="text-xl font-semibold mb-2 text-red-700">Erreur</h2>
-            <p className="text-gray-500 text-sm mb-4">
-              Impossible de verifier le statut du paiement. Redirection...
-            </p>
-          </>
-        )}
-
-        {/* Manual link to go back */}
-        {isOverdueGroup ? (
-          <button
-            onClick={() => navigate('/invoices')}
-            className="mt-4 text-dhl-red hover:underline text-sm"
-          >
-            Voir les factures
-          </button>
-        ) : invoiceType && invoiceId ? (
-          <button
-            onClick={() => navigate(`/invoices/${invoiceType}/${invoiceId}`)}
-            className="mt-4 text-dhl-red hover:underline text-sm"
-          >
-            Voir la facture
-          </button>
-        ) : null}
+          </div>
+        </Card>
       </div>
-    </div>
+    </>
   )
 }
 

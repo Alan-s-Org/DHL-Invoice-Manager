@@ -305,10 +305,10 @@ function EnvoiDetail({ awb, onClose, onTrack, mobile }) {
     />
   )
   const receiptAction = t && (p?.receipt_pdf_path || t.has_receipt
-    ? <a href={`/api/tracking/${t.id}/receipt`} target="_blank" rel="noreferrer" className={mobile ? 'text-gray-500' : btnClass('light', 'sm', 'h-9 rounded-[10px]')}>Ouvrir</a>
+    ? <a href={`/api/tracking/${t.id}/receipt`} target="_blank" rel="noreferrer" className={mobile ? 'text-gray-500' : btnClass('light', 'row')}>Ouvrir</a>
     : mobile
       ? <button type="button" onClick={() => fileInput.current?.click()} disabled={upload.isPending} className="text-gray-500">{upload.isPending ? 'Envoi…' : 'Ajouter'}</button>
-      : <Btn size="sm" className="h-9 rounded-[10px]" onClick={() => fileInput.current?.click()} disabled={upload.isPending}>{upload.isPending ? 'Envoi…' : 'Ajouter'}</Btn>)
+      : <Btn size="row" onClick={() => fileInput.current?.click()} disabled={upload.isPending}>{upload.isPending ? 'Envoi…' : 'Ajouter'}</Btn>)
   const fullLink = e?.shipment_id && (
     <Link to={`/shipments?search=${encodeURIComponent(e.awb_number)}`} className="text-[13px] font-medium text-gray-500 hover:text-dhl-red">
       Fiche complète de l’envoi (poids, coûts)
@@ -336,7 +336,7 @@ function EnvoiDetail({ awb, onClose, onTrack, mobile }) {
           ) : (
             <div className="flex items-center justify-between gap-3">
               <span className="text-[13px] text-gray-500">{[e.counterpart !== e.name && e.counterpart, e.route].filter(Boolean).join(' · ') || 'Cet AWB n’est pas suivi.'}</span>
-              <Btn size="sm" className="h-9 rounded-[10px]" onClick={() => onTrack(e)}>Suivre</Btn>
+              <Btn size="row" onClick={() => onTrack(e)}>Suivre</Btn>
             </div>
           )}
         </div>
@@ -468,9 +468,9 @@ const CLIENT_STATUS = {
 
 const usd = (v) => `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(v)} USD`
 
-function ClientView({ onOpen, mobile }) {
-  const [text, setText] = useState('')
-  const [search, setSearch] = useState('')
+function ClientView({ onOpen, mobile, initial = '' }) {
+  const [text, setText] = useState(initial)
+  const [search, setSearch] = useState(initial)
   useEffect(() => {
     const id = setTimeout(() => setSearch(text.trim()), 250)
     return () => clearTimeout(id)
@@ -631,7 +631,7 @@ function Colis() {
   }))
 
   const list = (mobile) => {
-    if (isClients) return <ClientView onOpen={open} mobile={mobile} />
+    if (isClients) return <ClientView key={search} onOpen={open} mobile={mobile} initial={search} />
     if (isLoading) return <SkeletonList items={4} />
     if (error) return <Empty text={`Impossible de charger les colis : ${error.message}`} />
     return (

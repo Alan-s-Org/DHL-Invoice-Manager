@@ -303,7 +303,7 @@ function InvoicePanel({ type, id, onClose, search }) {
   const pay = async () => {
     setPaying(true)
     try {
-      await payInvoice(type, id)
+      await payInvoice(type, id, { invoice_number: data?.invoice?.invoice_number, amount: data?.invoice?.amount })
     } catch (e) {
       toast.error(`Paiement impossible : ${e.message}`)
     } finally {
@@ -462,7 +462,7 @@ function InvoicePanel({ type, id, onClose, search }) {
             {proofList}
           </div>
           {proofInputEl}
-          <Btn size="sm" className="h-9 rounded-[10px]" onClick={() => proofInput.current?.click()} disabled={upload.isPending}>
+          <Btn size="row" onClick={() => proofInput.current?.click()} disabled={upload.isPending}>
             {upload.isPending ? 'Envoi…' : 'Ajouter'}
           </Btn>
         </section>

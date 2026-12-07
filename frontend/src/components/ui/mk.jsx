@@ -56,12 +56,13 @@ const BTN = {
   dark: 'bg-gray-900 text-white border-0 font-semibold hover:bg-black hover:text-white',
   light: 'bg-white text-gray-900 border border-gray-200 font-medium hover:bg-gray-50 hover:text-gray-900',
   danger: 'bg-white text-[#B91C1C] border border-[#FCA5A5] font-medium hover:bg-red-50 hover:text-[#B91C1C]',
+  signout: 'bg-white text-[#B91C1C] border border-gray-200 font-medium hover:bg-red-50 hover:text-[#B91C1C]',
 }
 
 export function btnClass(variant = 'light', size = 'md', className) {
   return cx(
     'inline-flex items-center justify-center gap-2 whitespace-nowrap box-border transition-colors disabled:opacity-60 disabled:cursor-default',
-    size === 'lg' ? 'h-12 px-4 rounded-[12px] text-[15px]' : size === 'sm' ? 'h-9 px-3 rounded-[8px] text-[13px]' : 'h-10 px-[14px] rounded-[10px] text-[14px]',
+    size === 'lg' ? 'h-12 px-4 rounded-[12px] text-[15px]' : size === 'row' ? 'h-9 px-[14px] rounded-[10px] text-[13px]' : size === 'sm' ? 'h-9 px-3 rounded-[8px] text-[13px]' : 'h-10 px-[14px] rounded-[10px] text-[14px]',
     BTN[variant],
     className,
   )
