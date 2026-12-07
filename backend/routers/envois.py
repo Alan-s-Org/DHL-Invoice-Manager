@@ -23,11 +23,14 @@ DDQ_GRACE_DAYS = 45
 VIEWS = ("active", "delivered", "pending")
 
 
-def _side(cost: ShipmentCost, invoice_id: Optional[int]) -> dict:
+def _side(cost: ShipmentCost, invoice: Optional[tuple]) -> dict:
+    # The invoice row holds the live status (payment proofs and Odoo checks
+    # update it); the cost row is a snapshot refreshed only at sync
+    invoice_id, status = invoice or (None, cost.status)
     return {
         "invoice_number": cost.invoice_number,
         "id": invoice_id,
-        "status": cost.status,
+        "status": status or cost.status,
         "amount_eur": float(cost.amount_eur or cost.amount or 0),
         "invoice_date": cost.invoice_date.isoformat() if cost.invoice_date else None,
         "is_credit_note": bool(cost.invoice_number and cost.invoice_number.startswith("RDHL")),
@@ -54,8 +57,8 @@ def build_envois(db: Session) -> list:
             ShipmentCost.shipment_id.in_([s.id for s in shipments])
         ).all():
             costs_by_shipment.setdefault(c.shipment_id, []).append(c)
-    fret_ids = dict(db.query(FretInvoice.invoice_number, FretInvoice.id).all())
-    fddq_ids = dict(db.query(FddqInvoice.invoice_number, FddqInvoice.id).all())
+    fret_ids = {n: (i, st) for n, i, st in db.query(FretInvoice.invoice_number, FretInvoice.id, FretInvoice.status)}
+    fddq_ids = {n: (i, st) for n, i, st in db.query(FddqInvoice.invoice_number, FddqInvoice.id, FddqInvoice.status)}
 
     envois: dict = {}
     for s in shipments:
@@ -165,7 +168,7 @@ def list_envois(
     search: Optional[str] = Query(None, description="AWB, name, client or invoice number"),
     direction: Optional[str] = Query(None, pattern="^(incoming|outgoing)$"),
     skip: int = Query(0, ge=0),
-    limit: int = Query(60, ge=1, le=200),
+    limit: int = Query(60, ge=1, le=5000),
     db: Session = Depends(get_db),
 ):
     """Colis screen: En cours (tracked, not delivered), Livrés, À rapprocher."""

@@ -44,7 +44,8 @@ def test_envois_match_fret_and_ddq_per_awb():
 
     complete = shipment("1000000001", shipper_name="Fournisseur A")
     cost(complete, "fret", "DHL26-11-142", 10, "paid")
-    cost(complete, "fddq", "FDDQ26-13714", 3)
+    cost(complete, "fddq", "FDDQ26-13714", 3, "unpaid")
+    ddq.status = "paid"  # paid since the last sync: the invoice wins over the cost snapshot
     ddq_first = shipment("1000000002", shipper_name="Fournisseur B")
     cost(ddq_first, "fddq", "FDDQ26-20000", 5)
     fret_recent = shipment("1000000003", shipper_name="Fournisseur C")
@@ -82,6 +83,7 @@ def test_envois_match_fret_and_ddq_per_awb():
     assert a["name"] == "Commande A" and a["tracking"]["delivered"] is True
     assert [x["invoice_number"] for x in a["fret"]] == ["DHL26-11-142"]
     assert a["fret"][0]["id"] is not None and a["ddq"][0]["id"] is not None
+    assert a["ddq"][0]["status"] == "paid"
     assert a["match"] == {"fret": "present", "ddq": "present", "pending": False}
     assert by_awb["1000000002"]["match"] == {"fret": "waiting", "ddq": "present", "pending": True}
     assert by_awb["1000000003"]["match"] == {"fret": "present", "ddq": "waiting", "pending": True}
@@ -96,6 +98,7 @@ def test_envois_match_fret_and_ddq_per_awb():
     found = c.get("/api/envois?view=delivered&search=fddq26-137").json()["items"]
     assert [e["awb_number"] for e in found] == ["1000000001"]
     assert c.get("/api/envois?view=delivered&direction=outgoing").json()["total"] == 1
+    assert c.get("/api/envois?view=delivered&limit=240").status_code == 200  # "Afficher plus" past 200
 
     assert c.get("/api/envois/1000000002").json()["ddq"][0]["invoice_number"] == "FDDQ26-20000"
     assert c.get("/api/envois/9999999999").status_code == 404
