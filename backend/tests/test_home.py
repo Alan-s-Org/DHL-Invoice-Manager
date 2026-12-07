@@ -75,3 +75,22 @@ def test_invoice_list_status_tabs():
 
     assert numbers("overdue") == ["DHL25-LATE"]
     assert numbers("due_soon") == ["DHL25-SOON", "FDDQ-ORPH"]
+
+
+def test_invoice_list_counts_and_totals():
+    db = SessionLocal()
+    user = db.query(User).filter(User.email == "home@example.com").one()
+    token = OdooAuthService.create_session(db, user)
+    db.close()
+    c = TestClient(app)
+    c.cookies.set("session_token", token)
+
+    data = c.get("/api/v2/invoices/all?status=unpaid&limit=1").json()
+    # Counts per tab ignore the status filter; totals cover every row, not the page
+    assert data["status_counts"] == {"unpaid": 5, "overdue": 1, "due_soon": 2, "paid": 3, "all": 8}
+    assert data["total"] == 5 and len(data["invoices"]) == 1
+    assert data["totals"]["unpaid"] == 1032.3
+    assert data["flag_counts"] == {"orphan": 1, "standalone": 1}
+
+    orphans = c.get("/api/v2/invoices/all?flag=orphan").json()["invoices"]
+    assert [i["invoice_number"] for i in orphans] == ["FDDQ-ORPH"]

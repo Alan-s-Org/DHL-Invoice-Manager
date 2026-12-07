@@ -25,6 +25,14 @@ async function fetchApi(endpoint, options = {}) {
 // Stats
 export const fetchStats = () => fetchApi('/stats')
 
+// Factures: FRET and DDQ in one list, with status tab counts and totals
+export const fetchAllInvoices = (params = {}) => {
+  const query = new URLSearchParams(
+    Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+  ).toString()
+  return fetchApi(`/v2/invoices/all${query ? `?${query}` : ''}`)
+}
+
 // Accueil "À faire": totals and the list of things to handle, computed server-side
 export const fetchHome = () => fetchApi('/home')
 

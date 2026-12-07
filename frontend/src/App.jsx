@@ -1,10 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { Routes, Route, Link, useLocation } from 'react-router-dom'
+import { Routes, Route, Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import Home from './components/Home'
-import InvoiceList from './components/InvoiceList'
-import InvoiceDetail from './components/InvoiceDetail'
-import FddqList from './components/FddqList'
-import FddqInvoiceDetail from './components/FddqInvoiceDetail'
 import Accounting from './components/Accounting'
 import NotificationToast from './components/NotificationToast'
 import ShipmentList from './components/ShipmentList'
@@ -16,6 +12,19 @@ import PaymentReturn from './components/PaymentReturn'
 import Settings from './components/Settings'
 import SyncButton from './components/SyncButton'
 import { getAuthStatus, logout } from './api'
+
+// Old links (/fret, /fddq?search=…, /fret/12) keep working: they open Factures
+function LegacyList({ type }) {
+  const [params] = useSearchParams()
+  const next = new URLSearchParams({ type, status: 'all' })
+  if (params.get('search')) next.set('search', params.get('search'))
+  return <Navigate to={`/invoices?${next}`} replace />
+}
+
+function LegacyDetail({ type }) {
+  const { id } = useParams()
+  return <Navigate to={`/invoices/${type}/${id}?status=all`} replace />
+}
 
 function App() {
   const location = useLocation()
@@ -286,12 +295,14 @@ function App() {
           <Route path="/" element={<Home />} />
           <Route path="/tracking" element={<Tracking />} />
           <Route path="/invoices" element={<AllInvoices />} />
+          <Route path="/invoices/:type/:id" element={<AllInvoices />} />
           <Route path="/shipments" element={<ShipmentList />} />
           <Route path="/outgoing" element={<OutgoingShipments />} />
-          <Route path="/fret" element={<InvoiceList />} />
-          <Route path="/fret/:id" element={<InvoiceDetail />} />
-          <Route path="/fddq" element={<FddqList />} />
-          <Route path="/fddq/:id" element={<FddqInvoiceDetail />} />
+          {/* Former FRET / DDQ screens, now part of Factures */}
+          <Route path="/fret" element={<LegacyList type="fret" />} />
+          <Route path="/fret/:id" element={<LegacyDetail type="fret" />} />
+          <Route path="/fddq" element={<LegacyList type="fddq" />} />
+          <Route path="/fddq/:id" element={<LegacyDetail type="fddq" />} />
           <Route path="/accounting" element={<Accounting />} />
           <Route path="/payment-return" element={<PaymentReturn />} />
           <Route path="/settings" element={<Settings onLogout={handleLogout} authEnabled={authState.authEnabled} />} />

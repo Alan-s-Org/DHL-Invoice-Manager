@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import mimetypes
-from datetime import datetime, timedelta, timezone
+from datetime import date as date_cls, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 from contextlib import asynccontextmanager
@@ -4563,29 +4563,12 @@ async def delete_shipment_note(shipment_id: int, note_id: int, db: Session = Dep
     return {"status": "deleted", "id": note_id}
 
 
-def _invoice_status_filter(model, status: str) -> list:
-    """Filter clauses for a status tab. unpaid includes overdue invoices.
-
-    overdue and due_soon match the Accueil totals, so credit notes (RDHL),
-    which are refunds, are left out of them.
-    """
-    today = datetime.now().date()
-    not_credit = [~model.invoice_number.like("RDHL%")] if model is FretInvoice else []
-    if status == "unpaid":
-        return [model.status.in_(OPEN_STATUSES)]
-    if status == "overdue":
-        return [model.status.in_(OPEN_STATUSES), model.due_date < today, *not_credit]
-    if status == "due_soon":
-        return [model.status.in_(OPEN_STATUSES), model.due_date >= today,
-                model.due_date <= today + timedelta(days=7), *not_credit]
-    return [model.status == status]
-
-
 @app.get("/api/v2/invoices/all")
 async def list_all_invoices(
     type: Optional[str] = Query(None, description="Filter by type: fret, fddq"),
     status: Optional[str] = Query(None, description="paid, unpaid, overdue (unpaid and past due) or due_soon (unpaid, due within 7 days)"),
     search: Optional[str] = Query(None, description="Search invoice number, AWB, client"),
+    flag: Optional[str] = Query(None, description="orphan (DDQ with no FRET) or standalone (DDQ seule)"),
     from_date: Optional[str] = Query(None, description="From date (YYYY-MM-DD)"),
     to_date: Optional[str] = Query(None, description="To date (YYYY-MM-DD)"),
     skip: int = Query(0, ge=0),
@@ -4615,8 +4598,6 @@ async def list_all_invoices(
                     FretInvoice.id.in_(awb_subquery)
                 )
             )
-        if status:
-            fret_query = fret_query.filter(*_invoice_status_filter(FretInvoice, status))
         if from_date:
             fret_query = fret_query.filter(FretInvoice.invoice_date >= from_date)
         if to_date:
@@ -4669,6 +4650,7 @@ async def list_all_invoices(
                 "awb_number": awb_numbers[0] if awb_numbers else None,
                 "awb_numbers": awb_numbers,
                 "payment_link": None,
+                "odoo_id": inv.odoo_id,
                 "sort_date": inv.invoice_date
             })
 
@@ -4684,19 +4666,21 @@ async def list_all_invoices(
                     icontains(FddqInvoice.partner_name, search)
                 )
             )
-        if status:
-            fddq_query = fddq_query.filter(*_invoice_status_filter(FddqInvoice, status))
         if from_date:
             fddq_query = fddq_query.filter(FddqInvoice.invoice_date >= from_date)
         if to_date:
             fddq_query = fddq_query.filter(FddqInvoice.invoice_date <= to_date)
 
         fddq_invoices = fddq_query.all()
+        matched_fddq_ids = {i for (i,) in db.query(InvoiceMatch.fddq_invoice_id).distinct()}
 
         for inv in fddq_invoices:
             invoices.append({
                 "id": inv.id,
                 "type": "fddq",
+                "standalone": bool(inv.standalone),
+                "is_orphan": inv.id not in matched_fddq_ids and not inv.standalone
+                and inv.external_fret_amount is None,
                 "invoice_number": inv.invoice_number,
                 "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
                 "due_date": inv.due_date.isoformat() if inv.due_date else None,
@@ -4708,8 +4692,41 @@ async def list_all_invoices(
                 "awb_number": inv.awb_number,
                 "awb_numbers": [inv.awb_number] if inv.awb_number else [],
                 "payment_link": inv.payment_link,
+                "odoo_id": inv.odoo_id,
                 "sort_date": inv.invoice_date
             })
+
+    # Status tabs are counted on the type/search/date selection, before the
+    # status filter, so every tab shows how many invoices it holds.
+    today = datetime.now().date()
+    soon = today + timedelta(days=7)
+
+    def tab_of(inv):
+        is_open = inv["status"] in OPEN_STATUSES
+        credit = inv.get("is_credit_note") or inv["invoice_number"].startswith("RDHL")
+        due = date_cls.fromisoformat(inv["due_date"]) if inv["due_date"] else None
+        return {
+            "unpaid": is_open,
+            "overdue": is_open and not credit and due is not None and due < today,
+            "due_soon": is_open and not credit and due is not None and today <= due <= soon,
+            "paid": inv["status"] == "paid",
+        }
+
+    for inv in invoices:
+        inv["_tabs"] = tab_of(inv)
+
+    status_counts = {k: sum(1 for i in invoices if i["_tabs"][k]) for k in ("unpaid", "overdue", "due_soon", "paid")}
+    status_counts["all"] = len(invoices)
+    flag_counts = {
+        "orphan": sum(1 for i in invoices if i.get("is_orphan")),
+        "standalone": sum(1 for i in invoices if i.get("standalone")),
+    }
+
+    if status:
+        invoices = [i for i in invoices if i["_tabs"].get(status, i["status"] == status)]
+    if flag in ("orphan", "standalone"):
+        key = "is_orphan" if flag == "orphan" else "standalone"
+        invoices = [i for i in invoices if i.get(key)]
 
     # Sort by date descending (most recent first)
     # Invoices without a date go last (comparing "" with a date used to crash)
@@ -4719,9 +4736,18 @@ async def list_all_invoices(
     fret_count = sum(1 for i in invoices if i["type"] == "fret")
     fddq_count = sum(1 for i in invoices if i["type"] == "fddq")
 
-    # Remove sort_date from output
+    # Totals over the whole selection, not just the page that is returned
+    totals = {"total": 0.0, "paid": 0.0, "unpaid": 0.0}
+    for inv in invoices:
+        amount = float(inv["amount_eur"] or 0)
+        totals["total"] += amount
+        totals["paid" if inv["status"] == "paid" else "unpaid"] += amount
+    totals = {k: round(v, 2) for k, v in totals.items()}
+
+    # Remove internal fields from output
     for inv in invoices:
         del inv["sort_date"]
+        del inv["_tabs"]
 
     total = len(invoices)
     paginated = invoices[skip:skip + limit]
@@ -4731,6 +4757,9 @@ async def list_all_invoices(
         "total": total,
         "fret_count": fret_count,
         "fddq_count": fddq_count,
+        "status_counts": status_counts,
+        "flag_counts": flag_counts,
+        "totals": totals,
         "skip": skip,
         "limit": limit
     }
