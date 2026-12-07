@@ -634,6 +634,9 @@ input, select, textarea {
   .hidden.md\:block {
     display: block !important;
   }
+  .hidden.md\:flex {
+    display: flex !important;
+  }
 
   /* Hide mobile cards in print (prefer table layout) */
   .md\:hidden {

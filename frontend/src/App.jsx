@@ -11,6 +11,8 @@ import Tracking from './components/Tracking'
 import LoginPage from './components/LoginPage'
 import PaymentReturn from './components/PaymentReturn'
 import Settings from './components/Settings'
+import InvoiceDetail from './components/InvoiceDetail'
+import FddqInvoiceDetail from './components/FddqInvoiceDetail'
 import SyncButton, { useLastSyncLabel } from './components/SyncButton'
 import { MobileBar, IconBtn, SearchIcon, useIsDesktop } from './components/ui/mk'
 import ColisLayout from './components/ColisLayout'
@@ -313,6 +315,9 @@ function App() {
           <Route path="/" element={<Home />} />
           <Route path="/invoices" element={<AllInvoices />} />
           <Route path="/invoices/:type/:id" element={<AllInvoices />} />
+          {/* Full invoice detail (payment proofs, FRET charge lines) */}
+          <Route path="/invoices/fret/:id/detail" element={<Padded><InvoiceDetail /></Padded>} />
+          <Route path="/invoices/fddq/:id/detail" element={<Padded><FddqInvoiceDetail /></Padded>} />
           <Route element={<Padded><ColisLayout /></Padded>}>
             <Route path="/tracking" element={<Tracking />} />
             <Route path="/shipments" element={<ShipmentList />} />

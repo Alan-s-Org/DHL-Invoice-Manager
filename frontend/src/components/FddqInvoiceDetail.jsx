@@ -170,7 +170,7 @@ function FddqInvoiceDetail({ id: idProp, onClose } = {}) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           {!onClose && (
-            <Link to="/invoices" className="text-sm text-gray-500 hover:text-gray-700 no-print">
+            <Link to={`/invoices/fddq/${id}?status=all`} className="text-sm text-gray-500 hover:text-gray-700 no-print">
               &larr; Retour aux factures
             </Link>
           )}

@@ -409,7 +409,7 @@ function InvoicePanel({ type, id, onClose, search }) {
       </Section>
     )
     const detailLink = (
-      <Link to={`/${type}/${id}`} className="text-[13px] font-medium text-gray-500 hover:text-dhl-red">
+      <Link to={`/invoices/${type}/${id}/detail`} className="text-[13px] font-medium text-gray-500 hover:text-dhl-red">
         Tout le détail de la facture
       </Link>
     )
