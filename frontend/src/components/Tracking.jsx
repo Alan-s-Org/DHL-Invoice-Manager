@@ -3,7 +3,6 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams, Link } from 'react-router-dom'
 import AWBLink from './AWBLink'
 import PdfViewerModal from './PdfViewerModal'
-import PushNotificationManager from './PushNotificationManager'
 import {
   fetchTrackedShipments,
   fetchTrackedShipment,
@@ -18,9 +17,7 @@ import {
   deleteTrackingReceipt,
   importTrackingReceipt,
   getAutoTrackingConfig,
-  setAutoTrackingConfig,
   cleanupDeliveredTracking,
-  getApiUsage
 } from '../api'
 
 function Tracking() {
@@ -73,27 +70,10 @@ function Tracking() {
   })
 
   // Fetch auto-tracking config
-  const { data: autoTrackingConfig, refetch: refetchTrackingConfig } = useQuery({
+  const { data: autoTrackingConfig } = useQuery({
     queryKey: ['auto-tracking-config'],
     queryFn: getAutoTrackingConfig,
   })
-
-  // Fetch API usage stats
-  const { data: apiUsage, refetch: refetchApiUsage } = useQuery({
-    queryKey: ['api-usage'],
-    queryFn: getApiUsage,
-    refetchInterval: 60 * 1000, // Refresh every minute
-  })
-
-  // Update auto-tracking config
-  const updateTrackingConfig = async (enabled, interval) => {
-    try {
-      await setAutoTrackingConfig({ enabled, interval_minutes: interval })
-      refetchTrackingConfig()
-    } catch (e) {
-      console.error('Failed to update tracking config:', e)
-    }
-  }
 
   // Fetch details for expanded item - auto-refresh for active tracking
   const { data: expandedDetail } = useQuery({
@@ -847,6 +827,7 @@ function Tracking() {
                 Actualisation auto désactivée
               </>
             )}
+            <Link to="/settings" className="ml-1 text-gray-500 underline hover:text-gray-700">Modifier</Link>
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -911,7 +892,6 @@ function Tracking() {
             </svg>
             Ajouter AWB
           </button>
-          <PushNotificationManager compact />
         </div>
       </div>
 
@@ -995,137 +975,6 @@ function Tracking() {
           </div>
         </div>
       )}
-
-      {/* Auto-Tracking Refresh Config */}
-      <div className="bg-white rounded-2xl border-2 border-gray-100 p-4">
-        <div className="flex items-center justify-between flex-wrap gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center">
-              <svg className="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-              </svg>
-            </div>
-            <div>
-              <span className="text-sm font-semibold text-gray-700">Actualisation auto DHL</span>
-              <p className="text-xs text-gray-500">Rafraichir automatiquement le statut depuis DHL</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <button
-              onClick={() => updateTrackingConfig(!autoTrackingConfig?.enabled, autoTrackingConfig?.interval_minutes || 20)}
-              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                autoTrackingConfig?.enabled ? 'bg-blue-600' : 'bg-gray-200'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                  autoTrackingConfig?.enabled ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
-
-            <select
-              value={autoTrackingConfig?.interval_minutes || 20}
-              onChange={(e) => updateTrackingConfig(autoTrackingConfig?.enabled, parseInt(e.target.value))}
-              className="border border-gray-200 rounded-lg px-3 py-1.5 text-sm font-medium bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-            >
-              <option value={10}>10 min</option>
-              <option value={15}>15 min</option>
-              <option value={20}>20 min</option>
-              <option value={30}>30 min</option>
-              <option value={45}>45 min</option>
-              <option value={60}>1 heure</option>
-              <option value={120}>2 heures</option>
-              <option value={240}>4 heures</option>
-            </select>
-
-            {/* Apply optimal interval button */}
-            {apiUsage && apiUsage.optimal_interval_minutes !== autoTrackingConfig?.interval_minutes && (
-              <button
-                onClick={() => {
-                  updateTrackingConfig(autoTrackingConfig?.enabled ?? true, apiUsage.optimal_interval_minutes)
-                }}
-                className="px-3 py-1.5 text-xs font-medium bg-emerald-50 text-emerald-700 rounded-lg border border-emerald-200 hover:bg-emerald-100 transition-colors"
-                title={`Intervalle optimal: ${apiUsage.optimal_interval_minutes} min`}
-              >
-                Auto: {apiUsage.optimal_interval_minutes} min
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* API Usage Stats */}
-        {apiUsage && (
-          <div className="mt-4 pt-4 border-t border-gray-100">
-            <div className="flex items-center justify-between flex-wrap gap-3">
-              <div className="flex items-center gap-4">
-                {/* Remaining calls counter */}
-                <div className="flex items-center gap-2">
-                  <div className={`w-2 h-2 rounded-full ${
-                    apiUsage.remaining > 150 ? 'bg-emerald-400' :
-                    apiUsage.remaining > 50 ? 'bg-amber-400' : 'bg-red-400'
-                  }`}></div>
-                  <span className="text-sm text-gray-600">
-                    <span className={`font-bold ${
-                      apiUsage.remaining > 150 ? 'text-emerald-600' :
-                      apiUsage.remaining > 50 ? 'text-amber-600' : 'text-red-600'
-                    }`}>{apiUsage.remaining}</span>
-                    <span className="text-gray-400">/{apiUsage.max_daily}</span> appels restants
-                  </span>
-                </div>
-
-                {/* Active shipments */}
-                <div className="text-sm text-gray-500">
-                  {apiUsage.active_shipments} colis actif{apiUsage.active_shipments > 1 ? 's' : ''}
-                </div>
-
-                {/* Today's usage */}
-                <div className="text-xs text-gray-400">
-                  ({apiUsage.today_calls} appels aujourd'hui)
-                </div>
-              </div>
-
-              {/* Force refresh button */}
-              <button
-                onClick={() => {
-                  if (apiUsage.remaining <= 10) {
-                    if (!confirm(`Attention: il ne reste que ${apiUsage.remaining} appels API. Continuer ?`)) {
-                      return
-                    }
-                  }
-                  refreshAllMutation.mutate()
-                  setTimeout(() => refetchApiUsage(), 2000)
-                }}
-                disabled={refreshAllMutation.isPending || apiUsage.remaining === 0}
-                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition-all ${
-                  apiUsage.remaining === 0
-                    ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                    : apiUsage.remaining <= 10
-                    ? 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
-                    : 'bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100'
-                }`}
-              >
-                <svg className={`w-4 h-4 ${refreshAllMutation.isPending ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-                {refreshAllMutation.isPending ? 'Actualisation...' : 'Forcer actualisation'}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {autoTrackingConfig?.last_refresh && (
-          <div className="text-xs text-gray-500 mt-3">
-            Dernier refresh: {new Date(autoTrackingConfig.last_refresh).toLocaleString('fr-FR')}
-            {autoTrackingConfig?.next_refresh && autoTrackingConfig?.enabled && (
-              <span className="ml-2 text-blue-600 font-medium">
-                • Prochain: {new Date(autoTrackingConfig.next_refresh).toLocaleString('fr-FR')}
-              </span>
-            )}
-          </div>
-        )}
-      </div>
 
       {/* Add Form */}
       {showAddForm && (

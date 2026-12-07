@@ -1,9 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { fetchStats, fetchTrackingStats } from '../api'
-import SyncButton from './SyncButton'
 import InvoiceLink from './InvoiceLink'
-import PushNotificationManager from './PushNotificationManager'
 
 const API_BASE = '/api'
 
@@ -142,10 +140,6 @@ function Dashboard() {
               Synchro: {formatDate(stats.last_sync)} {new Date(stats.last_sync).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
             </p>
           )}
-        </div>
-        <div className="flex items-center gap-3">
-          <PushNotificationManager compact />
-          <SyncButton onSyncComplete={refetchStats} />
         </div>
       </div>
 

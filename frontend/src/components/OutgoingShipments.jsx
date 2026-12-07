@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams, Link } from 'react-router-dom'
 import { fetchOutgoingShipments, updateShipment, deleteShipment, deleteTrackedShipment, addShipmentNote, deleteShipmentNote, fetchShipmentDetail, importTrackingReceipt, uploadTrackingReceipt, deleteTrackingReceipt, getFretPdfUrl, getFddqPdfUrl, getDocumentPdfUrl, getFddqDocumentUrl } from '../api'
-import SyncButton from './SyncButton'
 import AWBLink from './AWBLink'
 import InvoiceLink from './InvoiceLink'
 import PdfViewerModal from './PdfViewerModal'
@@ -280,7 +279,6 @@ function OutgoingShipments() {
           >
             📄 Importer Recu
           </button>
-          <SyncButton />
         </div>
       </div>
 

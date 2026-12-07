@@ -13,6 +13,8 @@ import AllInvoices from './components/AllInvoices'
 import Tracking from './components/Tracking'
 import LoginPage from './components/LoginPage'
 import PaymentReturn from './components/PaymentReturn'
+import Settings from './components/Settings'
+import SyncButton from './components/SyncButton'
 import { getAuthStatus, logout } from './api'
 
 function App() {
@@ -202,19 +204,20 @@ function App() {
             </div>
 
             <div className="flex items-center gap-2">
-              {/* Logout button (desktop) */}
-              {authState.authEnabled && (
-                <button
-                  onClick={handleLogout}
-                  className="hidden md:flex items-center gap-1 px-3 py-1.5 text-sm text-gray-700 hover:bg-yellow-400 rounded"
-                  title="Deconnexion"
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-                  </svg>
-                  Deconnexion
-                </button>
-              )}
+              <SyncButton />
+              <Link
+                to="/settings"
+                aria-label="Réglages"
+                title="Réglages"
+                className={`flex items-center justify-center w-10 h-10 rounded-lg ${
+                  isActive('/settings') ? 'bg-white text-dhl-red' : 'text-gray-900 hover:bg-yellow-400'
+                }`}
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                </svg>
+              </Link>
               {/* Mobile menu button */}
               <button
                 onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -273,16 +276,6 @@ function App() {
                 {link.label}
               </Link>
             ))}
-            {/* Logout button in mobile menu */}
-            {authState.authEnabled && (
-              <button
-                onClick={() => { handleLogout(); setMobileMenuOpen(false); }}
-                className="flex flex-col items-center justify-center p-3 rounded-lg text-xs font-medium text-red-600 hover:bg-red-50"
-              >
-                <span className="text-lg mb-1">🚪</span>
-                Deconnexion
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -301,6 +294,7 @@ function App() {
           <Route path="/fddq/:id" element={<FddqInvoiceDetail />} />
           <Route path="/accounting" element={<Accounting />} />
           <Route path="/payment-return" element={<PaymentReturn />} />
+          <Route path="/settings" element={<Settings onLogout={handleLogout} authEnabled={authState.authEnabled} />} />
         </Routes>
       </main>
 
