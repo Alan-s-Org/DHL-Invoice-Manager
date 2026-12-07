@@ -2,15 +2,16 @@ import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
-  fetchAllInvoices, getFretPdfUrl, getFddqPdfUrl, getPaymentUrl, getOverduePaymentUrl, refreshPaymentStatus,
+  fetchAllInvoices, getFretPdfUrl, getFddqPdfUrl, getOverduePaymentUrl, refreshPaymentStatus,
 } from '../api'
 import { formatCurrency, formatDate, isOverdue } from '../lib/utils'
-import { goToPayment } from '../lib/payment'
+import { goToPayment, payInvoice } from '../lib/payment'
 import PdfViewerModal from './PdfViewerModal'
 import AWBLink from './AWBLink'
 import PayAllDialog from './PayAllDialog'
 import InvoiceDetail from './InvoiceDetail'
 import FddqInvoiceDetail from './FddqInvoiceDetail'
+import { toast } from '../lib/feedback'
 
 const TABS = [
   ['unpaid', 'À payer'],
@@ -101,7 +102,6 @@ function AllInvoices() {
   const [pdfModal, setPdfModal] = useState({ isOpen: false, url: '', title: '' })
   const [payingKey, setPayingKey] = useState(null)
   const [confirmAll, setConfirmAll] = useState(false)
-  const [error, setError] = useState(null)
 
   // Functional update: a debounced search that fires after a tab or filter
   // click applies to the latest URL instead of reverting that click
@@ -171,25 +171,22 @@ function AllInvoices() {
     onSuccess: (result) => {
       if (!goToPayment(result)) {
         setConfirmAll(false)
-        setError('Odoo n’a pas renvoyé de lien de paiement groupé.')
+        toast.error('Odoo n’a pas renvoyé de lien de paiement groupé.')
       }
     },
     onError: (e) => {
       setConfirmAll(false)
-      setError(`Paiement groupé impossible : ${e.message}`)
+      toast.error(`Paiement groupé impossible : ${e.message}`)
     },
   })
 
   const payOne = async (inv) => {
     const key = `${inv.type}-${inv.id}`
-    setError(null)
-    setPayingKey(key)
+        setPayingKey(key)
     try {
-      if (!goToPayment(await getPaymentUrl(inv.type, inv.id))) {
-        throw new Error('Odoo n’a pas renvoyé de lien de paiement.')
-      }
+      await payInvoice(inv.type, inv.id)
     } catch (e) {
-      setError(`Paiement de ${inv.invoice_number} impossible : ${e.message}`)
+      toast.error(`Paiement de ${inv.invoice_number} impossible : ${e.message}`)
       setPayingKey(null)
     }
   }
@@ -237,13 +234,6 @@ function AllInvoices() {
             </button>
           </div>
         </div>
-
-        {error && (
-          <div role="alert" className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 no-print">
-            <span>{error}</span>
-            <button onClick={() => setError(null)} className="font-medium underline">OK</button>
-          </div>
-        )}
 
         {/* Status tabs */}
         <div role="tablist" aria-label="Statut" className="flex gap-1 overflow-x-auto border-b border-gray-200 no-print">

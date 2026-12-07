@@ -239,6 +239,30 @@ function SkeletonInvoiceRow({ className, ...props }) {
   )
 }
 
+/**
+ * Skeleton.Detail - Invoice detail placeholder (title, key figures, two cards)
+ */
+function SkeletonDetail({ className, ...props }) {
+  return (
+    <div className={cn('space-y-4', className)} aria-busy="true" aria-label="Chargement" {...props}>
+      <div className="space-y-2">
+        <Skeleton height={14} width={90} rounded="sm" />
+        <Skeleton height={28} width="45%" rounded="sm" />
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div key={i} className="bg-white rounded-lg border border-gray-100 p-3 space-y-2">
+            <Skeleton height={10} width="50%" rounded="sm" />
+            <Skeleton height={18} width="70%" rounded="sm" />
+          </div>
+        ))}
+      </div>
+      <SkeletonCard />
+      <SkeletonList items={3} />
+    </div>
+  )
+}
+
 // Attach sub-components to Skeleton
 Skeleton.Text = SkeletonText
 Skeleton.Title = SkeletonTitle
@@ -249,6 +273,7 @@ Skeleton.StatCard = SkeletonStatCard
 Skeleton.Table = SkeletonTable
 Skeleton.List = SkeletonList
 Skeleton.InvoiceRow = SkeletonInvoiceRow
+Skeleton.Detail = SkeletonDetail
 
 export {
   Skeleton,
@@ -261,5 +286,6 @@ export {
   SkeletonTable,
   SkeletonList,
   SkeletonInvoiceRow,
+  SkeletonDetail,
 }
 export default Skeleton

@@ -19,6 +19,9 @@ import {
   getAutoTrackingConfig,
   cleanupDeliveredTracking,
 } from '../api'
+import { toast, confirmAction } from '../lib/feedback'
+import { formatCurrency, formatDate, formatDateTime } from '../lib/utils'
+import { SkeletonList } from './ui'
 
 function Tracking() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -173,13 +176,13 @@ function Tracking() {
       const errors = data.results?.filter(r => r.error)?.length || 0
       const success = (data.count || 0) - errors
       if (errors > 0) {
-        alert(`${success} colis actualises, ${errors} erreur(s)`)
+        toast.error(`${success} colis actualisés, ${errors} en erreur.`)
       } else {
-        alert(`${data.count} colis actualises avec succes`)
+        toast.success(`${data.count} colis actualisés.`)
       }
     },
     onError: (error) => {
-      alert(`Erreur: ${error.message}`)
+      toast.error(`Actualisation impossible : ${error.message}`)
     }
   })
 
@@ -189,7 +192,7 @@ function Tracking() {
     onSuccess: (data) => {
       queryClient.invalidateQueries(['tracked-shipments'])
       queryClient.invalidateQueries(['tracking-stats'])
-      alert(`${data.deleted_count} colis livre(s) supprime(s)`)
+      toast.success(`${data.deleted_count} colis livré(s) retiré(s) de la liste.`)
     },
   })
 
@@ -200,7 +203,7 @@ function Tracking() {
       queryClient.invalidateQueries(['tracked-shipments'])
       queryClient.invalidateQueries(['tracked-detail'])
       queryClient.invalidateQueries(['tracking-stats'])
-      alert(`Matching termine: ${data.fddq_matched} DDQ, ${data.fret_matched} FRET associees`)
+      toast.success(`Association terminée : ${data.fddq_matched} DDQ et ${data.fret_matched} FRET reliées.`)
     },
   })
 
@@ -232,7 +235,7 @@ function Tracking() {
       setShowImportForm(false)
       setImportFile(null)
       setImportLabel('')
-      alert(`Recu importe avec succes!\nAWB: ${data.awb_number}\nTarif estime: ${data.quote_amount_usd ? data.quote_amount_usd.toFixed(2) + ' USD' : 'N/A'}`)
+      toast.success(`Reçu importé : AWB ${data.awb_number}${data.quote_amount_usd ? `, tarif estimé ${data.quote_amount_usd.toFixed(2)} USD` : ''}.`)
     },
   })
 
@@ -250,27 +253,6 @@ function Tracking() {
       setUploadingReceipt(trackingId)
       uploadReceiptMutation.mutate({ id: trackingId, file })
     }
-  }
-
-  const formatDate = (dateStr) => {
-    if (!dateStr) return '-'
-    // Date-only strings (YYYY-MM-DD) parse as UTC midnight, which shifts the
-    // day back in negative-offset timezones (St Barth = UTC-4). Parse as local.
-    const s = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
-    return new Date(s).toLocaleDateString('fr-FR')
-  }
-
-  const formatDateTime = (dateStr) => {
-    if (!dateStr) return '-'
-    return new Date(dateStr).toLocaleString('fr-FR')
-  }
-
-  const formatCurrency = (amount, currency = 'USD') => {
-    if (amount === null || amount === undefined) return '-'
-    return new Intl.NumberFormat('fr-FR', {
-      style: 'currency',
-      currency,
-    }).format(amount)
   }
 
   const handleFilterChange = (key, value) => {
@@ -404,7 +386,7 @@ function Tracking() {
             {item.quote_amount_usd && (
               <div className="text-right">
                 <p className="text-xs text-gray-500">Quote</p>
-                <p className="font-medium">{formatCurrency(item.quote_amount_usd)}</p>
+                <p className="font-medium">{formatCurrency(item.quote_amount_usd, 'USD')}</p>
               </div>
             )}
             {item.estimated_delivery && item.tracking_status !== 'delivered' && (
@@ -519,10 +501,10 @@ function Tracking() {
             <button
               type="button"
               onClick={saveEditing}
-              disabled={updateMutation.isLoading}
+              disabled={updateMutation.isPending}
               className="btn-primary text-sm"
             >
-              {updateMutation.isLoading ? 'Enregistrement...' : 'Enregistrer'}
+              {updateMutation.isPending ? 'Enregistrement...' : 'Enregistrer'}
             </button>
           </div>
         </div>
@@ -552,8 +534,8 @@ function Tracking() {
               </button>
             )}
             <button
-              onClick={() => {
-                if (confirm('Supprimer ce suivi ?')) {
+              onClick={async () => {
+                if (await confirmAction('Supprimer ce suivi ?', { confirmLabel: 'Supprimer', danger: true })) {
                   deleteMutation.mutate(item.id)
                 }
               }}
@@ -593,8 +575,8 @@ function Tracking() {
                     Telecharger
                   </a>
                   <button
-                    onClick={() => {
-                      if (confirm('Supprimer le recu ?')) {
+                    onClick={async () => {
+                      if (await confirmAction('Supprimer le reçu DHL ?', { confirmLabel: 'Supprimer', danger: true })) {
                         deleteReceiptMutation.mutate(item.id)
                       }
                     }}
@@ -854,8 +836,8 @@ function Tracking() {
             {matchMutation.isPending ? 'Matching...' : 'Matcher'}
           </button>
           <button
-            onClick={() => {
-              if (confirm('Supprimer tous les colis livres depuis plus de 48h ?')) {
+            onClick={async () => {
+              if (await confirmAction('Retirer de la liste les colis livrés depuis plus de 48 h ?', { confirmLabel: 'Retirer', danger: true })) {
                 cleanupMutation.mutate()
               }
             }}
@@ -1046,8 +1028,8 @@ function Tracking() {
                 <button type="button" onClick={() => setShowAddForm(false)} className="btn-secondary">
                   Annuler
                 </button>
-                <button type="submit" className="btn-primary" disabled={createMutation.isLoading}>
-                  {createMutation.isLoading ? 'Ajout...' : 'Ajouter et tracker'}
+                <button type="submit" className="btn-primary" disabled={createMutation.isPending}>
+                  {createMutation.isPending ? 'Ajout...' : 'Ajouter et tracker'}
                 </button>
               </div>
               {createMutation.isError && (
@@ -1114,9 +1096,9 @@ function Tracking() {
                 <button
                   type="submit"
                   className="btn-primary"
-                  disabled={importReceiptMutation.isLoading || !importFile}
+                  disabled={importReceiptMutation.isPending || !importFile}
                 >
-                  {importReceiptMutation.isLoading ? 'Import en cours...' : 'Importer et creer le suivi'}
+                  {importReceiptMutation.isPending ? 'Import en cours...' : 'Importer et creer le suivi'}
                 </button>
               </div>
               {importReceiptMutation.isError && (
@@ -1170,10 +1152,7 @@ function Tracking() {
 
       {/* Loading */}
       {isLoading && (
-        <div className="card p-8 text-center">
-          <div className="spinner mx-auto"></div>
-          <p className="mt-2 text-gray-500 text-sm">Chargement...</p>
-        </div>
+        <SkeletonList items={6} aria-busy="true" />
       )}
 
       {/* List */}

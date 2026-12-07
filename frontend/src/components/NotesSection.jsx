@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { fetchInvoiceNotes, createInvoiceNote, updateInvoiceNote, deleteInvoiceNote } from '../api'
+import { confirmAction } from '../lib/feedback'
+import { formatDateTime } from '../lib/utils'
 
 function NotesSection({ invoiceType, invoiceId }) {
   const [newNote, setNewNote] = useState('')
@@ -54,13 +56,6 @@ function NotesSection({ invoiceType, invoiceId }) {
     setEditContent(note.content)
   }
 
-  const formatDate = (dateStr) => {
-    if (!dateStr) return ''
-    const s = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
-    const date = new Date(s)
-    return date.toLocaleDateString('fr-FR') + ' ' + date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
-  }
-
   return (
     <div className="card">
       <div className="card-header flex items-center justify-between">
@@ -79,10 +74,10 @@ function NotesSection({ invoiceType, invoiceId }) {
           />
           <button
             type="submit"
-            disabled={!newNote.trim() || createMutation.isLoading}
+            disabled={!newNote.trim() || createMutation.isPending}
             className="btn-primary text-sm"
           >
-            {createMutation.isLoading ? 'Ajout...' : 'Ajouter'}
+            {createMutation.isPending ? 'Ajout...' : 'Ajouter'}
           </button>
         </form>
 
@@ -106,7 +101,7 @@ function NotesSection({ invoiceType, invoiceId }) {
                     <div className="flex gap-2">
                       <button
                         onClick={() => handleUpdate(note.id)}
-                        disabled={updateMutation.isLoading}
+                        disabled={updateMutation.isPending}
                         className="btn-primary text-xs"
                       >
                         Enregistrer
@@ -124,7 +119,7 @@ function NotesSection({ invoiceType, invoiceId }) {
                     <p className="text-sm whitespace-pre-wrap">{note.content}</p>
                     <div className="flex items-center justify-between mt-2 pt-2 border-t border-gray-200">
                       <span className="text-xs text-gray-400">
-                        {formatDate(note.created_at)}
+                        {formatDateTime(note.created_at)}
                         {note.updated_at && note.updated_at !== note.created_at && (
                           <span className="ml-1">(modifie)</span>
                         )}
@@ -137,8 +132,8 @@ function NotesSection({ invoiceType, invoiceId }) {
                           Modifier
                         </button>
                         <button
-                          onClick={() => {
-                            if (confirm('Supprimer cette note ?')) {
+                          onClick={async () => {
+                            if (await confirmAction('Supprimer cette note ?', { confirmLabel: 'Supprimer', danger: true })) {
                               deleteMutation.mutate(note.id)
                             }
                           }}

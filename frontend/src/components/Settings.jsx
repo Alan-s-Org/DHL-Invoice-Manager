@@ -7,6 +7,7 @@ import {
 } from '../api'
 import PushNotificationManager from './PushNotificationManager'
 import { formatDateTime } from '../lib/utils'
+import { toast } from '../lib/feedback'
 
 const SYNC_INTERVALS = [
   [5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [60, '1 heure'],
@@ -84,13 +85,12 @@ function ActionButton({ onClick, pending, children, pendingLabel = 'En cours…'
 
 function Settings({ onLogout, authEnabled }) {
   const queryClient = useQueryClient()
-  const [notice, setNotice] = useState(null)
   const [reparse, setReparse] = useState(null)
   const reparseSource = useRef(null)
 
   useEffect(() => () => reparseSource.current?.close(), [])
 
-  const say = (kind, text) => setNotice({ kind, text })
+  const say = (kind, text) => (kind === 'error' ? toast.error(text) : toast.success(text))
 
   // ---- Synchronisation Odoo
   const { data: syncConfig } = useQuery({ queryKey: ['auto-sync-config'], queryFn: getAutoSyncConfig })
@@ -201,18 +201,6 @@ function Settings({ onLogout, authEnabled }) {
   return (
     <div className="max-w-3xl mx-auto space-y-5 pb-8">
       <h1 className="text-2xl font-bold text-gray-900">Réglages</h1>
-
-      {notice && (
-        <div
-          role="status"
-          className={`flex items-start justify-between gap-3 rounded-xl px-4 py-3 text-sm ${
-            notice.kind === 'error' ? 'bg-red-50 text-red-800 border border-red-200' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-          }`}
-        >
-          <span>{notice.text}</span>
-          <button onClick={() => setNotice(null)} className="font-medium underline">OK</button>
-        </div>
-      )}
 
       <Section title="Synchronisation Odoo" description="Le bouton Synchroniser de l’en-tête lance une synchro à la main.">
         <Row

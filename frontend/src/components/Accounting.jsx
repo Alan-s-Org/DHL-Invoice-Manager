@@ -5,6 +5,8 @@ import { fetchAccountingSummary, fetchMonthlyBreakdown, fetchOverdueInvoices, ge
 import PdfViewerModal from './PdfViewerModal'
 import InvoiceLink from './InvoiceLink'
 import AWBLink from './AWBLink'
+import { formatCurrency, formatDate } from '../lib/utils'
+import { SkeletonStatCard } from './ui'
 
 const MONTHS = [
   'Janvier', 'Fevrier', 'Mars', 'Avril', 'Mai', 'Juin',
@@ -64,21 +66,6 @@ function Accounting() {
     queryKey: ['overdue-invoices'],
     queryFn: fetchOverdueInvoices,
   })
-
-  const formatCurrency = (amount) => {
-    return new Intl.NumberFormat('fr-FR', {
-      style: 'currency',
-      currency: 'EUR',
-    }).format(amount || 0)
-  }
-
-  const formatDate = (dateStr) => {
-    if (!dateStr) return '-'
-    // Date-only strings (YYYY-MM-DD) parse as UTC midnight, which shifts the
-    // day back in negative-offset timezones (St Barth = UTC-4). Parse as local.
-    const s = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
-    return new Date(s).toLocaleDateString('fr-FR')
-  }
 
   const years = Array.from({ length: 5 }, (_, i) => currentYear - i)
   const seasons = Array.from({ length: 5 }, (_, i) => getCurrentSeason() - i)
@@ -276,8 +263,8 @@ function Accounting() {
 
           {/* Main Stats Grid */}
           {summaryLoading ? (
-            <div className="flex justify-center py-12">
-              <div className="animate-spin rounded-full h-10 w-10 border-4 border-gray-200 border-t-dhl-red"></div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" aria-busy="true">
+              {Array.from({ length: 4 }).map((_, i) => <SkeletonStatCard key={i} className={i === 0 ? 'col-span-2 lg:col-span-1' : ''} />)}
             </div>
           ) : summary && (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

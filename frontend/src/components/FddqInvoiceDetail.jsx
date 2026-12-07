@@ -1,10 +1,14 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, Link } from 'react-router-dom'
-import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, updateFddqInvoice, getPaymentUrl, refreshPaymentStatus } from '../api'
+import { fetchFddqInvoice, getFddqPdfUrl, getFddqDocumentUrl, uploadPaymentProof, getPaymentProofUrl, deletePaymentProof, toggleFddqStandalone, updateFddqInvoice, refreshPaymentStatus } from '../api'
 import PdfViewerModal from './PdfViewerModal'
 import NotesSection from './NotesSection'
 import AWBLink from './AWBLink'
+import { toast, confirmAction } from '../lib/feedback'
+import { payInvoice } from '../lib/payment'
+import { SkeletonDetail } from './ui'
+import { formatCurrency, formatDate } from '../lib/utils'
 
 /**
  * Detail of one invoice. Rendered in the Factures side panel (id and onClose
@@ -58,7 +62,7 @@ function FddqInvoiceDetail({ id: idProp, onClose } = {}) {
       setUploading(false)
     },
     onError: (error) => {
-      alert('Erreur lors de l\'upload: ' + error.message)
+      toast.error(`Envoi de la preuve impossible : ${error.message}`)
       setUploading(false)
     }
   })
@@ -82,7 +86,7 @@ function FddqInvoiceDetail({ id: idProp, onClose } = {}) {
       queryClient.invalidateQueries({ queryKey: ['home'] })
     },
     onError: (error) => {
-      alert('Erreur: ' + error.message)
+      toast.error(error.message)
     }
   })
 
@@ -98,48 +102,16 @@ function FddqInvoiceDetail({ id: idProp, onClose } = {}) {
     },
   })
 
-  const formatCurrency = (amount, currency = 'EUR') => {
-    if (amount === null || amount === undefined) return '-'
-    return new Intl.NumberFormat('fr-FR', {
-      style: 'currency',
-      currency,
-    }).format(amount)
-  }
-
-  const formatDate = (dateStr) => {
-    if (!dateStr) return '-'
-    // Date-only strings (YYYY-MM-DD) parse as UTC midnight, which shifts the
-    // day back in negative-offset timezones (St Barth = UTC-4). Parse as local.
-    const s = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T00:00:00` : dateStr
-    return new Date(s).toLocaleDateString('fr-FR')
-  }
-
   const openPdf = (url, title) => {
     setPdfModal({ isOpen: true, url, title })
   }
 
   const handlePay = async () => {
-    console.log('[Pay] Starting payment for DDQ invoice:', id)
     setPaymentLoading(true)
     try {
-      console.log('[Pay] Calling getPaymentUrl...')
-      const result = await getPaymentUrl('fddq', id)
-      console.log('[Pay] Result:', result)
-      if (result.redirect_form_html) {
-        const div = document.createElement('div')
-        div.innerHTML = result.redirect_form_html
-        document.body.appendChild(div)
-        const form = div.querySelector('form')
-        if (form) form.submit()
-      } else if (result.payment_url) {
-        window.location.href = result.payment_url
-      } else {
-        alert('Impossible de récupérer le lien de paiement')
-        setPaymentLoading(false)
-      }
+      await payInvoice('fddq', id)
     } catch (e) {
-      console.error('[Pay] Error:', e)
-      alert('Erreur: ' + e.message)
+      toast.error(`Paiement impossible : ${e.message}`)
       setPaymentLoading(false)
     }
   }
@@ -153,17 +125,15 @@ function FddqInvoiceDetail({ id: idProp, onClose } = {}) {
     e.target.value = ''
   }
 
-  const handleDeleteProof = (proofId) => {
-    if (confirm('Supprimer cette preuve de paiement ?')) {
+  const handleDeleteProof = async (proofId) => {
+    if (await confirmAction('Supprimer cette preuve de paiement ?', { confirmLabel: 'Supprimer', danger: true })) {
       deleteMutation.mutate(proofId)
     }
   }
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-dhl-red"></div>
-      </div>
+      <SkeletonDetail />
     )
   }
 

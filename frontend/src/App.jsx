@@ -3,6 +3,7 @@ import { Routes, Route, Link, Navigate, useLocation, useParams, useSearchParams 
 import Home from './components/Home'
 import Accounting from './components/Accounting'
 import NotificationToast from './components/NotificationToast'
+import Feedback from './components/Feedback'
 import ShipmentList from './components/ShipmentList'
 import OutgoingShipments from './components/OutgoingShipments'
 import AllInvoices from './components/AllInvoices'
@@ -341,6 +342,7 @@ function App() {
 
       {/* Notification Toast */}
       <NotificationToast />
+      <Feedback />
     </div>
   )
 }
