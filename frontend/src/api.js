@@ -25,12 +25,9 @@ async function fetchApi(endpoint, options = {}) {
 // Stats
 export const fetchStats = () => fetchApi('/stats')
 
-// Sync - All modes now use the same fast API sync
+// Sync - one action: every former mode hit the same POST /api/sync
 export const startSync = () => fetchApi('/sync', { method: 'POST' })
-export const startFetchOnly = () => fetchApi('/sync', { method: 'POST' })  // Same as startSync
 export const startMatchParse = () => fetchApi('/sync/match-parse', { method: 'POST' })
-export const startFastSync = () => fetchApi('/sync', { method: 'POST' })  // Same as startSync
-export const startQuickSync = () => fetchApi('/sync', { method: 'POST' })  // Same as startSync
 export const cancelSync = () => fetchApi('/sync/cancel', { method: 'POST' })
 export const resetSync = () => fetchApi('/sync/reset', { method: 'POST' })
 export const resyncDdqDocuments = (force = false) => fetchApi(`/invoices/fddq/resync-all-documents?force=${force}`, { method: 'POST' })
