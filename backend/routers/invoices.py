@@ -618,6 +618,9 @@ async def list_all_invoices(
     # Sort by date descending (most recent first)
     # Invoices without a date go last (comparing "" with a date used to crash)
     invoices.sort(key=lambda x: x["sort_date"] or datetime.min.date(), reverse=True)
+    # Tabs of invoices to pay read as a schedule: nearest due date first
+    if status in ("unpaid", "overdue", "due_soon"):
+        invoices.sort(key=lambda x: (x["due_date"] is None, x["due_date"] or ""))
 
     # Count by type
     fret_count = sum(1 for i in invoices if i["type"] == "fret")
