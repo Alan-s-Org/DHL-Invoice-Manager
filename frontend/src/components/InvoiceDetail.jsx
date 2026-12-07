@@ -154,8 +154,8 @@ function InvoiceDetail({ id: idProp, onClose } = {}) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           {!onClose && (
-            <Link to="/fret" className="text-sm text-gray-500 hover:text-gray-700 no-print">
-              &larr; Retour aux factures FRET
+            <Link to={`/invoices/fret/${id}?status=all`} className="text-sm text-gray-500 hover:text-gray-700 no-print">
+              &larr; Retour aux factures
             </Link>
           )}
           <h2 className="text-xl font-semibold mt-1">{invoice.invoice_number}</h2>

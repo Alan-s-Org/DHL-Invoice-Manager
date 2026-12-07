@@ -8,7 +8,7 @@ import { formatRelativeTime } from '../lib/utils'
  * All sync modes hit the same POST /api/sync, so there is a single action;
  * auto-sync settings and maintenance tools live on the Réglages page.
  */
-function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
+function SyncButton({ onSyncComplete, onNewUnpaidInvoices, compact = false }) {
   const [syncId, setSyncId] = useState(null)
   const [progress, setProgress] = useState(null)
   const [error, setError] = useState(null)
@@ -227,36 +227,39 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
 
   return (
     <>
-      <div className="flex items-center gap-2">
-        {!isLoading && (
-          <span className="hidden lg:inline text-xs text-gray-700" title={lastSync ? new Date(lastSync).toLocaleString('fr-FR') : undefined}>
-            {lastSyncLabel}
-          </span>
-        )}
+      {compact ? (
         <button
+          type="button"
+          onClick={() => (isLoading ? null : syncMutation.mutate())}
+          aria-busy={isLoading ? 'true' : 'false'}
+          aria-label={isLoading ? `Synchronisation en cours, ${progressPercent} %` : 'Synchroniser'}
+          className="w-11 h-11 flex items-center justify-center text-gray-900"
+        >
+          <svg className={`w-5 h-5 ${isLoading ? 'animate-spin text-dhl-red' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+            <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4" />
+          </svg>
+        </button>
+      ) : (
+      <div className="flex items-center gap-3">
+        <span className="hidden xl:inline text-[12px] text-gray-500" title={lastSync ? new Date(lastSync).toLocaleString('fr-FR') : undefined}>
+          {isLoading ? 'Synchronisation en cours…' : lastSyncLabel}
+        </span>
+        <button
+          type="button"
           onClick={() => (isLoading ? null : syncMutation.mutate())}
           aria-busy={isLoading ? 'true' : 'false'}
           title={isLoading ? 'Synchronisation en cours' : `Synchroniser avec Odoo · ${lastSyncLabel}`}
-          className={`relative flex items-center justify-center gap-2 h-10 px-3 md:px-4 rounded-lg text-sm font-semibold overflow-hidden transition-colors ${
-            isLoading
-              ? 'bg-white text-gray-700 cursor-default'
-              : 'bg-white text-gray-900 hover:bg-gray-50 active:scale-[0.98]'
+          className={`flex items-center justify-center gap-2 h-10 px-[14px] rounded-[10px] border border-gray-200 bg-white text-[14px] font-medium text-gray-900 ${
+            isLoading ? 'cursor-default' : 'hover:bg-gray-50'
           }`}
         >
-          {isLoading && (
-            <div
-              className="absolute inset-y-0 left-0 bg-dhl-red/15 transition-all duration-500"
-              style={{ width: `${progressPercent}%` }}
-            />
-          )}
-          <svg className={`relative w-4 h-4 ${isLoading ? 'animate-spin text-dhl-red' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2} aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          <svg className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+            <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4" />
           </svg>
-          <span className="relative hidden sm:inline tabular-nums">
-            {isLoading ? `${progressPercent} %` : 'Synchroniser'}
-          </span>
+          <span className="tabular-nums">{isLoading ? `${progressPercent} %` : 'Synchroniser'}</span>
         </button>
       </div>
+      )}
 
       {/* Progress Panel - Fixed position overlay (below header) */}
       {showProgressPanel && (
@@ -412,3 +415,10 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices }) {
 }
 
 export default SyncButton
+
+// "Synchronisé il y a 12 min", for the phone top bar
+export function useLastSyncLabel() {
+  const { data } = useQuery({ queryKey: ['auto-sync-config'], queryFn: getAutoSyncConfig, refetchInterval: 60 * 1000 })
+  const lastSync = data?.last_sync
+  return lastSync ? `Synchronisé ${formatRelativeTime(lastSync).toLowerCase()}` : 'Jamais synchronisé'
+}

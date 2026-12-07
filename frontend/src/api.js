@@ -365,6 +365,7 @@ export const fetchEnvois = ({ view = 'active', search = '', direction = '', limi
   return fetchApi(`/envois?${q}`)
 }
 export const fetchEnvoi = (awb) => fetchApi(`/envois/${encodeURIComponent(awb)}`)
+export const fetchInvoiceEnvois = (type, id) => fetchApi(`/envois/by-invoice/${type}/${id}`)
 
 export const createTrackedShipment = (data) =>
   fetchApi('/tracking', {

@@ -31,8 +31,13 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Prevent text size adjustment on orientation change */
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+
+/* Prevent text size adjustment on orientation change.
+   Line height "normal" as in the mockups (Tailwind's preflight sets 1.5). */
 html {
+  line-height: normal;
   -webkit-text-size-adjust: 100%;
 }
 
@@ -61,29 +66,15 @@ html {
    TOUCH & INTERACTION (iOS-like)
    ============================================================================ */
 
-/* Touch-friendly inputs */
+/* Inputs at 16 px on phones so iOS does not zoom in. Tap targets get their
+   size from each screen (44 px rows and icon buttons, as in the mockups). */
 input, select, textarea {
   @apply text-base;
-  min-height: 44px;
 }
 
 @media (min-width: 768px) {
   input, select, textarea {
     @apply text-sm;
-    min-height: auto;
-  }
-}
-
-/* Better tap targets */
-a, button {
-  min-height: 44px;
-  min-width: 44px;
-}
-
-@media (min-width: 768px) {
-  a, button {
-    min-height: auto;
-    min-width: auto;
   }
 }
 
@@ -642,6 +633,9 @@ a, button {
   /* Show all content (unhide desktop tables on mobile print) */
   .hidden.md\:block {
     display: block !important;
+  }
+  .hidden.md\:flex {
+    display: flex !important;
   }
 
   /* Hide mobile cards in print (prefer table layout) */

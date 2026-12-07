@@ -58,8 +58,11 @@ def test_home_summary():
     assert home["due_soon"]["count"] == 2 and home["due_soon"]["amount"] == 320.0
 
     kinds = [(t["kind"], t.get("invoice_number") or t.get("awb_number")) for t in home["todo"]]
-    assert kinds == [("overdue", "DHL25-LATE"), ("orphan", "FDDQ-ORPH"), ("customs", "7367301734")]
-    assert [p["awb_number"] for p in home["in_transit"]] == ["1111111111"]
+    assert kinds == [("overdue", "DHL25-LATE"), ("orphan", "FDDQ-ORPH"), ("customs", "7367301734"),
+                     ("receipt", "2222222222")]
+    # every parcel on its way is listed, the one held in customs flagged on step 3
+    road = {p["awb_number"]: (p["step"], p["blocked"]) for p in home["in_transit"]}
+    assert road == {"7367301734": (3, True), "1111111111": (2, False)}
 
 
 def test_invoice_list_status_tabs():
@@ -75,6 +78,12 @@ def test_invoice_list_status_tabs():
 
     assert numbers("overdue") == ["DHL25-LATE"]
     assert numbers("due_soon") == ["DHL25-SOON", "FDDQ-ORPH"]
+
+    # Invoices to pay come nearest due date first, those without one last
+    rows = c.get("/api/v2/invoices/all?status=unpaid").json()["invoices"]
+    dues = [i["due_date"] for i in rows]
+    dated = [d for d in dues if d]
+    assert dated == sorted(dated) and dues[:len(dated)] == dated
 
 
 def test_invoice_list_counts_and_totals():

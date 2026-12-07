@@ -84,9 +84,11 @@ def get_home(db: Session = Depends(get_db)):
             "status": inv.status,
         })
 
+    from .parcels import _step  # parcels imports this module
+
     parcels = db.query(TrackedShipment).filter(
         TrackedShipment.is_active.is_(True),
-        TrackedShipment.tracking_status != "delivered",
+        or_(TrackedShipment.tracking_status.is_(None), TrackedShipment.tracking_status != "delivered"),
     ).order_by(TrackedShipment.estimated_delivery.asc()).all()
     in_transit = []
     for t in parcels:
@@ -103,11 +105,29 @@ def get_home(db: Session = Depends(get_db)):
             "detail": t.tracking_status_detail,
             "location": t.tracking_location,
             "estimated_delivery": t.estimated_delivery.isoformat() if t.estimated_delivery else None,
+            "step": _step(t),
+            "blocked": bool(problem),
         }
         if problem:
             todo.append({"kind": problem, **item})
-        else:
-            in_transit.append(item)
+        # The side card lists every parcel on its way, held ones included
+        in_transit.append(item)
+
+    # Delivered client shipments still missing their DHL receipt
+    no_receipt = db.query(TrackedShipment).filter(
+        TrackedShipment.is_active.is_(True),
+        TrackedShipment.shipment_type == "outgoing",
+        TrackedShipment.tracking_status == "delivered",
+        or_(TrackedShipment.receipt_pdf_path.is_(None), TrackedShipment.receipt_pdf_path == ""),
+    ).order_by(TrackedShipment.actual_delivery.desc()).all()
+    for t in no_receipt:
+        todo.append({
+            "kind": "receipt",
+            "id": t.id,
+            "awb_number": t.awb_number,
+            "label": t.label or t.counterpart_name,
+            "shipment_type": t.shipment_type,
+        })
 
     return {
         "today": today.isoformat(),

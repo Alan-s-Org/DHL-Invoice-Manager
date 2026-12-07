@@ -11,7 +11,10 @@ import Tracking from './components/Tracking'
 import LoginPage from './components/LoginPage'
 import PaymentReturn from './components/PaymentReturn'
 import Settings from './components/Settings'
-import SyncButton from './components/SyncButton'
+import InvoiceDetail from './components/InvoiceDetail'
+import FddqInvoiceDetail from './components/FddqInvoiceDetail'
+import SyncButton, { useLastSyncLabel } from './components/SyncButton'
+import { MobileBar, IconBtn, SearchIcon, useIsDesktop } from './components/ui/mk'
 import ColisLayout from './components/ColisLayout'
 import Colis from './components/Colis'
 import CommandPalette, { useCommandPalette } from './components/CommandPalette'
@@ -31,17 +34,49 @@ function LegacyDetail({ type }) {
 }
 
 const ICONS = {
-  home: 'M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1v-9.5z',
-  invoices: 'M7 3h7l5 5v12a1 1 0 01-1 1H7a1 1 0 01-1-1V4a1 1 0 011-1zm7 0v5h5M9 13h6M9 17h6',
-  parcels: 'M21 8l-9-5-9 5 9 5 9-5zm0 0v8l-9 5m0-8v8m-9-13v8l9 5',
-  accounts: 'M4 20V10m6 10V4m6 16v-7m4 7H2',
+  home: ['M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z'],
+  invoices: ['M6 3h9l4 4v14H6z', 'M9 12h7M9 16h7'],
+  parcels: ['M3 7l9-4 9 4v10l-9 4-9-4z', 'M3 7l9 4 9-4M12 11v10'],
+  accounts: ['M4 20V10M10 20V4M16 20v-7M22 20H2'],
 }
 
-function NavIcon({ name, className = 'w-5 h-5' }) {
+function NavIcon({ name, className = 'w-[22px] h-[22px]' }) {
   return (
-    <svg className={className} fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24" aria-hidden="true">
-      <path strokeLinecap="round" strokeLinejoin="round" d={ICONS[name]} />
+    <svg className={className} fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
+      {ICONS[name].map((d) => <path key={d} d={d} />)}
     </svg>
+  )
+}
+
+const GearIcon = ({ className = 'w-[18px] h-[18px]' }) => (
+  <svg className={className} fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
+    <circle cx="12" cy="12" r="3" />
+    <path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" />
+  </svg>
+)
+
+// Screens that draw their own phone top bar (title, subtitle, actions)
+const OWN_MOBILE_BAR = ['/invoices']
+
+// Screens not yet rebuilt on the mockup grid keep the former page padding
+function Padded({ children }) {
+  return <div className="max-w-[1248px] mx-auto px-4 md:px-6 py-5 md:py-8">{children}</div>
+}
+
+function DefaultMobileBar({ onSearch }) {
+  const syncLabel = useLastSyncLabel()
+  return (
+    <MobileBar
+      title="Factures DHL"
+      sub={syncLabel}
+      right={
+        <>
+          <IconBtn label="Rechercher" onClick={onSearch}><SearchIcon className="w-5 h-5" /></IconBtn>
+          <SyncButton compact />
+          <IconBtn label="Réglages" to="/settings"><GearIcon /></IconBtn>
+        </>
+      }
+    />
   )
 }
 
@@ -56,6 +91,7 @@ const NAV_LINKS = [
 function App() {
   const location = useLocation()
   const [searchOpen, setSearchOpen] = useCommandPalette()
+  const isDesktop = useIsDesktop()
   const [isPWA, setIsPWA] = useState(false)
   const [authState, setAuthState] = useState({
     loading: true,
@@ -220,126 +256,104 @@ function App() {
         </div>
       )}
 
-      {/* Header */}
-      <header className="bg-dhl-yellow border-b-4 border-dhl-red sticky top-0 z-40 safe-top">
-        <div className="max-w-7xl mx-auto px-3 md:px-4 py-3 md:py-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 md:gap-4">
-              <h1 className="text-lg md:text-2xl font-bold text-gray-900">
-                Gestion Factures DHL
-              </h1>
-              <span className="text-xs md:text-sm text-gray-700 hidden sm:inline">SBH</span>
-            </div>
+      {/* Header: white bar, yellow top border, tabs inline (as in the mockups) */}
+      {isDesktop ? (
+      <header className="bg-white border-b border-gray-200 border-t-4 border-t-dhl-yellow sticky top-0 z-40 no-print">
+        <div className="max-w-[1248px] mx-auto px-6 min-h-[64px] flex flex-wrap items-center gap-6">
+          <Link to="/" className="flex items-center gap-2.5 shrink-0 text-gray-900 hover:text-gray-900" aria-label="Accueil">
+            <span className="w-8 h-8 rounded-[8px] bg-dhl-yellow flex items-center justify-center text-[12px] font-bold text-dhl-red">SBH</span>
+            <span className="font-semibold text-[15px]">Factures DHL</span>
+          </Link>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setSearchOpen(true)}
-                aria-label="Rechercher (Ctrl K)"
-                title="Rechercher (Ctrl K)"
-                className="flex items-center gap-2 h-10 px-2.5 md:px-3 rounded-lg text-gray-900 hover:bg-yellow-400 md:bg-white/60 md:hover:bg-white md:min-w-[13rem]"
-              >
-                <svg className="w-5 h-5 md:w-4 md:h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
-                </svg>
-                <span className="hidden md:inline text-sm text-gray-600">Rechercher…</span>
-                <kbd className="hidden md:inline ml-auto rounded border border-gray-300 bg-white px-1.5 text-[11px] text-gray-500">Ctrl K</kbd>
-              </button>
-              <SyncButton />
-              <Link
-                to="/settings"
-                aria-label="Réglages"
-                title="Réglages"
-                className={`flex items-center justify-center w-10 h-10 rounded-lg ${
-                  isActive('/settings') ? 'bg-white text-dhl-red' : 'text-gray-900 hover:bg-yellow-400'
-                }`}
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                </svg>
-              </Link>
-            </div>
-          </div>
-        </div>
-      </header>
-
-      {/* Desktop Navigation */}
-      <nav className="bg-white shadow-sm hidden md:block sticky top-[60px] z-30">
-        <div className="max-w-7xl mx-auto px-4">
-          <div className="flex gap-1 overflow-x-auto">
+          <nav aria-label="Navigation principale" className="flex gap-1">
             {NAV_LINKS.map((link) => (
               <Link
                 key={link.path}
                 to={link.path}
                 aria-current={isTabActive(link) ? 'page' : undefined}
-                className={`flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
-                  isTabActive(link)
-                    ? 'border-dhl-red text-dhl-red'
-                    : 'border-transparent text-gray-600 hover:text-gray-900 hover:border-gray-300'
+                className={`px-[14px] py-2 rounded-[8px] text-[14px] font-medium whitespace-nowrap ${
+                  isTabActive(link) ? 'bg-gray-900 text-white hover:text-white' : 'text-gray-600 hover:text-dhl-red'
                 }`}
               >
-                <NavIcon name={link.icon} className="w-4 h-4" />
                 {link.label}
               </Link>
             ))}
+          </nav>
+
+          <div className="flex-[1_1_200px] flex flex-wrap items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Rechercher (Ctrl K)"
+              className="flex items-center gap-2 h-10 w-[300px] max-w-full px-3 rounded-[10px] border border-gray-200 bg-gray-50 text-gray-500 text-[14px]"
+            >
+              <SearchIcon className="w-4 h-4 shrink-0" />
+              <span className="flex-1 text-left truncate">Facture, AWB, client…</span>
+              <kbd className="rounded-[4px] border border-gray-200 px-[5px] py-px text-[11px] font-sans text-gray-500">Ctrl K</kbd>
+            </button>
+            <SyncButton />
+            <Link
+              to="/settings"
+              aria-label="Réglages"
+              title="Réglages"
+              className={`flex items-center justify-center w-10 h-10 shrink-0 rounded-[10px] border ${
+                isActive('/settings') ? 'border-gray-900 bg-gray-900 text-white hover:text-white' : 'border-gray-200 bg-white text-gray-900 hover:text-gray-900 hover:bg-gray-50'
+              }`}
+            >
+              <GearIcon />
+            </Link>
           </div>
         </div>
-      </nav>
+      </header>
+      ) : (
+        !OWN_MOBILE_BAR.some(isActive) && <DefaultMobileBar onSearch={() => setSearchOpen(true)} />
+      )}
 
-      {/* Main content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 md:px-4 py-4 md:py-6">
+      {/* Main content: each screen sets its own width and padding */}
+      <main className="flex-1 w-full">
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/invoices" element={<AllInvoices />} />
           <Route path="/invoices/:type/:id" element={<AllInvoices />} />
-          <Route element={<ColisLayout />}>
+          {/* Full invoice detail (payment proofs, FRET charge lines) */}
+          <Route path="/invoices/fret/:id/detail" element={<Padded><InvoiceDetail /></Padded>} />
+          <Route path="/invoices/fddq/:id/detail" element={<Padded><FddqInvoiceDetail /></Padded>} />
+          <Route element={<Padded><ColisLayout /></Padded>}>
             <Route path="/tracking" element={<Tracking />} />
             <Route path="/shipments" element={<ShipmentList />} />
             <Route path="/outgoing" element={<OutgoingShipments />} />
           </Route>
-          <Route path="/colis" element={<Colis />} />
+          <Route path="/colis" element={<Padded><Colis /></Padded>} />
           {/* Former FRET / DDQ screens, now part of Factures */}
           <Route path="/fret" element={<LegacyList type="fret" />} />
           <Route path="/fret/:id" element={<LegacyDetail type="fret" />} />
           <Route path="/fddq" element={<LegacyList type="fddq" />} />
           <Route path="/fddq/:id" element={<LegacyDetail type="fddq" />} />
-          <Route path="/accounting" element={<Accounting />} />
-          <Route path="/payment-return" element={<PaymentReturn />} />
-          <Route path="/settings" element={<Settings onLogout={handleLogout} authEnabled={authState.authEnabled} />} />
+          <Route path="/accounting" element={<Padded><Accounting /></Padded>} />
+          <Route path="/payment-return" element={<Padded><PaymentReturn /></Padded>} />
+          <Route path="/settings" element={<Padded><Settings onLogout={handleLogout} authEnabled={authState.authEnabled} /></Padded>} />
         </Routes>
       </main>
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t shadow-lg z-40 safe-bottom-nav">
-        <div className="grid grid-cols-4 gap-0">
+      {/* Phone tab bar */}
+      <nav aria-label="Navigation principale" className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-gray-200 safe-bottom-nav no-print">
+        <div className="grid grid-cols-4 h-16">
           {NAV_LINKS.map((link) => (
             <Link
               key={link.path}
               to={link.path}
               aria-current={isTabActive(link) ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-0.5 py-2 text-xs font-medium ${
-                isTabActive(link)
-                  ? 'text-dhl-red'
-                  : 'text-gray-500'
+              className={`flex flex-col items-center justify-center gap-1 text-[11px] ${
+                isTabActive(link) ? 'text-dhl-red font-semibold hover:text-dhl-red' : 'text-gray-500 font-medium hover:text-gray-500'
               }`}
             >
-              <NavIcon name={link.icon} className="w-6 h-6" />
-              <span className="truncate w-full text-center px-1">{link.label}</span>
+              <NavIcon name={link.icon} />
+              {link.label}
             </Link>
           ))}
         </div>
       </nav>
-
-      {/* Bottom padding for mobile nav */}
       <div className="h-16 md:hidden safe-bottom-spacer" />
-
-      {/* Footer - hidden on mobile */}
-      <footer className="hidden md:block bg-gray-100 border-t">
-        <div className="max-w-7xl mx-auto px-4 py-4 text-center text-sm text-gray-600">
-          Gestion Factures DHL - Saint-Barthélemy — © Alan Strok
-        </div>
-      </footer>
 
       {/* Notification Toast */}
       <NotificationToast />

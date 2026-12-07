@@ -201,3 +201,20 @@ def get_envoi(awb_number: str, db: Session = Depends(get_db)):
         if e["awb_number"] == awb_number:
             return e
     raise HTTPException(status_code=404, detail="Envoi introuvable")
+
+
+@router.get("/api/envois/by-invoice/{invoice_type}/{invoice_id}")
+def envois_of_invoice(invoice_type: str, invoice_id: int, db: Session = Depends(get_db)):
+    """Envois a FRET or DDQ invoice covers, each with its other invoice (or what is awaited).
+
+    Powers "AWB et DDQ liées" / "FRET liée" in the Factures panel.
+    """
+    model = {"fret": FretInvoice, "fddq": FddqInvoice}.get(invoice_type)
+    inv = db.query(model).filter(model.id == invoice_id).first() if model else None
+    if inv is None:
+        raise HTTPException(status_code=404, detail="Facture introuvable")
+    side = "fret" if invoice_type == "fret" else "ddq"
+    envois = [e for e in build_envois(db)
+              if inv.invoice_number in {x["invoice_number"] for x in e[side]}
+              or (invoice_type == "fddq" and inv.awb_number and e["awb_number"] == inv.awb_number)]
+    return {"invoice_number": inv.invoice_number, "envois": envois}
