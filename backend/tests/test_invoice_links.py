@@ -63,3 +63,34 @@ def test_fret_and_ddq_grouped_by_awb_without_tracking():
     assert [f["invoice_number"] for f in envoi["fret"]] == ["DHL26-100"]
     assert [d["invoice_number"] for d in envoi["ddq"]] == ["FDDQ-A"]
     assert c.get("/api/envois/5555555555").json()["ddq"] == []
+
+
+def test_invoice_only_envoi_amount_and_standalone_flag():
+    from ..models import TrackedShipment
+
+    db = SessionLocal()
+    user = _user(db, "links-envoi")
+    fret = FretInvoice(user_id=user.id, invoice_number="DHL26-200", amount=100, status="unpaid",
+                       exchange_rate=0.5)
+    db.add(fret)
+    db.flush()
+    doc = FretDocument(fret_invoice_id=fret.id, document_name="OB2.pdf", document_type="OB")
+    db.add(doc)
+    db.flush()
+    # EUR amount not stored: converted with the invoice's rate
+    db.add(AwbEntry(fret_document_id=doc.id, awb_number="2000000001", total_amount=80))
+    # A tracked AWB (no shipment row) whose DDQ was marked "DDQ seule"
+    db.add(TrackedShipment(user_id=user.id, awb_number="2000000002", shipment_type="incoming",
+                           tracking_status="delivered", is_active=True))
+    db.add(FddqInvoice(user_id=user.id, invoice_number="FDDQ-SEULE-2", awb_number="2000000002",
+                       amount=12, status="unpaid", standalone=True))
+    db.commit()
+    token = OdooAuthService.create_session(db, user)
+    db.close()
+
+    c = TestClient(app)
+    c.cookies.set("session_token", token)
+    assert c.get("/api/envois/2000000001").json()["fret"][0]["amount_eur"] == 40.0
+    tracked = c.get("/api/envois/2000000002").json()
+    assert tracked["ddq_only"] is True
+    assert tracked["match"]["fret"] == "none"

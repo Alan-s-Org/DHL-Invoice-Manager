@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from ..database import get_db
+from ..exchange_rate import get_cached_rate, usd_to_eur
 from ..common import determine_shipment_direction
 from ..models import (
     AwbEntry, FddqInvoice, FretDocument, FretInvoice, Shipment, ShipmentCost, TrackedShipment,
@@ -82,6 +83,7 @@ def _add_invoice_awbs(db: Session, envois: dict) -> None:
         .join(FretInvoice, FretInvoice.id == FretDocument.fret_invoice_id)
         .all()
     )
+    fallback_rate = None
     for entry, inv in rows:
         awb = "".join((entry.awb_number or "").split())
         if not awb:
@@ -101,8 +103,19 @@ def _add_invoice_awbs(db: Session, envois: dict) -> None:
             )
         if inv.invoice_number not in {x["invoice_number"] for x in e["fret"]}:
             side = _tracked_side(inv, "fret")
-            # A FRET bills many AWB: this envoi's share is its OB line
-            side["amount_eur"] = float(entry.total_amount_eur or 0)
+            # A FRET bills many AWB: this envoi's share is its OB line,
+            # converted like the sync does when the EUR amount was not stored
+            if entry.total_amount_eur is not None:
+                side["amount_eur"] = float(entry.total_amount_eur)
+            elif entry.total_amount is not None:
+                if inv.exchange_rate:
+                    rate = float(inv.exchange_rate)
+                else:
+                    fallback_rate = fallback_rate or get_cached_rate() or 0.92
+                    rate = fallback_rate
+                side["amount_eur"] = float(usd_to_eur(float(entry.total_amount), rate))
+            else:
+                side["amount_eur"] = 0.0
             e["fret"].append(side)
 
     for inv in db.query(FddqInvoice).filter(FddqInvoice.awb_number.isnot(None)).all():
@@ -112,7 +125,9 @@ def _add_invoice_awbs(db: Session, envois: dict) -> None:
         e = envois.get(awb)
         if e is None:
             e = envois[awb] = _blank(awb, day=inv.invoice_date)
-            e["ddq_only"] = bool(inv.standalone)
+        if inv.standalone:
+            # "DDQ seule": no FRET is expected for this envoi, whatever made it
+            e["ddq_only"] = True
         if inv.invoice_number not in {x["invoice_number"] for x in e["ddq"]}:
             e["ddq"].append(_tracked_side(inv, "ddq"))
 
