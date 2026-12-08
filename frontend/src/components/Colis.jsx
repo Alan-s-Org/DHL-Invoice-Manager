@@ -9,7 +9,7 @@ import { formatCurrency } from '../lib/utils'
 import { toast } from '../lib/feedback'
 import { SkeletonList } from './ui'
 import {
-  Page, PageHead, Card, Btn, btnClass, CloseBtn, Tabs, Tag, Steps, MobileBar, IconBtn, SearchField,
+  Page, PageHead, Card, Btn, btnClass, CloseBtn, Tabs, Tag, TONES, Steps, MobileBar, IconBtn, SearchField,
   cx, dayMonth, dayMonthTime, plural, useIsDesktop,
 } from './ui/mk'
 import TrackDialog, { useImportReceipt } from './TrackDialog'
@@ -58,7 +58,7 @@ function trackingLine(t) {
   return [what, t.location].filter(Boolean).join(' · ')
 }
 
-/** Green chip for an invoice received, grey for one still awaited */
+/** FRET chips blue and DDQ chips purple once received, outlined while awaited */
 function MatchChips({ envoi }) {
   const { match } = envoi
   const chip = (key, text, cls) => (
@@ -69,9 +69,9 @@ function MatchChips({ envoi }) {
     `${kind}-w`, `${kind} en attente`,
     match.pending ? 'bg-white text-[#92400E] shadow-[inset_0_0_0_1px_#F59E0B]' : 'bg-gray-100 text-gray-700',
   ))
-  envoi.fret.forEach((inv) => chips.push(chip(`f-${inv.invoice_number}`, `${inv.is_credit_note ? 'Avoir' : 'FRET'} ${inv.invoice_number}`, 'bg-[#D1FAE5] text-[#065F46]')))
+  envoi.fret.forEach((inv) => chips.push(chip(`f-${inv.invoice_number}`, `${inv.is_credit_note ? 'Avoir' : 'FRET'} ${inv.invoice_number}`, TONES.fret)))
   if (match.fret === 'waiting') waiting('FRET')
-  envoi.ddq.forEach((inv) => chips.push(chip(`d-${inv.invoice_number}`, `DDQ ${inv.invoice_number}`, 'bg-[#D1FAE5] text-[#065F46]')))
+  envoi.ddq.forEach((inv) => chips.push(chip(`d-${inv.invoice_number}`, `DDQ ${inv.invoice_number}`, TONES.ddq)))
   if (match.ddq === 'waiting') waiting('DDQ')
   if (match.fret === 'none') chips.push(chip('seule', 'DDQ seule', 'bg-gray-100 text-gray-700'))
   if (envoi.tracking?.has_receipt) chips.push(chip('recu', 'Reçu DHL ajouté', 'bg-gray-100 text-gray-700'))
@@ -130,7 +130,10 @@ function InvoiceLine({ kind, inv, mobile }) {
     : 'flex justify-between gap-3 text-[14px] text-gray-900'
   const content = (
     <>
-      <span>{inv.invoice_number} · {kind}</span>
+      <span className="flex items-center gap-2 min-w-0">
+        <Tag tone={kind === 'DDQ' ? 'ddq' : 'fret'}>{kind}</Tag>
+        <span className="truncate">{inv.invoice_number}</span>
+      </span>
       {mobile ? <Tag tone={tone}>{label}</Tag> : <span className={cx('font-medium', color)}>{label}</span>}
     </>
   )

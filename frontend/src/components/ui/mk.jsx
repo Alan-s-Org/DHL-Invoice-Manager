@@ -82,6 +82,9 @@ export const TONES = {
   blue: 'text-[#1D4ED8] bg-[#DBEAFE]',
   green: 'text-[#065F46] bg-[#D1FAE5]',
   gray: 'text-[#374151] bg-[#F3F4F6]',
+  // Invoice kinds, the app's historic colours: FRET blue, DDQ purple
+  fret: 'text-[#1D4ED8] bg-[#DBEAFE]',
+  ddq: 'text-[#7E22CE] bg-[#F3E8FF]',
 }
 
 export function Tag({ tone = 'gray', className, children }) {
@@ -90,6 +93,12 @@ export function Tag({ tone = 'gray', className, children }) {
       {children}
     </span>
   )
+}
+
+// FRET / DDQ pill. Accepts the API's type ('fret', 'fddq', 'ddq')
+export function KindTag({ type, className }) {
+  const fret = type === 'fret'
+  return <Tag tone={fret ? 'fret' : 'ddq'} className={className}>{fret ? 'FRET' : 'DDQ'}</Tag>
 }
 
 export const INVOICE_TAGS = {

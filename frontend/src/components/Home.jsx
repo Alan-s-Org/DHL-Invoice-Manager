@@ -6,7 +6,7 @@ import { formatCurrency } from '../lib/utils'
 import { goToPayment, payInvoice, rememberPayment } from '../lib/payment'
 import PayAllDialog from './PayAllDialog'
 import { toast } from '../lib/feedback'
-import { Page, PageHead, Card, CardHead, Btn, Steps, TONES, cx, dayMonth, plural } from './ui/mk'
+import { Page, PageHead, Card, CardHead, Btn, Steps, TONES, KindTag as TypeTag, cx, dayMonth, plural } from './ui/mk'
 
 // Accueil "À faire", mockups "Accueil · À faire" and "Mobile · Accueil"
 
@@ -38,13 +38,12 @@ function KindTag({ kind, mobile }) {
 
 function describe(item) {
   if (item.kind === 'overdue') {
-    const type = item.invoice_type === 'fret' ? 'FRET' : 'DDQ'
     const awb = item.invoice_type === 'fret'
       ? (item.shipment_count ? `, ${plural(item.shipment_count, 'AWB', 'AWB')}` : '')
       : (item.awb_number ? `, AWB ${item.awb_number}` : '')
     return {
       title: `${item.invoice_number} · ${formatCurrency(item.amount)}`,
-      sub: `Échue depuis ${plural(item.days_overdue, 'jour', 'jours')} · ${type}${awb}`,
+      sub: `Échue depuis ${plural(item.days_overdue, 'jour', 'jours')}${awb}`,
       mTitle: item.invoice_number,
       mSub: `Échue depuis ${plural(item.days_overdue, 'jour', 'jours')}`,
       to: invoicePath(item.invoice_type, item.id),
@@ -133,7 +132,10 @@ function TodoRow({ item, onPay, paying, onStandalone, standalonePending }) {
     <li className="flex flex-wrap items-center gap-4 px-5 py-4 border-b border-gray-100 last:border-b-0">
       <KindTag kind={item.kind} />
       <div className="flex-[1_1_240px] flex flex-col gap-0.5 min-w-0">
-        <span className="text-[14px] font-semibold text-gray-900">{d.title}</span>
+        <span className="flex items-center gap-2 text-[14px] font-semibold text-gray-900">
+          {item.invoice_type && <TypeTag type={item.invoice_type} />}
+          {d.title}
+        </span>
         <span className="text-[13px] text-gray-500">{d.sub}</span>
       </div>
       {actions}
@@ -148,7 +150,10 @@ function MobileTodoRow({ item }) {
       <Link to={d.to} className="flex items-center gap-3 px-4 py-3 min-h-[44px] border-t border-gray-100 text-gray-900 hover:text-gray-900">
         <KindTag kind={item.kind} mobile />
         <span className="flex-1 flex flex-col min-w-0">
-          <span className="text-[14px] font-semibold truncate">{d.mTitle}</span>
+          <span className="flex items-center gap-1.5 min-w-0 text-[14px] font-semibold">
+            {item.invoice_type && <TypeTag type={item.invoice_type} />}
+            <span className="truncate">{d.mTitle}</span>
+          </span>
           <span className="text-[12px] text-gray-500 truncate">{d.mSub}</span>
         </span>
         <svg className="w-4 h-4 shrink-0 text-gray-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>

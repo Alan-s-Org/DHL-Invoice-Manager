@@ -12,6 +12,7 @@ from ..models import (
     FddqInvoice, FddqDocument, InvoiceMatch, PaymentProof, Shipment, ShipmentCost
 )
 from ..matcher import InvoiceMatcher
+from ..invoice_links import invoice_links
 from ..pdf_parser import PdfParser
 from ..exchange_rate import get_cached_rate
 from pydantic import BaseModel
@@ -264,21 +265,12 @@ def get_fddq_invoice(invoice_id: int, db: Session = Depends(get_db)):
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    # Get matched FRET invoices
-    matches = db.query(InvoiceMatch).filter(
-        InvoiceMatch.fddq_invoice_id == inv.id
-    ).all()
-
-    matched_fret = []
-    for m in matches:
-        fret = db.query(FretInvoice).filter(FretInvoice.id == m.fret_invoice_id).first()
-        if fret:
-            matched_fret.append({
-                "id": fret.id,
-                "invoice_number": fret.invoice_number,
-                "amount": float(fret.amount) if fret.amount else None,
-                "invoice_date": fret.invoice_date.isoformat() if fret.invoice_date else None
-            })
+    # FRET of the same envoi: matcher rows plus the direct AWB join
+    _, fret_of_ddq = invoice_links(db)
+    matched_fret = [
+        {k: f[k] for k in ("id", "invoice_number", "amount", "invoice_date")}
+        for f in fret_of_ddq.get(inv.id, [])
+    ]
 
     # Get payment proofs
     proofs = db.query(PaymentProof).filter(
@@ -467,6 +459,9 @@ async def list_all_invoices(
     exchange_rate = get_cached_rate() or 0.92
 
     invoices = []
+    # FRET <-> DDQ pairs by shared AWB, so the list can show each envoi's
+    # invoices together even when the parcel was never tracked.
+    ddq_of_fret, fret_of_ddq = invoice_links(db)
 
     # Query FRET invoices
     if not type or type == "fret":
@@ -538,6 +533,7 @@ async def list_all_invoices(
                 "awb_numbers": awb_numbers,
                 "payment_link": None,
                 "odoo_id": inv.odoo_id,
+                "linked_ddq": ddq_of_fret.get(inv.id, []),
                 "sort_date": inv.invoice_date
             })
 
@@ -559,15 +555,16 @@ async def list_all_invoices(
             fddq_query = fddq_query.filter(FddqInvoice.invoice_date <= to_date)
 
         fddq_invoices = fddq_query.all()
-        matched_fddq_ids = {i for (i,) in db.query(InvoiceMatch.fddq_invoice_id).distinct()}
 
         for inv in fddq_invoices:
+            linked_fret = fret_of_ddq.get(inv.id, [])
             invoices.append({
                 "id": inv.id,
                 "type": "fddq",
                 "standalone": bool(inv.standalone),
-                "is_orphan": inv.id not in matched_fddq_ids and not inv.standalone
+                "is_orphan": not linked_fret and not inv.standalone
                 and inv.external_fret_amount is None,
+                "linked_fret": linked_fret,
                 "invoice_number": inv.invoice_number,
                 "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
                 "due_date": inv.due_date.isoformat() if inv.due_date else None,

@@ -11,7 +11,7 @@ import { confirmAction, toast } from '../lib/feedback'
 import { payInvoice } from '../lib/payment'
 import PdfViewerModal from './PdfViewerModal'
 import { SkeletonList } from './ui'
-import { Btn, CloseBtn, Tag, cx, dayMonth, useIsDesktop } from './ui/mk'
+import { Btn, CloseBtn, Tag, KindTag, cx, dayMonth, useIsDesktop } from './ui/mk'
 
 // Side panel of Factures (mockups "Factures", "Factures · DDQ orpheline")
 // and, on phones, the full-screen invoice page ("Mobile · Détail facture").
@@ -75,10 +75,10 @@ function LinkedEnvois({ type, id, search }) {
               to={`/invoices/${otherType}/${x.id}${qs}`}
               className={cx('font-medium hover:text-dhl-red', x.status === 'paid' ? 'text-[#047857]' : 'text-[#92400E]')}
             >
-              {x.invoice_number}{x.status === 'paid' ? '' : ' · à payer'}
+              <KindTag type={otherType} className="mr-1.5 align-[1px]" />{x.invoice_number}{x.status === 'paid' ? '' : ' · à payer'}
             </Link>
           ) : (
-            <span key={x.invoice_number} className="font-medium text-gray-700">{x.invoice_number}</span>
+            <span key={x.invoice_number} className="font-medium text-gray-700"><KindTag type={otherType} className="mr-1.5 align-[1px]" />{x.invoice_number}</span>
           )))}
           {!invoices.length && state === 'waiting' && (
             <span className={e.match.pending ? 'text-[#92400E] font-medium' : 'text-gray-500'}>{otherLabel} en attente</span>
@@ -354,7 +354,17 @@ function InvoicePanel({ type, id, onClose, search }) {
     inv = data.invoice
     const [tagText, tagTone] = statusTag(inv)
     const isCredit = inv.invoice_number?.startsWith('RDHL')
-    const kind = type === 'fret' ? (isCredit ? 'Avoir FRET' : 'FRET') : `DDQ${inv.awb_number ? ` · AWB ${inv.awb_number}` : ''}`
+    const kindParts = [
+      isCredit && 'Avoir',
+      type === 'fddq' && inv.awb_number && `AWB ${inv.awb_number}`,
+      inv.invoice_date && `émise le ${dayMonth(inv.invoice_date)}`,
+    ]
+    const kind = (extra = []) => (
+      <>
+        <KindTag type={type} className="mr-1.5 align-[1px]" />
+        {[...kindParts, ...extra].filter(Boolean).join(' · ')}
+      </>
+    )
     const docs = (data.documents || []).map((d) => ({
       id: d.id,
       name: d.name || d.document_name,
@@ -420,7 +430,7 @@ function InvoicePanel({ type, id, onClose, search }) {
           <div className="flex justify-between items-start gap-3">
             <div className="min-w-0 flex flex-col gap-1">
               <span className="text-[12px] text-gray-500">
-                {kind}{inv.invoice_date ? ` · émise le ${dayMonth(inv.invoice_date)}` : ''}
+                {kind()}
               </span>
               <h2 className="m-0 text-[20px] font-bold text-gray-900 truncate">{inv.invoice_number}</h2>
             </div>
@@ -494,7 +504,7 @@ function InvoicePanel({ type, id, onClose, search }) {
       <div className="px-4 pt-5 pb-[100px] flex flex-col gap-[14px]">
         <div className="flex flex-col gap-1.5">
           <span className="text-[12px] text-gray-500">
-            {kind}{inv.invoice_date ? ` · émise le ${dayMonth(inv.invoice_date)}` : ''}{inv.due_date ? ` · ${inv.status === 'paid' ? 'échéance' : isOverdue(inv.due_date) ? 'échue le' : 'échéance'} ${dayMonth(inv.due_date)}` : ''}
+            {kind([inv.due_date && `${inv.status !== 'paid' && isOverdue(inv.due_date) ? 'échue le' : 'échéance'} ${dayMonth(inv.due_date)}`])}
           </span>
           <span className="text-[32px] font-bold tracking-[-0.02em] tabular-nums">{formatCurrency(inv.amount)}</span>
           <Tag tone={tagTone} className="self-start">{tagText}</Tag>

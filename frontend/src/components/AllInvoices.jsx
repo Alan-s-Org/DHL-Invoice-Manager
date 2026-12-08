@@ -9,7 +9,7 @@ import { goToPayment, rememberPayment } from '../lib/payment'
 import PayAllDialog from './PayAllDialog'
 import InvoicePanel from './InvoicePanel'
 import { toast } from '../lib/feedback'
-import { Page, PageHead, Btn, Chip, Tabs, InvoiceTag, MobileBar, IconBtn, SearchIcon, SearchField, cx, dayMonth, plural, useIsDesktop } from './ui/mk'
+import { Page, PageHead, Btn, Chip, Tabs, InvoiceTag, KindTag, Tag, MobileBar, IconBtn, SearchIcon, SearchField, cx, dayMonth, plural, useIsDesktop } from './ui/mk'
 
 const TABS = [
   ['unpaid', 'À payer'],
@@ -22,6 +22,55 @@ function statusOf(inv) {
   if (inv.status === 'paid') return 'paid'
   if (inv.due_date && isOverdue(inv.due_date) && !inv.is_credit_note) return 'overdue'
   return 'unpaid'
+}
+
+// Rows a group shows before "Voir les N autres DDQ"
+const GROUP_PREVIEW = 4
+
+/**
+ * Groups the list by envoi: each FRET followed by the DDQ that share one of
+ * its AWB (links come from the invoices, tracking is not needed). A linked
+ * invoice that is not in the current tab still shows in its group, greyed,
+ * so a DDQ is never seen without its FRET. With a type filter the list
+ * stays flat.
+ */
+function groupInvoices(invoices, flat) {
+  if (flat) return invoices.map((inv) => ({ key: `${inv.type}-${inv.id}`, lead: inv, children: [] }))
+  const onPage = new Map(invoices.map((i) => [`${i.type}-${i.id}`, i]))
+  const asDdq = (d) => onPage.get(`fddq-${d.id}`) || { ...d, type: 'fddq', ghost: true, awb_numbers: d.awb_number ? [d.awb_number] : [] }
+  const asFret = (f) => onPage.get(`fret-${f.id}`) || { ...f, type: 'fret', ghost: true, awb_numbers: [], linked_ddq: [] }
+  const byFret = new Map()
+  const groups = []
+  invoices.forEach((inv) => {
+    if (inv.type === 'fret') {
+      const children = (inv.linked_ddq || []).map(asDdq)
+      const g = byFret.get(inv.id)
+      if (g) {
+        // Opened earlier by one of its DDQ: now the FRET itself is listed
+        g.lead = inv
+        g.children = children
+      } else {
+        const ng = { key: `fret-${inv.id}`, lead: inv, children }
+        byFret.set(inv.id, ng)
+        groups.push(ng)
+      }
+      return
+    }
+    const fret = inv.linked_fret?.[0]
+    if (!fret) {
+      groups.push({ key: `fddq-${inv.id}`, lead: inv, children: [] })
+      return
+    }
+    const g = byFret.get(fret.id)
+    if (g) {
+      if (!g.children.some((c) => c.id === inv.id)) g.children.push(inv)
+    } else {
+      const ng = { key: `fret-${fret.id}`, lead: asFret(fret), children: [inv] }
+      byFret.set(fret.id, ng)
+      groups.push(ng)
+    }
+  })
+  return groups
 }
 
 /**
@@ -132,6 +181,15 @@ function AllInvoices() {
   const totals = data?.totals || { total: 0, paid: 0, unpaid: 0 }
   const invoices = data?.invoices || []
   const tabLabel = TABS.find(([k]) => k === status)?.[1] || 'Toutes'
+  const groups = useMemo(() => groupInvoices(invoices, Boolean(type)), [invoices, type])
+  const [expanded, setExpanded] = useState(() => new Set())
+  const toggleGroup = (key) => setExpanded((prev) => {
+    const next = new Set(prev)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    return next
+  })
+  const shownChildren = (g) => (expanded.has(g.key) ? g.children : g.children.slice(0, GROUP_PREVIEW))
 
   const filtered = Boolean(urlSearch || type || flag || fromDate || toDate)
   const clearFlags = () => setSearchParams((prev) => {
@@ -147,22 +205,35 @@ function AllInvoices() {
     return n
   })
   const amountOf = (inv) => inv.amount_eur ?? inv.amount
-  const subOf = (inv) => [
-    inv.type === 'fret' ? 'FRET' : 'DDQ',
-    inv.is_credit_note && 'avoir',
-    inv.is_orphan && 'orpheline',
-    inv.standalone && 'DDQ seule',
-    inv.currency && inv.currency !== 'EUR' && inv.currency,
-  ].filter(Boolean).join(' · ')
+  // Second line under the number. In a group the DDQ line names its AWB,
+  // the FRET line how many DDQ go with it and what the envoi costs in all.
+  const subOf = (inv, group, short = false) => {
+    const awbs = inv.awb_numbers || []
+    const kids = group && group.lead === inv ? group.children : []
+    const linkedFret = inv.type === 'fddq' && !group && inv.linked_fret?.length
+      ? `FRET ${inv.linked_fret.map((f) => f.invoice_number).join(', ')}` : null
+    return [
+      inv.is_credit_note && 'Avoir',
+      inv.type === 'fddq' && group && group.lead !== inv && (inv.awb_number || awbs[0]) && `AWB ${inv.awb_number || awbs[0]}`,
+      kids.length > 0 && (short
+        ? plural(kids.length, 'DDQ', 'DDQ')
+        : `${plural(kids.length, 'DDQ associée', 'DDQ associées')} · envoi ${formatCurrency(kids.reduce((t, k) => t + (amountOf(k) || 0), amountOf(inv) || 0))}`),
+      linkedFret,
+      inv.standalone && 'DDQ seule',
+      inv.ghost && (short ? 'autre onglet' : 'hors de cet onglet'),
+      inv.currency && inv.currency !== 'EUR' && inv.currency,
+    ].filter(Boolean).join(' · ')
+  }
 
   // Exporter: the list as shown, in a CSV file (opens in Excel / Numbers)
   const exportCsv = () => {
     const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
-    const rows = [['Type', 'Facture', 'Émise le', 'Échéance', 'AWB', 'Client', 'Montant EUR', 'Statut']]
+    const rows = [['Type', 'Facture', 'Émise le', 'Échéance', 'AWB', 'Client', 'Montant EUR', 'Statut', 'Associée à']]
     invoices.forEach((inv) => rows.push([
       inv.type === 'fret' ? 'FRET' : 'DDQ', inv.invoice_number, inv.invoice_date, inv.due_date,
       (inv.awb_numbers?.length ? inv.awb_numbers : [inv.awb_number]).filter(Boolean).join(' '),
       inv.partner_name, String(amountOf(inv) ?? '').replace('.', ','), { paid: 'Payée', overdue: 'En retard', unpaid: 'À payer' }[statusOf(inv)],
+      ((inv.type === 'fret' ? inv.linked_ddq : inv.linked_fret) || []).map((l) => l.invoice_number).join(' '),
     ]))
     const blob = new Blob(['﻿' + rows.map((r) => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' })
     const a = document.createElement('a')
@@ -245,29 +316,50 @@ function AllInvoices() {
           )}
           {invoices.length > 0 && (
             <ul className="m-0 p-0 list-none bg-white border border-gray-200 rounded-[14px] overflow-hidden">
-              {invoices.map((inv) => {
-                const st = statusOf(inv)
-                const due = inv.due_date
-                  ? `${st === 'overdue' ? 'échue le' : 'échéance'} ${dayMonth(inv.due_date)}`
-                  : dayMonth(inv.invoice_date)
+              {groups.map((g) => {
+                const rows = [g.lead, ...shownChildren(g)]
+                const hidden = g.children.length - rows.length + 1
                 return (
-                  <li key={`${inv.type}-${inv.id}`}>
-                    <button
-                      type="button"
-                      onClick={() => openInvoice(inv)}
-                      className="w-full flex justify-between items-center gap-3 px-4 py-[14px] min-h-[44px] border-t border-gray-100 text-left"
-                    >
-                      <span className="flex flex-col gap-[3px] min-w-0">
-                        <span className="text-[15px] font-semibold truncate">{inv.invoice_number}</span>
-                        <span className="text-[12px] text-gray-500 truncate">
-                          {inv.type === 'fret' ? 'FRET' : inv.is_orphan ? 'DDQ orpheline' : 'DDQ'} · {due}
-                        </span>
-                      </span>
-                      <span className="flex flex-col items-end gap-1 shrink-0">
-                        <span className="text-[15px] font-semibold tabular-nums">{formatCurrency(amountOf(inv))}</span>
-                        <InvoiceTag status={st} />
-                      </span>
-                    </button>
+                  <li key={g.key} className="border-t border-gray-200 first:border-t-0">
+                    {rows.map((inv) => {
+                      const child = inv !== g.lead
+                      const st = statusOf(inv)
+                      const due = inv.due_date
+                        ? `${st === 'overdue' ? 'échue le' : 'échéance'} ${dayMonth(inv.due_date)}`
+                        : dayMonth(inv.invoice_date)
+                      const sub = subOf(inv, g.children.length ? g : null, true)
+                      return (
+                        <button
+                          key={`${inv.type}-${inv.id}`}
+                          type="button"
+                          onClick={() => openInvoice(inv)}
+                          className={cx(
+                            'w-full flex justify-between items-center gap-3 py-3 min-h-[44px] text-left',
+                            child ? 'pl-7 pr-4 bg-[#FAF5FF] border-t border-[#EDE4F7] border-l-[3px] border-l-[#C084FC]' : 'px-4',
+                            inv.ghost && 'opacity-60',
+                          )}
+                        >
+                          <span className="flex flex-col gap-[3px] min-w-0">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <KindTag type={inv.type} />
+                              <span className="text-[15px] font-semibold truncate">{inv.invoice_number}</span>
+                            </span>
+                            <span className="text-[12px] text-gray-500 truncate">
+                              {inv.is_orphan ? 'Sans FRET · ' : ''}{due}{sub ? ` · ${sub}` : ''}
+                            </span>
+                          </span>
+                          <span className="flex flex-col items-end gap-1 shrink-0">
+                            <span className="text-[15px] font-semibold tabular-nums">{formatCurrency(amountOf(inv))}</span>
+                            <InvoiceTag status={st} />
+                          </span>
+                        </button>
+                      )
+                    })}
+                    {g.children.length > GROUP_PREVIEW && (
+                      <button type="button" onClick={() => toggleGroup(g.key)} className="w-full pl-7 pr-4 py-2 min-h-[44px] text-left text-[13px] font-medium text-[#7E22CE] bg-[#FAF5FF] border-t border-[#EDE4F7] border-l-[3px] border-l-[#C084FC]">
+                        {hidden > 0 ? `Voir les ${plural(hidden, 'autre DDQ', 'autres DDQ')}` : 'Réduire'}
+                      </button>
+                    )}
                   </li>
                 )
               })}
@@ -374,36 +466,66 @@ function AllInvoices() {
                       <th className="px-4 py-3 font-semibold">Statut</th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {invoices.map((inv) => {
-                      const st = statusOf(inv)
-                      const selected = panelType === inv.type && String(panelId) === String(inv.id)
-                      const awbs = inv.awb_numbers || []
-                      return (
-                        <tr
-                          key={`${inv.type}-${inv.id}`}
-                          onClick={() => openInvoice(inv)}
-                          aria-selected={selected}
-                          className={cx('border-t border-gray-100 cursor-pointer', selected ? 'bg-[#FFFBEB]' : 'hover:bg-gray-50')}
-                        >
-                          <td className={cx('px-4 py-[14px] whitespace-nowrap', st === 'overdue' ? 'text-[#B91C1C] font-semibold' : 'text-gray-900')}>
-                            {dayMonth(inv.due_date || inv.invoice_date)}
-                          </td>
-                          <td className="px-4 py-[14px]">
-                            <button type="button" onClick={(e) => { e.stopPropagation(); openInvoice(inv) }} className="text-left">
-                              <div className="font-semibold text-gray-900">{inv.invoice_number}</div>
-                              <div className="text-[12px] text-gray-500">{subOf(inv)}</div>
-                            </button>
-                          </td>
-                          <td className="px-4 py-[14px] text-gray-600 tabular-nums" title={awbs.length > 1 ? awbs.join(', ') : undefined}>
-                            {awbs.length > 1 ? `${awbs.length} AWB` : awbs[0] || inv.awb_number || <span className="text-gray-400">—</span>}
-                          </td>
-                          <td className="px-4 py-[14px] text-right font-semibold tabular-nums whitespace-nowrap">{formatCurrency(amountOf(inv))}</td>
-                          <td className="px-4 py-[14px]"><InvoiceTag status={st} /></td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
+                  {groups.map((g) => {
+                    const rows = [g.lead, ...shownChildren(g)]
+                    const hidden = g.children.length - rows.length + 1
+                    return (
+                      <tbody key={g.key} className="border-t border-gray-200">
+                        {rows.map((inv) => {
+                          const child = inv !== g.lead
+                          const st = statusOf(inv)
+                          const selected = panelType === inv.type && String(panelId) === String(inv.id)
+                          const awbs = inv.awb_numbers || []
+                          const sub = subOf(inv, g.children.length ? g : null)
+                          return (
+                            <tr
+                              key={`${inv.type}-${inv.id}`}
+                              onClick={() => openInvoice(inv)}
+                              aria-selected={selected}
+                              className={cx(
+                                'cursor-pointer',
+                                child && 'border-t border-[#EDE4F7]',
+                                selected ? 'bg-[#FFFBEB]' : child ? 'bg-[#FAF5FF] hover:bg-[#F3E8FF]' : 'hover:bg-gray-50',
+                                inv.ghost && 'text-gray-500',
+                              )}
+                            >
+                              <td className={cx(
+                                'px-4 py-3 whitespace-nowrap',
+                                child && 'border-l-[3px] border-l-[#C084FC]',
+                                st === 'overdue' && !inv.ghost ? 'text-[#B91C1C] font-semibold' : inv.ghost ? 'text-gray-400' : 'text-gray-900',
+                              )}>
+                                {dayMonth(inv.due_date || inv.invoice_date)}
+                              </td>
+                              <td className={cx('py-3 pr-4', child ? 'pl-9' : 'pl-4')}>
+                                <button type="button" onClick={(e) => { e.stopPropagation(); openInvoice(inv) }} className="text-left">
+                                  <div className="flex items-center gap-2">
+                                    <KindTag type={inv.type} />
+                                    <span className={cx('font-semibold', inv.ghost ? 'text-gray-500' : 'text-gray-900')}>{inv.invoice_number}</span>
+                                    {inv.is_orphan && <Tag tone="amber">Sans FRET</Tag>}
+                                  </div>
+                                  {sub && <div className="mt-0.5 text-[12px] text-gray-500">{sub}</div>}
+                                </button>
+                              </td>
+                              <td className="px-4 py-3 text-gray-600 tabular-nums" title={awbs.length > 1 ? awbs.join(', ') : undefined}>
+                                {awbs.length > 1 ? `${awbs.length} AWB` : awbs[0] || inv.awb_number || <span className="text-gray-400">—</span>}
+                              </td>
+                              <td className={cx('px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap', inv.ghost && 'text-gray-500')}>{formatCurrency(amountOf(inv))}</td>
+                              <td className={cx('px-4 py-3', inv.ghost && 'opacity-60')}><InvoiceTag status={st} /></td>
+                            </tr>
+                          )
+                        })}
+                        {g.children.length > GROUP_PREVIEW && (
+                          <tr className="border-t border-[#EDE4F7] bg-[#FAF5FF]">
+                            <td colSpan={5} className="border-l-[3px] border-l-[#C084FC] pl-9 pr-4 py-2">
+                              <button type="button" onClick={() => toggleGroup(g.key)} className="text-[13px] font-medium text-[#7E22CE] hover:underline">
+                                {hidden > 0 ? `Voir les ${plural(hidden, 'autre DDQ', 'autres DDQ')}` : 'Réduire'}
+                              </button>
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    )
+                  })}
                 </table>
                 {data.total > invoices.length && (
                   <p className="m-0 px-4 py-3 border-t border-gray-100 text-[13px] text-gray-500">
