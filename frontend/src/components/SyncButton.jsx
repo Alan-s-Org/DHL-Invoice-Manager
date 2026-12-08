@@ -15,6 +15,7 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices, compact = false }) {
   const [error, setError] = useState(null)
   const [, setTick] = useState(0)
   const eventSourceRef = useRef(null)
+  const startedAt = useRef(0)
   const queryClient = useQueryClient()
 
   // Last sync time (manual or automatic) for "Synchronisé il y a X min"
@@ -31,7 +32,7 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices, compact = false }) {
   }, [])
 
   // Check for running sync on mount (persistence) - always refetch on mount
-  const { data: currentSync, isLoading: syncLoading } = useQuery({
+  const { data: currentSync, dataUpdatedAt: currentSyncAt } = useQuery({
     queryKey: ['current-sync'],
     queryFn: getCurrentSync,
     refetchOnMount: 'always',
@@ -47,6 +48,11 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices, compact = false }) {
 
   // Subscribe to sync progress via SSE
   const subscribeToProgress = useCallback((id) => {
+    startedAt.current = Date.now()
+    // Poll the running task until the stream or the server says it is over
+    queryClient.setQueryData(['current-sync'], (prev) => (
+      prev?.status === 'running' ? prev : { status: 'running', task: { id, phase: 'connecting', progress_percent: 0 } }
+    ))
     if (eventSourceRef.current) {
       eventSourceRef.current.close()
     }
@@ -128,12 +134,31 @@ function SyncButton({ onSyncComplete, onNewUnpaidInvoices, compact = false }) {
         setError(null)
         setProgress(null)
       }, 10000)
-    } else if (currentSync?.status === 'idle' && syncId && !progress?.phase?.includes('completed')) {
-      // Sync finished while we were away - clear state
+    } else if (
+      ['completed', 'cancelled'].includes(currentSync?.status) && currentSync?.task &&
+      syncId === currentSync.task.id && !['completed', 'cancelled'].includes(progress?.phase)
+    ) {
+      // The stream was lost (proxy, sleep): the poll brings the end instead
+      const task = currentSync.task
+      eventSourceRef.current?.close()
+      setProgress({ ...task, sync_id: task.id, phase: currentSync.status })
+      queryClient.invalidateQueries()
+      if (currentSync.status === 'completed' && onSyncComplete) onSyncComplete()
+      setTimeout(() => {
+        setSyncId(null)
+        setProgress(null)
+      }, 3000)
+    } else if (
+      currentSync?.status === 'idle' && syncId && !progress?.phase?.includes('completed') &&
+      currentSyncAt > startedAt.current + 1500
+    ) {
+      // Sync finished while we were away - clear state. An "idle" answer
+      // older than the start (or sent before the server registered the
+      // task) must not close the panel the user just opened.
       setSyncId(null)
       setProgress(null)
     }
-  }, [currentSync, syncId, subscribeToProgress, progress?.phase])
+  }, [currentSync, currentSyncAt, syncId, subscribeToProgress, progress?.phase, queryClient, onSyncComplete])
 
   // Jobs started elsewhere (Réglages > Maintenance) announce their sync id so
   // the header shows their progress, cancel button, errors and completion too.
