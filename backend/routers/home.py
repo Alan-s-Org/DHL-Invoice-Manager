@@ -8,7 +8,7 @@ from sqlalchemy import or_, desc
 from ..database import get_db, icontains
 from ..models import (
     FretInvoice, FretDocument, AwbEntry,
-    FddqInvoice, InvoiceMatch, Shipment, TrackedShipment
+    FddqInvoice, Shipment, TrackedShipment
 )
 from ..matcher import InvoiceMatcher
 
@@ -67,13 +67,14 @@ def get_home(db: Session = Depends(get_db)):
             "shipment_count": getattr(inv, "shipment_count", None),
         })
 
-    matched = db.query(InvoiceMatch.fddq_invoice_id).distinct()
+    from ..invoice_links import invoice_links
+
+    _, fret_of_ddq = invoice_links(db)
     orphans = db.query(FddqInvoice).filter(
-        FddqInvoice.id.notin_(matched),
         or_(FddqInvoice.standalone.is_(False), FddqInvoice.standalone.is_(None)),
         FddqInvoice.external_fret_amount.is_(None),
     ).order_by(FddqInvoice.invoice_date.desc()).all()
-    for inv in orphans:
+    for inv in (o for o in orphans if o.id not in fret_of_ddq):
         todo.append({
             "kind": "orphan",
             "invoice_type": "fddq",

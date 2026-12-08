@@ -12,7 +12,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import FddqInvoice, FretInvoice, Shipment, ShipmentCost, TrackedShipment
+from ..common import determine_shipment_direction
+from ..models import (
+    AwbEntry, FddqInvoice, FretDocument, FretInvoice, Shipment, ShipmentCost, TrackedShipment,
+)
 from .parcels import DELIVERED, _blocked, _step
 
 router = APIRouter()
@@ -46,6 +49,76 @@ def _tracked_side(inv, kind: str) -> dict:
         "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
         "is_credit_note": kind == "fret" and inv.invoice_number.startswith("RDHL"),
     }
+
+
+def _blank(awb: str, direction: str = "incoming", name=None, counterpart=None, route=None, day=None) -> dict:
+    return {
+        "awb_number": awb,
+        "direction": direction,
+        "name": name,
+        "counterpart": counterpart,
+        "route": route,
+        "date": day.isoformat() if day else None,
+        "shipment_id": None,
+        "ddq_only": False,
+        "total_eur": 0.0,
+        "fret": [],
+        "ddq": [],
+        "tracking": None,
+        "quote_usd": None,
+    }
+
+
+def _add_invoice_awbs(db: Session, envois: dict) -> None:
+    """Put each invoice on the envoi of its AWB, read from the invoices.
+
+    The FRET OB lines and the DDQ both carry the AWB, so the FRET and DDQ of
+    one shipment meet here even if the shipment table missed one of them and
+    the parcel was never tracked.
+    """
+    rows = (
+        db.query(AwbEntry, FretInvoice)
+        .join(FretDocument, AwbEntry.fret_document_id == FretDocument.id)
+        .join(FretInvoice, FretInvoice.id == FretDocument.fret_invoice_id)
+        .all()
+    )
+    for entry, inv in rows:
+        awb = "".join((entry.awb_number or "").split())
+        if not awb:
+            continue
+        e = envois.get(awb)
+        if e is None:
+            direction = determine_shipment_direction(
+                entry.origin, entry.destination, entry.shipper_name, entry.shipper_address,
+                entry.consignee_name, entry.consignee_address,
+            )
+            outgoing = direction == "outgoing"
+            counterpart = entry.consignee_name if outgoing else entry.shipper_name
+            e = envois[awb] = _blank(
+                awb, "outgoing" if outgoing else "incoming", counterpart, counterpart,
+                " → ".join(x for x in (entry.origin, entry.destination) if x) or None,
+                entry.shipment_date or inv.invoice_date,
+            )
+        if inv.invoice_number not in {x["invoice_number"] for x in e["fret"]}:
+            side = _tracked_side(inv, "fret")
+            # A FRET bills many AWB: this envoi's share is its OB line
+            side["amount_eur"] = float(entry.total_amount_eur or 0)
+            e["fret"].append(side)
+
+    for inv in db.query(FddqInvoice).filter(FddqInvoice.awb_number.isnot(None)).all():
+        awb = "".join(inv.awb_number.split())
+        if not awb:
+            continue
+        e = envois.get(awb)
+        if e is None:
+            e = envois[awb] = _blank(awb, day=inv.invoice_date)
+            e["ddq_only"] = bool(inv.standalone)
+        if inv.invoice_number not in {x["invoice_number"] for x in e["ddq"]}:
+            e["ddq"].append(_tracked_side(inv, "ddq"))
+
+    for e in envois.values():
+        if e["shipment_id"] is None and not e["total_eur"]:
+            e["total_eur"] = round(sum(x["amount_eur"] for x in e["fret"] + e["ddq"]), 2)
 
 
 def build_envois(db: Session) -> list:
@@ -117,6 +190,8 @@ def build_envois(db: Session) -> list:
         }
         if t.quote_amount_usd is not None:
             e["quote_usd"] = float(t.quote_amount_usd)
+
+    _add_invoice_awbs(db, envois)
 
     today = date.today()
     for e in envois.values():

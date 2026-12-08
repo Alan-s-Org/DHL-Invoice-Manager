@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { formatCurrency } from '../lib/utils'
-import { CloseBtn, plural } from './ui/mk'
+import { CloseBtn, KindTag, plural } from './ui/mk'
 
 /**
  * Confirmation before the grouped PayZen payment of every overdue invoice.
@@ -27,7 +27,6 @@ function PayAllDialog({ items, total, count = items.length, onCancel, onConfirm,
     return () => document.removeEventListener('keydown', onKey, true)
   }, [onCancel])
 
-  const kind = (t) => (t.invoice_type === 'fret' ? 'FRET' : 'DDQ')
 
   return (
     <div className="fixed inset-0 z-50 flex items-end md:items-start justify-center bg-[rgba(17,24,39,0.45)] md:px-4 md:pt-[120px] md:pb-8 overflow-y-auto" onClick={onCancel}>
@@ -51,9 +50,10 @@ function PayAllDialog({ items, total, count = items.length, onCancel, onConfirm,
         <ul className="m-0 md:px-6 md:py-2 text-[14px] min-h-0 overflow-y-auto">
           {items.map((t) => (
             <li key={`${t.invoice_type}-${t.id}`} className="flex justify-between gap-3 py-[10px] border-t border-gray-100">
-              <span>
-                <b className="font-normal md:font-semibold">{t.invoice_number}</b>{' '}
-                <span className="md:text-gray-500">· {kind(t)}<span className="hidden md:inline">, J+{t.days_overdue}</span></span>
+              <span className="flex items-center gap-2 min-w-0">
+                <KindTag type={t.invoice_type} />
+                <b className="font-normal md:font-semibold">{t.invoice_number}</b>
+                <span className="hidden md:inline text-gray-500">J+{t.days_overdue}</span>
               </span>
               <span className="font-semibold tabular-nums">{formatCurrency(t.amount)}</span>
             </li>
